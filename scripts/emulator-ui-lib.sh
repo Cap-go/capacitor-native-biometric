@@ -65,35 +65,50 @@ PY
 emulator_tap_from_dump() {
   local dump_path="${1:?ui dump path}"
   local needle="${2:?label}"
+  local exact="${3:-0}"
   local bounds
   bounds="$(
-    python3 - "$dump_path" "$needle" <<'PY'
+    python3 - "$dump_path" "$needle" "$exact" <<'PY'
 import re
 import sys
 
 import html
 
-path, needle = sys.argv[1], sys.argv[2].lower().strip()
+path, needle, exact = sys.argv[1], sys.argv[2].lower().strip(), sys.argv[3] == "1"
 text = html.unescape(open(path, encoding="utf-8", errors="ignore").read())
-patterns = [
-    re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
-    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
-]
-for index, pattern in enumerate(patterns):
-    for match in pattern.finditer(text):
-        if index == 0:
-            label, x1, y1, x2, y2 = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
-        else:
-            x1, y1, x2, y2, label = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
-        lowered = label.lower().strip()
-        if lowered == needle or (len(needle) >= 8 and needle in lowered):
-            print(x1, y1, x2, y2)
-            sys.exit(0)
+node_re = re.compile(
+    r"<node\b([^>]*)\bbounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"[^>]*/>",
+    re.I,
+)
+for attrs, x1, y1, x2, y2 in node_re.findall(text):
+    if 'clickable="true"' not in attrs:
+        continue
+    label = ""
+    for key in ("text", "content-desc"):
+        m = re.search(rf'{key}="([^"]*)"', attrs)
+        if m and m.group(1):
+            label = m.group(1)
+            break
+    if not label:
+        continue
+    lowered = label.lower().strip()
+    # Partial match must not map "Security & privacy" onto "More security & privacy".
+    if exact:
+        ok = lowered == needle
+    else:
+        ok = lowered == needle or (len(needle) >= 8 and needle in lowered and not lowered.startswith("more "))
+    if ok:
+        print(x1, y1, x2, y2)
+        sys.exit(0)
 sys.exit(1)
 PY
   )" || return 1
   read -r x1 y1 x2 y2 <<<"$bounds"
   "${adb_cmd[@]}" shell input tap "$(( (x1 + x2) / 2 ))" "$(( (y1 + y2) / 2 ))"
+}
+
+emulator_tap_label_exact() {
+  emulator_tap_from_dump "$1" "$2" 1
 }
 
 emulator_pull_ui_dismiss_anr() {
@@ -154,22 +169,26 @@ PY
 fingerprint_prints_summary() {
   "${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null | python3 <<'PY'
 import json
-import re
 import sys
 
 text = sys.stdin.read()
-blob = "\n".join(text.splitlines())
-match = re.search(r'\{[^{}]*"prints"\s*:\s*\[[^\]]*\][^{}]*\}', blob)
-if match:
+for line in text.splitlines():
+    stripped = line.strip()
+    if '"prints"' not in stripped:
+        continue
+    start = stripped.find("{")
+    if start < 0:
+        continue
     try:
-        payload = json.loads(match.group(0))
-        prints = payload.get("prints", [])
-        counts = [str(p.get("count", 0)) for p in prints if isinstance(p, dict)]
+        payload = json.loads(stripped[start:])
+    except json.JSONDecodeError:
+        continue
+    prints = payload.get("prints")
+    if isinstance(prints, list):
+        counts = [str(int(p.get("count", 0))) for p in prints if isinstance(p, dict)]
         if counts:
             print("prints counts:", ",".join(counts))
             sys.exit(0)
-    except json.JSONDecodeError:
-        pass
 print("prints counts: unknown")
 PY
 }

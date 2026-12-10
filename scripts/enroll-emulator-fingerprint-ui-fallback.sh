@@ -22,6 +22,10 @@ tap_label() {
   emulator_tap_from_dump "$ui_dump" "$1"
 }
 
+tap_label_exact() {
+  emulator_tap_label_exact "$ui_dump" "$1"
+}
+
 enter_pin() {
   emulator_tap_resource_in_dump "$ui_dump" 'com.android.settings:id/password_entry' \
     || tap_label 'PIN' \
@@ -49,11 +53,17 @@ open_fingerprint_enrollment() {
   if ui_has 'Imprint' || ui_has 'I AGREE' || ui_has 'Touch the sensor'; then
     return 0
   fi
+  "${adb_cmd[@]}" shell am start -a android.settings.LOCK_SCREEN_SETTINGS >/dev/null 2>&1 || true
+  sleep 2
+  emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  if ui_has 'Pixel Imprint' || ui_has 'Ways to unlock' || ui_has 'Touch the sensor' || ui_has 'Fingerprint'; then
+  return 0
+  fi
   "${adb_cmd[@]}" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || true
   sleep 2
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
   for _ in 1 2 3 4 5; do
-    if tap_label 'Security & privacy'; then
+    if tap_label_exact 'Security & privacy'; then
       sleep 1
       break
     fi
@@ -61,7 +71,16 @@ open_fingerprint_enrollment() {
     sleep 0.4
     emulator_pull_ui_dismiss_anr "$ui_dump" || true
   done
-  tap_label 'Device unlock' || tap_label 'Screen lock' || true
+  emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  for _ in 1 2 3 4 5; do
+    if tap_label_exact 'Device unlock' || tap_label_exact 'Screen lock'; then
+      sleep 1
+      break
+    fi
+    "${adb_cmd[@]}" shell input swipe 540 1800 540 600 350 >/dev/null 2>&1 || true
+    sleep 0.4
+    emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  done
   sleep 1
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
   tap_label 'Fingerprint unlock' || tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || true
@@ -74,8 +93,11 @@ end=$((SECONDS + 110))
 while [ "$SECONDS" -lt "$end" ]; do
   emulator_pull_ui_dismiss_anr "$ui_dump" || sleep 1
 
-  if ui_has 'Health Connect' && ui_has 'More security'; then
+  if ui_has 'More security &amp; privacy' || ui_has 'More security & privacy'; then
     tap_label 'Navigate up' || "${adb_cmd[@]}" shell input keyevent 4
+    sleep 1
+    emulator_pull_ui_dismiss_anr "$ui_dump" || true
+    tap_label_exact 'Device unlock' || tap_label_exact 'Screen lock' || true
     sleep 1
     continue
   fi
