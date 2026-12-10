@@ -14,9 +14,11 @@ fi
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
 export PATH="$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/emulator:$PATH"
 
-serial="${ANDROID_SERIAL:-}"
+serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
 adb_cmd=(adb)
 [ -n "$serial" ] && adb_cmd+=(-s "$serial")
+export ANDROID_SERIAL="${ANDROID_SERIAL:-$serial}"
+export MAESTRO_DEVICE="${MAESTRO_DEVICE:-$serial}"
 
 screencap() {
   local name="$1"
@@ -35,7 +37,7 @@ screencap() {
 }
 
 wait_for_boot() {
-  timeout 300 bash -c 'until adb shell service check package 2>/dev/null | grep -q found; do sleep 2; done'
+  timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -qE ": found$"; do sleep 2; done' _ "${adb_cmd[@]}"
 }
 
 capture_flow() {

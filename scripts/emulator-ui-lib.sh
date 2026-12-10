@@ -3,9 +3,21 @@
 
 emulator_pull_ui() {
   local dest="${1:?ui dump path}"
-  "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-ui-dump.xml >/dev/null 2>&1 || return 1
-  "${adb_cmd[@]}" pull /sdcard/cr-ui-dump.xml "$dest" >/dev/null 2>&1 || return 1
-  [ -s "$dest" ]
+  rm -f "$dest"
+  "${adb_cmd[@]}" shell rm -f /sdcard/cr-ui-dump.xml >/dev/null 2>&1 || true
+  if ! "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-ui-dump.xml >/dev/null 2>&1; then
+    rm -f "$dest"
+    return 1
+  fi
+  if ! "${adb_cmd[@]}" pull /sdcard/cr-ui-dump.xml "$dest" >/dev/null 2>&1; then
+    rm -f "$dest"
+    return 1
+  fi
+  if [ ! -s "$dest" ]; then
+    rm -f "$dest"
+    return 1
+  fi
+  return 0
 }
 
 emulator_dismiss_anr_in_dump() {
@@ -86,21 +98,21 @@ def label_matches(lowered: str) -> bool:
         return True
     return False
 
-patterns = [
-    re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
-    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
-]
-for index, pattern in enumerate(patterns):
-    for match in pattern.finditer(text):
-        if index == 0:
-            label, x1, y1, x2, y2 = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
-        else:
-            x1, y1, x2, y2, label = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
-        lowered = label.lower().strip()
-        if not label or not label_matches(lowered):
-            continue
-        print(x1, y1, x2, y2)
-        sys.exit(0)
+for chunk in re.finditer(r"<node\b([^>]*)>", text):
+    attrs = chunk.group(1)
+    bound_match = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', attrs)
+    if not bound_match:
+        continue
+    x1, y1, x2, y2 = bound_match.groups()
+    labels = []
+    for key in ("text", "content-desc"):
+        label_match = re.search(rf'{re.escape(key)}="([^"]*)"', attrs)
+        if label_match and label_match.group(1).strip():
+            labels.append(label_match.group(1))
+    for label in labels:
+        if label_matches(label.lower().strip()):
+            print(x1, y1, x2, y2)
+            sys.exit(0)
 sys.exit(1)
 PY
   )" || return 1
@@ -153,7 +165,11 @@ for line in text.splitlines():
     prints = payload.get("prints")
     if isinstance(prints, list):
         for entry in prints:
-            if isinstance(entry, dict) and int(entry.get("count", 0)) >= 1:
+            if (
+                isinstance(entry, dict)
+                and int(entry.get("id", -1)) == 0
+                and int(entry.get("count", 0)) >= 1
+            ):
                 sys.exit(0)
 for line in text.splitlines():
     if re.search(r"numFingerprints=[1-9]", line):
