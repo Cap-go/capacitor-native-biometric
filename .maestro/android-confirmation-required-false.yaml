@@ -3,6 +3,9 @@ appId: app.capgo.plugin.NativeBiometric
 ---
 - launchApp:
     clearState: true
+- tapOn:
+    text: 'Wait'
+    optional: true
 - extendedWaitUntil:
     visible: 'CR ready'
     timeout: 60000

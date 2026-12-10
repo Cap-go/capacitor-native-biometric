@@ -38,9 +38,6 @@ export function initConfirmationRequiredE2e() {
     }),
   );
 
-  void NativeBiometric.getPluginVersion()
-    .catch(() => {})
-    .finally(() => {
-      status.textContent = 'CR ready';
-    });
+  status.textContent = 'CR ready';
+  void NativeBiometric.getPluginVersion().catch(() => {});
 }
