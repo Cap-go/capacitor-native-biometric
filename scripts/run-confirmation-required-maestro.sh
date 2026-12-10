@@ -39,7 +39,7 @@ case "$platform" in
       exit 1
     }
     sleep 3
-  "${adb_pkg[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
+    "${adb_pkg[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
     for flow_file in android-confirmation-required-default.yaml android-confirmation-required-false.yaml; do
       name="android-${flow_file%.yaml}"
       if ! run_flow "$name" "$flow_file"; then
@@ -47,6 +47,8 @@ case "$platform" in
         run_flow "$name-retry" "$flow_file" || status=1
       fi
     done
+    mkdir -p "$out/screenshots"
+    find "$out" -name '*.png' -print -exec cp {} "$out/screenshots/" \; 2>/dev/null || true
     ;;
   *)
     echo "unknown platform: $platform"

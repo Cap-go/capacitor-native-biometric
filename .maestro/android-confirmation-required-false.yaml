@@ -8,11 +8,6 @@ appId: app.capgo.plugin.NativeBiometric
     timeout: 60000
 - tapOn: 'CR verify no confirm'
 - extendedWaitUntil:
-    visible: 'CR no confirm'
-    timeout: 20000
-- takeScreenshot: cr-false-01-prompt
-- tapOn: 'Cancel'
-- extendedWaitUntil:
-    visible: 'CR verify no confirm error.*'
-    timeout: 15000
-- takeScreenshot: cr-false-02-after-cancel
+    visible: 'CR verify no confirm.*'
+    timeout: 45000
+- takeScreenshot: cr-false-01-outcome

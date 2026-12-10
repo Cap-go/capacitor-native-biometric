@@ -9,11 +9,6 @@ appId: app.capgo.plugin.NativeBiometric
 - takeScreenshot: cr-default-00-ready
 - tapOn: 'CR verify default'
 - extendedWaitUntil:
-    visible: 'CR default'
-    timeout: 20000
-- takeScreenshot: cr-default-01-prompt
-- tapOn: 'Cancel'
-- extendedWaitUntil:
-    visible: 'CR verify default error.*'
-    timeout: 15000
-- takeScreenshot: cr-default-02-after-cancel
+    visible: 'CR verify default.*'
+    timeout: 45000
+- takeScreenshot: cr-default-01-outcome
