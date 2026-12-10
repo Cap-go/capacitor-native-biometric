@@ -42,6 +42,7 @@ case "$platform" in
       exit 1
     }
     sleep 3
+  "${adb_pkg[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
     for flow_file in android-confirmation-required-default.yaml android-confirmation-required-false.yaml; do
       name="android-${flow_file%.yaml}"
       if ! run_flow "$name" "$flow_file"; then
