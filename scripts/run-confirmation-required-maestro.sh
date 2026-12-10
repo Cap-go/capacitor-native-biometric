@@ -47,6 +47,7 @@ case "$platform" in
     timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -q found; do sleep 2; done' _ "${adb_pkg[@]}"
     chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh"
     if ! bash "$root/scripts/enroll-emulator-fingerprint.sh" >"$out/android-enroll-fingerprint.log" 2>&1; then
+      cp /tmp/cr-enroll-ui.xml "$out/android-enroll-ui-last.xml" 2>/dev/null || true
       echo "FAIL fingerprint enrollment (see $out/android-enroll-fingerprint.log)"
       exit 1
     fi

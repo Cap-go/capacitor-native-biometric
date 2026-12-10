@@ -27,7 +27,7 @@ pull_ui() {
   [ -s "$ui_dump" ]
 }
 
-tap_text() {
+tap_needle() {
   local needle="$1"
   pull_ui || return 1
   local bounds
@@ -36,22 +36,22 @@ tap_text() {
 import re
 import sys
 
-path, needle = sys.argv[1], sys.argv[2]
+path, needle = sys.argv[1], sys.argv[2].lower()
 text = open(path, encoding="utf-8", errors="ignore").read()
-pattern = re.compile(
-    r'text="([^"]*' + re.escape(needle) + r'[^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
-)
-match = pattern.search(text)
-if not match:
-    pattern2 = re.compile(
-        r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*text="([^"]*' + re.escape(needle) + r'[^"]*)"'
-    )
-    match = pattern2.search(text)
-    if match:
-        print(match.group(1), match.group(2), match.group(3), match.group(4))
-        sys.exit(0)
-    sys.exit(1)
-print(match.group(2), match.group(3), match.group(4), match.group(5))
+patterns = [
+    re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
+    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
+]
+for pattern in patterns:
+    for m in pattern.finditer(text):
+        if pattern is patterns[0]:
+            label, x1, y1, x2, y2 = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+        else:
+            x1, y1, x2, y2, label = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+        if needle in label.lower():
+            print(x1, y1, x2, y2)
+            sys.exit(0)
+sys.exit(1)
 PY
   )" || return 1
   read -r x1 y1 x2 y2 <<<"$bounds"
@@ -68,17 +68,46 @@ ui_contains() {
   grep -qi "$needle" "$ui_dump"
 }
 
+prepare_device() {
+  "${adb_cmd[@]}" shell settings put global device_provisioned 1 >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell input keyevent 224 >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+}
+
+open_fingerprint_enroll() {
+  for action in android.settings.FINGERPRINT_ENROLL android.settings.BIOMETRIC_ENROLL; do
+    "${adb_cmd[@]}" shell am start -a "$action" >/dev/null 2>&1 || true
+    sleep 2
+    if ui_contains 'Fingerprint' || ui_contains 'sensor' || ui_contains 'PIN'; then
+      return 0
+    fi
+  done
+  for component in \
+    'com.android.settings/.biometrics.fingerprint.FingerprintEnrollIntroduction' \
+    'com.android.settings/.biometrics.fingerprint.FingerprintEnroll' \
+    'com.android.settings/.Settings\$FingerprintSettingsActivity'; do
+    "${adb_cmd[@]}" shell am start -n "$component" >/dev/null 2>&1 || true
+    sleep 2
+    if ui_contains 'Fingerprint' || ui_contains 'sensor' || ui_contains 'PIN'; then
+      return 0
+    fi
+  done
+  "${adb_cmd[@]}" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || true
+  sleep 2
+}
+
 if fingerprint_enrolled; then
   echo "enroll-emulator-fingerprint: already enrolled"
   exit 0
 fi
 
-echo "enroll-emulator-fingerprint: setting PIN and opening security settings"
-"${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
-"${adb_cmd[@]}" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || true
-sleep 3
+echo "enroll-emulator-fingerprint: preparing device and opening enrollment"
+prepare_device
+open_fingerprint_enroll
 
-end=$((SECONDS + 150))
+end=$((SECONDS + 180))
 taps=(
   'Fingerprint unlock'
   'Fingerprint'
@@ -98,17 +127,17 @@ while [ "$SECONDS" -lt "$end" ]; do
     exit 0
   fi
 
-  if ui_contains 'Touch the sensor'; then
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if ui_contains 'Touch the sensor' || ui_contains 'Put your finger'; then
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
       finger_touch
-      sleep 0.45
+      sleep 0.4
     done
     sleep 2
     continue
   fi
 
-  if ui_contains 'Fingerprint added'; then
-    tap_text 'Done' || true
+  if ui_contains 'Fingerprint added' || ui_contains 'added successfully'; then
+    tap_needle 'Done' || true
     sleep 2
     continue
   fi
@@ -117,7 +146,7 @@ while [ "$SECONDS" -lt "$end" ]; do
     "${adb_cmd[@]}" shell input text 1234 >/dev/null 2>&1 || true
     sleep 1
     for label in NEXT Next Confirm Done; do
-      tap_text "$label" && break
+      tap_needle "$label" && break
     done
     sleep 1
     continue
@@ -125,7 +154,7 @@ while [ "$SECONDS" -lt "$end" ]; do
 
   tapped=0
   for label in "${taps[@]}"; do
-    if tap_text "$label"; then
+    if tap_needle "$label"; then
       tapped=1
       sleep 1
       break
@@ -144,4 +173,7 @@ if fingerprint_enrolled; then
 fi
 
 echo "enroll-emulator-fingerprint: timeout without enrolled fingerprint" >&2
+if [ -f "$ui_dump" ]; then
+  cp "$ui_dump" "${ui_dump}.last" 2>/dev/null || true
+fi
 exit 1
