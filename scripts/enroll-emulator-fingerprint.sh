@@ -196,6 +196,12 @@ while [ "$SECONDS" -lt "$end" ]; do
     continue
   fi
 
+  pull_ui && ! grep -q 'package="com.android.settings"' "$ui_dump" && {
+    open_fingerprint_enroll
+    sleep 2
+    continue
+  }
+
   if fingerprint_enrolled; then
     echo "enroll-emulator-fingerprint: success"
     exit 0
