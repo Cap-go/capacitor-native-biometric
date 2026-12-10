@@ -43,8 +43,10 @@ emulator_tap_from_dump() {
 import re
 import sys
 
+import html
+
 path, needle = sys.argv[1], sys.argv[2].lower().strip()
-text = open(path, encoding="utf-8", errors="ignore").read()
+text = html.unescape(open(path, encoding="utf-8", errors="ignore").read())
 patterns = [
     re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
     re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),

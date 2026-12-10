@@ -56,7 +56,7 @@ open_fingerprint_enrollment() {
   tap_label 'Device unlock' || tap_label 'Screen lock' || true
   sleep 1
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
-  tap_label 'Fingerprint unlock' || tap_label 'Fingerprint' || true
+  tap_label 'Fingerprint unlock' || tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || tap_label 'Fingerprint' || true
   sleep 1
 }
 
