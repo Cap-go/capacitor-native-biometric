@@ -59,7 +59,7 @@ enter_pin() {
   tap_label 'NEXT' || tap_label 'Next' || tap_label 'Confirm' || "${adb_cmd[@]}" shell input keyevent 66
 }
 
-end=$((SECONDS + 120))
+end=$((SECONDS + 150))
 while [ "$SECONDS" -lt "$end" ]; do
   if ui_has 'Touch the sensor' || ui_has 'Put your finger'; then
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
