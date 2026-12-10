@@ -69,11 +69,14 @@ ui_contains() {
 }
 
 prepare_device() {
+  root="$(cd "$(dirname "$0")/.." && pwd)"
+  bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
   "${adb_cmd[@]}" shell settings put global device_provisioned 1 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell input keyevent 224 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 }
 
 open_fingerprint_enroll() {
@@ -122,6 +125,8 @@ taps=(
 )
 
 while [ "$SECONDS" -lt "$end" ]; do
+  bash "$(cd "$(dirname "$0")/.." && pwd)/scripts/dismiss-emulator-system-dialogs.sh" >/dev/null 2>&1 || true
+
   if fingerprint_enrolled; then
     echo "enroll-emulator-fingerprint: success"
     exit 0
