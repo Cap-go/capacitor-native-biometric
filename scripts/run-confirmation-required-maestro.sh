@@ -46,9 +46,8 @@ case "$platform" in
     [ -n "${MAESTRO_DEVICE:-}" ] && adb_pkg+=(-s "$MAESTRO_DEVICE")
     timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -q found; do sleep 2; done' _ "${adb_pkg[@]}"
     chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh"
-    MAESTRO_ENROLL_LOG="$out/android-enroll-fingerprint.log"
-    if ! bash "$root/scripts/enroll-emulator-fingerprint.sh"; then
-      echo "FAIL fingerprint enrollment"
+    if ! bash "$root/scripts/enroll-emulator-fingerprint.sh" >"$out/android-enroll-fingerprint.log" 2>&1; then
+      echo "FAIL fingerprint enrollment (see $out/android-enroll-fingerprint.log)"
       exit 1
     fi
     "${adb_pkg[@]}" uninstall app.capgo.plugin.NativeBiometric >/dev/null 2>&1 || true
