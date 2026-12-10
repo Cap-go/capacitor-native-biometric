@@ -20,7 +20,6 @@ appId: com.android.settings
     text: 'NEXT'
     optional: true
 - inputText: '1234'
-    optional: true
 - tapOn:
     text: 'NEXT'
     optional: true
@@ -31,7 +30,6 @@ appId: com.android.settings
     text: 'Confirm'
     optional: true
 - inputText: '1234'
-    optional: true
 - tapOn:
     text: 'NEXT'
     optional: true
