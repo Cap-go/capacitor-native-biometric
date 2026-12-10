@@ -33,10 +33,20 @@ enter_pin() {
 }
 
 open_fingerprint_enrollment() {
+  for component in \
+    'com.android.settings/.biometrics.fingerprint.FingerprintEnrollIntroduction' \
+    'com.android.settings/com.android.settings.biometrics.fingerprint.FingerprintEnrollIntroduction'; do
+    "${adb_cmd[@]}" shell am start -n "$component" >/dev/null 2>&1 || true
+    sleep 2
+    emulator_pull_ui_dismiss_anr "$ui_dump" || true
+    if ui_has 'Imprint' || ui_has 'I AGREE' || ui_has 'Touch the sensor' || ui_has 'Fingerprint'; then
+      return 0
+    fi
+  done
   "${adb_cmd[@]}" shell am start -a android.settings.FINGERPRINT_ENROLL >/dev/null 2>&1 || true
   sleep 2
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
-  if ui_has 'Fingerprint' || ui_has 'Imprint' || ui_has 'I AGREE' || ui_has 'Touch the sensor'; then
+  if ui_has 'Imprint' || ui_has 'I AGREE' || ui_has 'Touch the sensor'; then
     return 0
   fi
   "${adb_cmd[@]}" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || true
@@ -47,18 +57,14 @@ open_fingerprint_enrollment() {
       sleep 1
       break
     fi
-    if tap_label 'Security'; then
-      sleep 1
-      break
-    fi
     "${adb_cmd[@]}" shell input swipe 540 1800 540 600 350 >/dev/null 2>&1 || true
-    sleep 0.5
+    sleep 0.4
     emulator_pull_ui_dismiss_anr "$ui_dump" || true
   done
   tap_label 'Device unlock' || tap_label 'Screen lock' || true
   sleep 1
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
-  tap_label 'Fingerprint unlock' || tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || tap_label 'Fingerprint' || true
+  tap_label 'Fingerprint unlock' || tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || true
   sleep 1
 }
 
@@ -67,6 +73,12 @@ open_fingerprint_enrollment
 end=$((SECONDS + 110))
 while [ "$SECONDS" -lt "$end" ]; do
   emulator_pull_ui_dismiss_anr "$ui_dump" || sleep 1
+
+  if ui_has 'Health Connect' && ui_has 'More security'; then
+    tap_label 'Navigate up' || "${adb_cmd[@]}" shell input keyevent 4
+    sleep 1
+    continue
+  fi
 
   if ui_has 'Network & internet' && ui_has 'Battery'; then
     open_fingerprint_enrollment
