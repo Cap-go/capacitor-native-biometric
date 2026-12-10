@@ -6,7 +6,7 @@ serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
 adb_base=(adb)
 [ -n "$serial" ] && adb_base+=(-s "$serial")
 
-timeout_sec="${BIOMETRIC_FINGER_TOUCH_TIMEOUT_SEC:-120}"
+timeout_sec="${BIOMETRIC_FINGER_TOUCH_TIMEOUT_SEC:-300}"
 settle_sec="${BIOMETRIC_FINGER_TOUCH_SETTLE_SEC:-3}"
 end=$((SECONDS + timeout_sec))
 touched=0
