@@ -32,7 +32,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 - **Authenticate**: `verifyIdentity()` shows the native biometric prompt.
 - **Credentials**: `setCredentials()`, `getCredentials()`, `getSecureCredentials()` and `deleteCredentials()` per server.
 - **Secure data**: `setData()`, `getData()` and `getSecureData()` store any string value.
-- **One-step face unlock**: on Android, `confirmationRequired: false` lets face unlock finish without the extra confirm tap.
+- **One-step face unlock (Android)**: `confirmationRequired: false` is a hint that can let face unlock finish without the extra confirm tap on supported devices.
 - **Change events**: the `biometryChange` listener runs when the app resumes, so you can detect enrollment changes made while it was in the background.
 - **Platforms**: iOS, Android and Web. Web provides mocks for development.
 

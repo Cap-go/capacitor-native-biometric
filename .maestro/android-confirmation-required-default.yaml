@@ -1,0 +1,20 @@
+# Refs #147: verifyIdentity with default confirmationRequired (extra omitted).
+appId: app.capgo.plugin.NativeBiometric
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: 'CR ready'
+    timeout: 30000
+- takeScreenshot: cr-default-00-ready
+- tapOn: 'CR verify default'
+- extendedWaitUntil:
+    visible: 'CR default'
+    timeout: 20000
+- takeScreenshot: cr-default-01-prompt
+- runScript:
+    file: ../scripts/maestro-emulator-fingerprint.sh
+- extendedWaitUntil:
+    visible: 'CR verify default ok confirmationRequired=omitted'
+    timeout: 20000
+- takeScreenshot: cr-default-02-success
