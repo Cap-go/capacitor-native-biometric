@@ -115,15 +115,23 @@ ui_contains() {
   grep -qi "$needle" "$ui_dump"
 }
 
+unlock_device() {
+  "${adb_cmd[@]}" shell input keyevent 224 >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell input swipe 540 2000 540 800 250 >/dev/null 2>&1 || true
+  sleep 1
+  "${adb_cmd[@]}" shell input text 1234 >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 1
+}
+
 prepare_device() {
   root="$(cd "$(dirname "$0")/.." && pwd)"
   bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
-  "${adb_cmd[@]}" shell pm disable-user --user 0 com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell settings put global device_provisioned 1 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
-  "${adb_cmd[@]}" shell input keyevent 224 >/dev/null 2>&1 || true
-  "${adb_cmd[@]}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  unlock_device
   bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 }
 
@@ -173,6 +181,12 @@ taps=(
 )
 
 while [ "$SECONDS" -lt "$end" ]; do
+  if ui_contains 'Device locked'; then
+    unlock_device
+    sleep 1
+    continue
+  fi
+
   if fingerprint_enrolled; then
     echo "enroll-emulator-fingerprint: success"
     exit 0
