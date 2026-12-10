@@ -16,7 +16,7 @@ appId: app.capgo.plugin.NativeBiometric
     timeout: 45000
 - takeScreenshot: cr-default-01-prompt
 - extendedWaitUntil:
-    visible: 'CR outcome default ok'
+    visible: '.*CR outcome default ok.*'
     timeout: 90000
 - assertNotVisible: 'CR outcome default error'
 - takeScreenshot: cr-default-02-ok

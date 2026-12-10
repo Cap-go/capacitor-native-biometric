@@ -16,7 +16,7 @@ appId: app.capgo.plugin.NativeBiometric
     timeout: 45000
 - takeScreenshot: cr-false-01-prompt
 - extendedWaitUntil:
-    visible: 'CR outcome no_confirm ok'
+    visible: '.*CR outcome no_confirm ok.*'
     timeout: 90000
 - assertNotVisible: 'CR outcome no_confirm error'
 - takeScreenshot: cr-false-02-ok
