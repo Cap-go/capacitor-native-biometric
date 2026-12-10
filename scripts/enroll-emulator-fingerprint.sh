@@ -68,6 +68,11 @@ enroll_log="${MAESTRO_ENROLL_LOG:-/tmp/maestro-enroll-fingerprint.log}"
 maestro_rc=0
 maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-enroll-fingerprint.yaml" >"$enroll_log" 2>&1 || maestro_rc=$?
 
+if ! fingerprint_enrolled; then
+  echo "enroll-emulator-fingerprint: running UIAutomator fallback"
+  bash "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh" || true
+fi
+
 kill "$feed_pid" 2>/dev/null || true
 wait "$feed_pid" 2>/dev/null || true
 trap - EXIT

@@ -45,7 +45,7 @@ case "$platform" in
     adb_pkg=(adb)
     [ -n "${MAESTRO_DEVICE:-}" ] && adb_pkg+=(-s "$MAESTRO_DEVICE")
     timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -q found; do sleep 2; done' _ "${adb_pkg[@]}"
-    chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
+    chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
     bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
     bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
     if ! bash "$root/scripts/enroll-emulator-fingerprint.sh" >"$out/android-enroll-fingerprint.log" 2>&1; then
