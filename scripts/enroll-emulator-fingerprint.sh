@@ -192,6 +192,16 @@ while [ "$SECONDS" -lt "$end" ]; do
     exit 0
   fi
 
+  if ui_contains 'Pixel Imprint' || ui_contains 'Set up'; then
+    for label in MORE More Next NEXT CONTINUE Continue Agree 'I agree' Got it; do
+      if tap_needle "$label"; then
+        break
+      fi
+    done
+    sleep 1
+    continue
+  fi
+
   if ui_contains 'Touch the sensor' || ui_contains 'Put your finger'; then
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
       finger_touch
