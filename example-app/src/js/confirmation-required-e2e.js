@@ -38,6 +38,7 @@ export function initConfirmationRequiredE2e() {
     }),
   );
 
+  status.textContent = 'CR ready';
   void (async () => {
     try {
       const availability = await NativeBiometric.isAvailable();

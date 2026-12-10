@@ -15,7 +15,7 @@ fingerprint_enrolled() {
   if "${adb_cmd[@]}" shell cmd fingerprint has-enrolled 0 2>/dev/null | grep -qi 'true'; then
     return 0
   fi
-  if "${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null | grep -qiE 'numFingerprints=[1-9]|Enrolled fingerprint|fingerprintIds=\[[^]]+\]|/fingerprint'; then
+  if "${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null | grep -qiE 'numFingerprints=[1-9]|Enrolled fingerprint|fingerprintIds=\[[^]]+\]'; then
     return 0
   fi
   return 1
