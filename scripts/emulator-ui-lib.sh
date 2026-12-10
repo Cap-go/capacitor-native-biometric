@@ -71,13 +71,11 @@ emulator_tap_from_dump() {
     python3 - "$dump_path" "$needle" "$exact" <<'PY'
 import re
 import sys
-import xml.etree.ElementTree as ET
 
 import html
 
 path, needle, exact = sys.argv[1], sys.argv[2].lower().strip(), sys.argv[3] == "1"
-raw = html.unescape(open(path, encoding="utf-8", errors="ignore").read())
-root = ET.fromstring(raw)
+text = html.unescape(open(path, encoding="utf-8", errors="ignore").read())
 
 def label_matches(lowered: str) -> bool:
     if exact:
@@ -88,22 +86,21 @@ def label_matches(lowered: str) -> bool:
         return True
     return False
 
-for node in root.iter("node"):
-    if node.attrib.get("clickable") != "true":
-        continue
-    label = (node.attrib.get("text") or node.attrib.get("content-desc") or "").strip()
-    if not label:
-        continue
-    lowered = label.lower().strip()
-    if not label_matches(lowered):
-        continue
-    bounds = node.attrib.get("bounds", "")
-    match = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
-    if not match:
-        continue
-    x1, y1, x2, y2 = match.groups()
-    print(x1, y1, x2, y2)
-    sys.exit(0)
+patterns = [
+    re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
+    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
+]
+for index, pattern in enumerate(patterns):
+    for match in pattern.finditer(text):
+        if index == 0:
+            label, x1, y1, x2, y2 = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
+        else:
+            x1, y1, x2, y2, label = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
+        lowered = label.lower().strip()
+        if not label or not label_matches(lowered):
+            continue
+        print(x1, y1, x2, y2)
+        sys.exit(0)
 sys.exit(1)
 PY
   )" || return 1
@@ -171,7 +168,13 @@ PY
 }
 
 fingerprint_prints_summary() {
-  "${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null | python3 <<'PY'
+  local dumpsys_out
+  dumpsys_out="$("${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null || true)"
+  if [ -z "$dumpsys_out" ]; then
+    echo "prints counts: unknown"
+    return 0
+  fi
+  printf '%s\n' "$dumpsys_out" | python3 <<'PY'
 import json
 import sys
 
