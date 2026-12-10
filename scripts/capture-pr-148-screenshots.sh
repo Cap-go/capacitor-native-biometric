@@ -20,8 +20,18 @@ adb_cmd=(adb)
 
 screencap() {
   local name="$1"
-  "${adb_cmd[@]}" exec-out screencap -p >"$out/$name.png"
-  echo "Wrote $out/$name.png"
+  local dest="$out/$name.png"
+  if ! "${adb_cmd[@]}" exec-out screencap -p >"$dest"; then
+    echo "screencap failed for $name (adb exec-out screencap exited nonzero)" >&2
+    rm -f "$dest"
+    return 1
+  fi
+  if [ ! -s "$dest" ]; then
+    echo "screencap produced an empty PNG for $name" >&2
+    rm -f "$dest"
+    return 1
+  fi
+  echo "Wrote $dest"
 }
 
 wait_for_boot() {
@@ -32,13 +42,17 @@ capture_flow() {
   local label="$1"
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
   local touch_pid=$!
+  local rc=0
   maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-confirmation-required-$label.yaml" \
-    --debug-output "$out/maestro-$label-debug"
-  local rc=$?
+    --debug-output "$out/maestro-$label-debug" || rc=$?
   kill "$touch_pid" 2>/dev/null || true
   wait "$touch_pid" 2>/dev/null || true
-  screencap "android-$label-after-flow"
-  return "$rc"
+  local cap_rc=0
+  screencap "android-$label-after-flow" || cap_rc=$?
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
+  return "$cap_rc"
 }
 
 chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"

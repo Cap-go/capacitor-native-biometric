@@ -82,7 +82,10 @@ open_fingerprint_enrollment() {
   done
   sleep 1
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
-  tap_label 'Fingerprint unlock' || tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || true
+  # Never tap the "Set up Pixel Imprint" title: the main loop handles that setup screen.
+  if ! ui_has 'Set up Pixel Imprint'; then
+    tap_label 'Fingerprint unlock' || tap_label_exact 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || true
+  fi
   sleep 1
 }
 
