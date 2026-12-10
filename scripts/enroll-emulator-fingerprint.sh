@@ -27,6 +27,42 @@ pull_ui() {
   [ -s "$ui_dump" ]
 }
 
+tap_resource_id() {
+  local rid="$1"
+  pull_ui || return 1
+  local bounds
+  bounds="$(
+    python3 - "$ui_dump" "$rid" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+pattern = re.compile(
+    r'resource-id="' + re.escape(sys.argv[2]) + r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+)
+match = pattern.search(text)
+if not match:
+    sys.exit(1)
+print(match.group(1), match.group(2), match.group(3), match.group(4))
+PY
+  )" || return 1
+  read -r x1 y1 x2 y2 <<<"$bounds"
+  "${adb_cmd[@]}" shell input tap "$(( (x1 + x2) / 2 ))" "$(( (y1 + y2) / 2 ))"
+}
+
+enter_device_pin() {
+  tap_resource_id 'com.android.settings:id/password_entry' || tap_needle 'PIN' || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    "${adb_cmd[@]}" shell input keyevent 67 >/dev/null 2>&1 || true
+  done
+  "${adb_cmd[@]}" shell input text 1234 >/dev/null 2>&1 || true
+  sleep 0.5
+  for label in Next NEXT Confirm Done; do
+    tap_needle "$label" && return 0
+  done
+  "${adb_cmd[@]}" shell input keyevent 66 >/dev/null 2>&1 || true
+}
+
 tap_needle() {
   local needle="$1"
   pull_ui || return 1
@@ -147,12 +183,8 @@ while [ "$SECONDS" -lt "$end" ]; do
     continue
   fi
 
-  if ui_contains 'PIN' || ui_contains 'pin' || ui_contains 'Enter your PIN'; then
-    "${adb_cmd[@]}" shell input text 1234 >/dev/null 2>&1 || true
-    sleep 1
-    for label in NEXT Next Confirm Done; do
-      tap_needle "$label" && break
-    done
+  if ui_contains 'Re-enter your PIN' || ui_contains 'Enter your device PIN' || ui_contains 'Enter your PIN'; then
+    enter_device_pin
     sleep 1
     continue
   fi
