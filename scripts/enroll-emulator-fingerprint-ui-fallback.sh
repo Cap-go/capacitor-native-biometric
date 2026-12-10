@@ -23,7 +23,9 @@ tap_label() {
 }
 
 enter_pin() {
-  tap_label 'PIN' || "${adb_cmd[@]}" shell input tap 540 1200
+  emulator_tap_resource_in_dump "$ui_dump" 'com.android.settings:id/password_entry' \
+    || tap_label 'PIN' \
+    || "${adb_cmd[@]}" shell input tap 540 1200
   for _ in 1 2 3 4 5 6 7 8 9 10; do "${adb_cmd[@]}" shell input keyevent 67 >/dev/null 2>&1 || true; done
   "${adb_cmd[@]}" shell input text 1234
   sleep 0.4
@@ -62,7 +64,7 @@ open_fingerprint_enrollment() {
 
 open_fingerprint_enrollment
 
-end=$((SECONDS + 150))
+end=$((SECONDS + 110))
 while [ "$SECONDS" -lt "$end" ]; do
   emulator_pull_ui_dismiss_anr "$ui_dump" || sleep 1
 
@@ -87,6 +89,12 @@ while [ "$SECONDS" -lt "$end" ]; do
   if ui_has 'Fingerprint added'; then
     tap_label 'Done' || true
     sleep 2
+    continue
+  fi
+
+  if ui_has 'Pixel Imprint' || ui_has 'Ways to unlock' || ui_has 'Tap to set up fingerprint'; then
+    tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || tap_label 'Fingerprint unlock' || true
+    sleep 1
     continue
   fi
 

@@ -34,6 +34,34 @@ sys.exit(1)
 PY
 }
 
+emulator_tap_resource_in_dump() {
+  local dump_path="${1:?ui dump path}"
+  local resource_id="${2:?resource id}"
+  local bounds
+  bounds="$(
+    python3 - "$dump_path" "$resource_id" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+pattern = re.compile(
+    r'resource-id="' + re.escape(sys.argv[2]) + r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'
+)
+match = pattern.search(text)
+if not match:
+    pattern2 = re.compile(
+        r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*resource-id="' + re.escape(sys.argv[2]) + r'"'
+    )
+    match = pattern2.search(text)
+if not match:
+    sys.exit(1)
+print(match.group(1), match.group(2), match.group(3), match.group(4))
+PY
+  )" || return 1
+  read -r x1 y1 x2 y2 <<<"$bounds"
+  "${adb_cmd[@]}" shell input tap "$(( (x1 + x2) / 2 ))" "$(( (y1 + y2) / 2 ))"
+}
+
 emulator_tap_from_dump() {
   local dump_path="${1:?ui dump path}"
   local needle="${2:?label}"
@@ -130,22 +158,18 @@ import re
 import sys
 
 text = sys.stdin.read()
-for line in text.splitlines():
-    stripped = line.strip()
-    if '"prints"' not in stripped:
-        continue
-    start = stripped.find("{")
-    if start < 0:
-        continue
+blob = "\n".join(text.splitlines())
+match = re.search(r'\{[^{}]*"prints"\s*:\s*\[[^\]]*\][^{}]*\}', blob)
+if match:
     try:
-        payload = json.loads(stripped[start:])
+        payload = json.loads(match.group(0))
+        prints = payload.get("prints", [])
+        counts = [str(p.get("count", 0)) for p in prints if isinstance(p, dict)]
+        if counts:
+            print("prints counts:", ",".join(counts))
+            sys.exit(0)
     except json.JSONDecodeError:
-        continue
-    prints = payload.get("prints", [])
-    counts = [str(p.get("count", 0)) for p in prints if isinstance(p, dict)]
-    if counts:
-        print("prints counts:", ",".join(counts))
-        sys.exit(0)
+        pass
 print("prints counts: unknown")
 PY
 }
