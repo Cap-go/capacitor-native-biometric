@@ -1,0 +1,149 @@
+# Refs #147: shared emulator UIAutomator helpers (source from other scripts).
+# Expects: adb_cmd=(adb ...) optional MAESTRO_DEVICE / ANDROID_SERIAL already applied.
+
+emulator_pull_ui() {
+  local dest="${1:?ui dump path}"
+  "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-ui-dump.xml >/dev/null 2>&1 || return 1
+  "${adb_cmd[@]}" pull /sdcard/cr-ui-dump.xml "$dest" >/dev/null 2>&1 || return 1
+  [ -s "$dest" ]
+}
+
+emulator_dismiss_anr_in_dump() {
+  local dump_path="${1:?ui dump path}"
+  python3 - "$dump_path" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8", errors="ignore").read()
+if "isn't responding" not in text:
+    sys.exit(1)
+patterns = [
+    re.compile(r'resource-id="android:id/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
+    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*resource-id="android:id/aerr_wait"'),
+    re.compile(r'text="Wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
+    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*text="Wait"'),
+]
+for pattern in patterns:
+    match = pattern.search(text)
+    if match:
+        x1, y1, x2, y2 = (int(match.group(1)), int(match.group(2)), int(match.group(3)), int(match.group(4)))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+emulator_tap_from_dump() {
+  local dump_path="${1:?ui dump path}"
+  local needle="${2:?label}"
+  local bounds
+  bounds="$(
+    python3 - "$dump_path" "$needle" <<'PY'
+import re
+import sys
+
+path, needle = sys.argv[1], sys.argv[2].lower().strip()
+text = open(path, encoding="utf-8", errors="ignore").read()
+patterns = [
+    re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
+    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
+]
+for index, pattern in enumerate(patterns):
+    for match in pattern.finditer(text):
+        if index == 0:
+            label, x1, y1, x2, y2 = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
+        else:
+            x1, y1, x2, y2, label = match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)
+        lowered = label.lower().strip()
+        if lowered == needle or (len(needle) >= 8 and needle in lowered):
+            print(x1, y1, x2, y2)
+            sys.exit(0)
+sys.exit(1)
+PY
+  )" || return 1
+  read -r x1 y1 x2 y2 <<<"$bounds"
+  "${adb_cmd[@]}" shell input tap "$(( (x1 + x2) / 2 ))" "$(( (y1 + y2) / 2 ))"
+}
+
+emulator_pull_ui_dismiss_anr() {
+  local dest="${1:?ui dump path}"
+  emulator_pull_ui "$dest" || return 1
+  local tap_xy
+  tap_xy="$(emulator_dismiss_anr_in_dump "$dest" 2>/dev/null || true)"
+  if [ -n "$tap_xy" ]; then
+    read -r tap_x tap_y <<<"$tap_xy"
+    "${adb_cmd[@]}" shell input tap "$tap_x" "$tap_y"
+    sleep 0.8
+    emulator_pull_ui "$dest" || return 1
+  fi
+  return 0
+}
+
+fingerprint_enrolled() {
+  local dumpsys_out
+  dumpsys_out="$("${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null || true)"
+  if [ -z "$dumpsys_out" ]; then
+    return 1
+  fi
+  if printf '%s\n' "$dumpsys_out" | python3 <<'PY'
+import json
+import re
+import sys
+
+text = sys.stdin.read()
+for line in text.splitlines():
+    stripped = line.strip()
+    if '"prints"' not in stripped:
+        continue
+    start = stripped.find("{")
+    if start < 0:
+        continue
+    try:
+        payload = json.loads(stripped[start:])
+    except json.JSONDecodeError:
+        continue
+    prints = payload.get("prints")
+    if isinstance(prints, list):
+        for entry in prints:
+            if isinstance(entry, dict) and int(entry.get("count", 0)) >= 1:
+                sys.exit(0)
+for line in text.splitlines():
+    if re.search(r"numFingerprints=[1-9]", line):
+        sys.exit(0)
+    if re.search(r"Enrolled fingerprint", line, re.I):
+        sys.exit(0)
+sys.exit(1)
+PY
+  then
+    return 0
+  fi
+  return 1
+}
+
+fingerprint_prints_summary() {
+  "${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null | python3 <<'PY'
+import json
+import re
+import sys
+
+text = sys.stdin.read()
+for line in text.splitlines():
+    stripped = line.strip()
+    if '"prints"' not in stripped:
+        continue
+    start = stripped.find("{")
+    if start < 0:
+        continue
+    try:
+        payload = json.loads(stripped[start:])
+    except json.JSONDecodeError:
+        continue
+    prints = payload.get("prints", [])
+    counts = [str(p.get("count", 0)) for p in prints if isinstance(p, dict)]
+    if counts:
+        print("prints counts:", ",".join(counts))
+        sys.exit(0)
+print("prints counts: unknown")
+PY
+}

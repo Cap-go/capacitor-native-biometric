@@ -1,24 +1,16 @@
 #!/usr/bin/env bash
-# Refs #147: enroll one emulator fingerprint (API 34+). Maestro settings flow + adb emu finger touch.
+# Refs #147: enroll one emulator fingerprint (API 34+). UIAutomator + adb emu finger touch.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
 adb_cmd=(adb)
 [ -n "$serial" ] && adb_cmd+=(-s "$serial")
+# shellcheck source=emulator-ui-lib.sh
+source "$root/scripts/emulator-ui-lib.sh"
 
 finger_touch() {
   "${adb_cmd[@]}" emu finger touch 1 >/dev/null 2>&1 || true
-}
-
-fingerprint_enrolled() {
-  if "${adb_cmd[@]}" shell cmd fingerprint has-enrolled 0 2>/dev/null | grep -qi 'true'; then
-    return 0
-  fi
-  if "${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null | grep -qiE 'numFingerprints=[1-9]|Enrolled fingerprint|fingerprintIds=\[[^]]+\]'; then
-    return 0
-  fi
-  return 1
 }
 
 unlock_device() {
@@ -32,7 +24,7 @@ unlock_device() {
 }
 
 if fingerprint_enrolled; then
-  echo "enroll-emulator-fingerprint: already enrolled"
+  echo "enroll-emulator-fingerprint: already enrolled ($(fingerprint_prints_summary))"
   exit 0
 fi
 
@@ -43,11 +35,6 @@ bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 "${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
 unlock_device
 bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
-
-for action in android.settings.FINGERPRINT_ENROLL android.settings.BIOMETRIC_ENROLL android.settings.SECURITY_SETTINGS; do
-  "${adb_cmd[@]}" shell am start -a "$action" >/dev/null 2>&1 || true
-  sleep 2
-done
 
 feed_finger() {
   local end_feed=$((SECONDS + 200))
@@ -64,13 +51,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-enroll_log="${MAESTRO_ENROLL_LOG:-/tmp/maestro-enroll-fingerprint.log}"
-maestro_rc=0
-maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-enroll-fingerprint.yaml" >"$enroll_log" 2>&1 || maestro_rc=$?
-
-if ! fingerprint_enrolled; then
-  echo "enroll-emulator-fingerprint: running UIAutomator fallback"
-  bash "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh" || true
+echo "enroll-emulator-fingerprint: running UIAutomator enrollment"
+if ! bash "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh"; then
+  kill "$feed_pid" 2>/dev/null || true
+  wait "$feed_pid" 2>/dev/null || true
+  trap - EXIT
+  echo "enroll-emulator-fingerprint: UIAutomator enrollment failed" >&2
+  echo "enroll-emulator-fingerprint: $(fingerprint_prints_summary)" >&2
+  cp /tmp/cr-enroll-ui.xml "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
+  "${adb_cmd[@]}" shell dumpsys fingerprint 2>&1 | head -n 25 >&2 || true
+  exit 1
 fi
 
 kill "$feed_pid" 2>/dev/null || true
@@ -78,12 +68,12 @@ wait "$feed_pid" 2>/dev/null || true
 trap - EXIT
 
 if fingerprint_enrolled; then
-  echo "enroll-emulator-fingerprint: success"
+  echo "enroll-emulator-fingerprint: success ($(fingerprint_prints_summary))"
   exit 0
 fi
 
-echo "enroll-emulator-fingerprint: failed (maestro exit $maestro_rc)" >&2
-echo "enroll-emulator-fingerprint: dumpsys fingerprint (head):" >&2
+echo "enroll-emulator-fingerprint: no enrolled fingerprint after flow" >&2
+echo "enroll-emulator-fingerprint: $(fingerprint_prints_summary)" >&2
+cp /tmp/cr-enroll-ui.xml "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
 "${adb_cmd[@]}" shell dumpsys fingerprint 2>&1 | head -n 25 >&2 || true
-tail -n 30 "$enroll_log" >&2 || true
 exit 1

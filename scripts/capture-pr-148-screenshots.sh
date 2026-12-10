@@ -28,30 +28,29 @@ wait_for_boot() {
   timeout 300 bash -c 'until adb shell service check package 2>/dev/null | grep -q found; do sleep 2; done'
 }
 
-enroll_fingerprint_if_needed() {
-  if "${adb_cmd[@]}" shell settings get secure fingerprint_unlock_disabled 2>/dev/null | grep -q 0; then
-  true
-  fi
-  # Emulator: set lock screen PIN then enroll one fingerprint via test touch during setup UI is brittle;
-  # rely on `adb emu finger touch` while the system prompt is open when a fingerprint is already enrolled on the AVD.
-}
-
 capture_flow() {
   local label="$1"
-  local tap="$2"
-  "${adb_cmd[@]}" shell am force-stop app.capgo.plugin.NativeBiometric || true
-  "${adb_cmd[@]}" shell am start -n app.capgo.plugin.NativeBiometric/.MainActivity
-  sleep 3
+  bash "$root/scripts/biometric-prompt-finger-touch.sh" &
+  local touch_pid=$!
   maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-confirmation-required-$label.yaml" \
-    --debug-output "$out/maestro-$label-debug" || true
+    --debug-output "$out/maestro-$label-debug"
+  local rc=$?
+  kill "$touch_pid" 2>/dev/null || true
+  wait "$touch_pid" 2>/dev/null || true
   screencap "android-$label-after-flow"
+  return "$rc"
 }
+
+chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
 
 "${adb_cmd[@]}" uninstall app.capgo.plugin.NativeBiometric >/dev/null 2>&1 || true
 "${adb_cmd[@]}" install -r "$apk"
 wait_for_boot
-enroll_fingerprint_if_needed
+bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
+MAESTRO_ENROLL_LOG="$out/android-enroll-fingerprint.log" MAESTRO_ENROLL_UI_COPY="$out/android-enroll-ui-last.xml" \
+  bash "$root/scripts/enroll-emulator-fingerprint.sh"
 
-echo "Ensure an emulator is booted and fingerprint is enrolled before capture."
-capture_flow "default" "CR verify default"
-capture_flow "false" "CR verify no confirm"
+status=0
+capture_flow "default" || status=1
+capture_flow "false" || status=1
+exit "$status"

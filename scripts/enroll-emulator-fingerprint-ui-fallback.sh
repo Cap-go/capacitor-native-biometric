@@ -1,54 +1,25 @@
 #!/usr/bin/env bash
-# Refs #147: UIAutomator fallback when Maestro enrollment does not finish.
-set -uo pipefail
+# Refs #147: UIAutomator fingerprint enrollment (Security / Pixel Imprint).
+set -euo pipefail
 
+root="$(cd "$(dirname "$0")/.." && pwd)"
 serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
 adb_cmd=(adb)
 [ -n "$serial" ] && adb_cmd+=(-s "$serial")
 ui_dump="/tmp/cr-enroll-ui.xml"
+# shellcheck source=emulator-ui-lib.sh
+source "$root/scripts/emulator-ui-lib.sh"
 
 finger_touch() {
   "${adb_cmd[@]}" emu finger touch 1 >/dev/null 2>&1 || true
 }
 
-pull_ui() {
-  "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-enroll-ui.xml >/dev/null 2>&1 || return 1
-  "${adb_cmd[@]}" pull /sdcard/cr-enroll-ui.xml "$ui_dump" >/dev/null 2>&1 || return 1
-  [ -s "$ui_dump" ]
+ui_has() {
+  grep -qi "$1" "$ui_dump"
 }
 
 tap_label() {
-  local needle="$1"
-  pull_ui || return 1
-  local bounds
-  bounds="$(
-    python3 - "$ui_dump" "$needle" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
-needle = sys.argv[2].lower().strip()
-patterns = [
-    re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
-    re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
-]
-for index, pattern in enumerate(patterns):
-    for m in pattern.finditer(text):
-        if index == 0:
-            label, x1, y1, x2, y2 = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
-        else:
-            x1, y1, x2, y2, label = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
-        l = label.lower().strip()
-        if l == needle or (len(needle) >= 8 and needle in l):
-            print(x1, y1, x2, y2)
-            sys.exit(0)
-sys.exit(1)
-PY
-  )" || return 1
-  read -r x1 y1 x2 y2 <<<"$bounds"
-  "${adb_cmd[@]}" shell input tap "$(( (x1 + x2) / 2 ))" "$(( (y1 + y2) / 2 ))"
-}
-
-ui_has() {
-  pull_ui && grep -qi "$1" "$ui_dump"
+  emulator_tap_from_dump "$ui_dump" "$1"
 }
 
 enter_pin() {
@@ -59,8 +30,51 @@ enter_pin() {
   tap_label 'NEXT' || tap_label 'Next' || tap_label 'Confirm' || "${adb_cmd[@]}" shell input keyevent 66
 }
 
+open_fingerprint_enrollment() {
+  "${adb_cmd[@]}" shell am start -a android.settings.FINGERPRINT_ENROLL >/dev/null 2>&1 || true
+  sleep 2
+  emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  if ui_has 'Fingerprint' || ui_has 'Imprint' || ui_has 'I AGREE' || ui_has 'Touch the sensor'; then
+    return 0
+  fi
+  "${adb_cmd[@]}" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || true
+  sleep 2
+  emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  for _ in 1 2 3 4 5; do
+    if tap_label 'Security & privacy'; then
+      sleep 1
+      break
+    fi
+    if tap_label 'Security'; then
+      sleep 1
+      break
+    fi
+    "${adb_cmd[@]}" shell input swipe 540 1800 540 600 350 >/dev/null 2>&1 || true
+    sleep 0.5
+    emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  done
+  tap_label 'Device unlock' || tap_label 'Screen lock' || true
+  sleep 1
+  emulator_pull_ui_dismiss_anr "$ui_dump" || true
+  tap_label 'Fingerprint unlock' || tap_label 'Fingerprint' || true
+  sleep 1
+}
+
+open_fingerprint_enrollment
+
 end=$((SECONDS + 150))
 while [ "$SECONDS" -lt "$end" ]; do
+  emulator_pull_ui_dismiss_anr "$ui_dump" || sleep 1
+
+  if ui_has 'Network & internet' && ui_has 'Battery'; then
+    open_fingerprint_enrollment
+    continue
+  fi
+
+  if fingerprint_enrolled; then
+    exit 0
+  fi
+
   if ui_has 'Touch the sensor' || ui_has 'Put your finger'; then
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
       finger_touch
@@ -69,22 +83,41 @@ while [ "$SECONDS" -lt "$end" ]; do
     sleep 2
     continue
   fi
+
   if ui_has 'Fingerprint added'; then
     tap_label 'Done' || true
-    exit 0
+    sleep 2
+    continue
   fi
+
   if ui_has 'I AGREE'; then
     tap_label 'I AGREE'
     sleep 1
     continue
   fi
-  if ui_has 'Re-enter your PIN' || ui_has 'Enter your device PIN'; then
+
+  if ui_has 'Re-enter your PIN' || ui_has 'Enter your device PIN' || ui_has 'Enter your PIN'; then
     enter_pin
     sleep 1
     continue
   fi
-  for label in MORE Next NEXT MORE 'Fingerprint unlock' Fingerprint; do
-    tap_label "$label" && break
+
+  tapped=0
+  for label in MORE Next NEXT 'Fingerprint unlock' Fingerprint 'Set up'; do
+    if tap_label "$label"; then
+      tapped=1
+      sleep 0.8
+      break
+    fi
   done
-  sleep 0.8
+
+  if [ "$tapped" -eq 0 ]; then
+    "${adb_cmd[@]}" shell input swipe 540 1800 540 600 350 >/dev/null 2>&1 || true
+    sleep 0.6
+  fi
 done
+
+if fingerprint_enrolled; then
+  exit 0
+fi
+exit 1
