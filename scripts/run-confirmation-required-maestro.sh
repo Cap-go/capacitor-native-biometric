@@ -59,6 +59,8 @@ case "$platform" in
       exit 1
     }
     sleep 2
+    export MAESTRO_DRIVER_STARTUP_TIMEOUT="${MAESTRO_DRIVER_STARTUP_TIMEOUT:-120000}"
+    export MAESTRO_CLI_NO_ANALYTICS="${MAESTRO_CLI_NO_ANALYTICS:-1}"
     "${adb_pkg[@]}" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
     "${adb_pkg[@]}" shell input keyevent 3 >/dev/null 2>&1 || true
     for flow_file in android-confirmation-required-default.yaml android-confirmation-required-false.yaml; do
@@ -66,6 +68,9 @@ case "$platform" in
       if ! run_flow_with_finger_auth "$name" "$flow_file"; then
         status=1
       fi
+      "${adb_pkg[@]}" shell am force-stop app.capgo.plugin.NativeBiometric >/dev/null 2>&1 || true
+      bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
+      sleep 2
     done
     mkdir -p "$out/screenshots"
     find "$out" -name '*.png' -print -exec cp {} "$out/screenshots/" \; 2>/dev/null || true
