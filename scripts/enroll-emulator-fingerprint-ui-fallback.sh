@@ -134,14 +134,14 @@ while [ "$SECONDS" -lt "$end" ]; do
     continue
   fi
 
-  if ui_has 'Pixel Imprint' || ui_has 'Ways to unlock' || ui_has 'Tap to set up fingerprint'; then
-    tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || tap_label 'Fingerprint unlock' || true
-    sleep 1
+  if ui_has 'Set up Pixel Imprint' || ui_has 'How it works'; then
+    tap_label 'MORE' || tap_label 'More' || "${adb_cmd[@]}" shell input tap 911 2242
+    sleep 2
     continue
   fi
 
-  if ui_has 'Set up Pixel Imprint' || ui_has 'How it works'; then
-    tap_label 'MORE' || tap_label 'More' || tap_label 'NEXT' || tap_label 'Next' || true
+  if ui_has 'Ways to unlock' || ui_has 'Tap to set up fingerprint'; then
+    tap_label_exact 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || tap_label 'Fingerprint unlock' || true
     sleep 1
     continue
   fi
@@ -152,8 +152,15 @@ while [ "$SECONDS" -lt "$end" ]; do
     continue
   fi
 
-  if ui_has 'Re-enter your PIN' || ui_has 'Enter your device PIN' || ui_has 'Enter your PIN'; then
-    enter_pin
+  if ui_has 'Re-enter your PIN' || ui_has 'Enter your device PIN' || ui_has 'Enter your PIN' || ui_has 'Confirm your PIN' || ui_has 'Choose your PIN'; then
+    enter_pin || tap_label '1' || true
+    sleep 1
+    continue
+  fi
+
+  if ui_has 'PIN' && ui_has 'Continue'; then
+    enter_pin || true
+    tap_label 'Continue' || tap_label 'NEXT' || true
     sleep 1
     continue
   fi
