@@ -83,19 +83,28 @@ tap_needle() {
 import re
 import sys
 
-path, needle = sys.argv[1], sys.argv[2].lower()
+path, needle = sys.argv[1], sys.argv[2].lower().strip()
 text = open(path, encoding="utf-8", errors="ignore").read()
 patterns = [
     re.compile(r'(?:text|content-desc)="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"'),
     re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*(?:text|content-desc)="([^"]*)"'),
 ]
+
+def matches(label: str) -> bool:
+    lowered = label.lower().strip()
+    if lowered == needle:
+        return True
+    if len(needle) >= 8 and needle in lowered:
+        return True
+    return False
+
 for pattern in patterns:
     for m in pattern.finditer(text):
         if pattern is patterns[0]:
             label, x1, y1, x2, y2 = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
         else:
             x1, y1, x2, y2, label = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
-        if needle in label.lower():
+        if matches(label):
             print(x1, y1, x2, y2)
             sys.exit(0)
 sys.exit(1)
@@ -192,8 +201,14 @@ while [ "$SECONDS" -lt "$end" ]; do
     exit 0
   fi
 
+  if ui_contains 'I AGREE' || ui_contains 'NO THANKS'; then
+    tap_needle 'I AGREE' || tap_needle 'I agree' || true
+    sleep 1
+    continue
+  fi
+
   if ui_contains 'Pixel Imprint' || ui_contains 'Set up'; then
-    for label in MORE More Next NEXT CONTINUE Continue Agree 'I agree' Got it; do
+    for label in MORE More Next NEXT CONTINUE Continue Got it; do
       if tap_needle "$label"; then
         break
       fi
