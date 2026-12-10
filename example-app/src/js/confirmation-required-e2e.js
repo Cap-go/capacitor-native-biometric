@@ -1,4 +1,4 @@
-// confirmationRequired Maestro harness (Refs #147). Flows assert on text written from plugin outcomes only.
+// confirmationRequired Maestro harness (Refs #147). Status lines use CR outcome * only (never button labels).
 import { NativeBiometric } from '@capgo/capacitor-native-biometric';
 
 export function initConfirmationRequiredE2e() {
@@ -7,18 +7,18 @@ export function initConfirmationRequiredE2e() {
     return;
   }
 
-  async function run(label, action) {
+  async function run(outcomePrefix, action) {
     status.textContent = 'CR pending';
     try {
       const detail = await action();
-      status.textContent = `${label} ok ${detail}`;
+      status.textContent = `${outcomePrefix} ok ${detail}`;
     } catch (error) {
-      status.textContent = `${label} error code=${error?.code ?? 'none'} message=${error?.message ?? String(error)}`;
+      status.textContent = `${outcomePrefix} error code=${error?.code ?? 'none'} message=${error?.message ?? String(error)}`;
     }
   }
 
   document.getElementById('cr-verify-default')?.addEventListener('click', () =>
-    run('CR verify default', async () => {
+    run('CR outcome default', async () => {
       await NativeBiometric.verifyIdentity({
         title: 'CR default',
         reason: 'Maestro default confirmationRequired omitted',
@@ -28,7 +28,7 @@ export function initConfirmationRequiredE2e() {
   );
 
   document.getElementById('cr-verify-no-confirm')?.addEventListener('click', () =>
-    run('CR verify no confirm', async () => {
+    run('CR outcome no_confirm', async () => {
       await NativeBiometric.verifyIdentity({
         title: 'CR no confirm',
         reason: 'Maestro confirmationRequired false',
@@ -38,6 +38,12 @@ export function initConfirmationRequiredE2e() {
     }),
   );
 
-  status.textContent = 'CR ready';
-  void NativeBiometric.getPluginVersion().catch(() => {});
+  void (async () => {
+    try {
+      const availability = await NativeBiometric.isAvailable();
+      status.textContent = `CR ready biometry=${availability.biometryType} strong=${availability.strongBiometryIsAvailable}`;
+    } catch {
+      status.textContent = 'CR ready biometry=unknown';
+    }
+  })();
 }

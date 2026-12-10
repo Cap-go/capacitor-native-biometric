@@ -1,0 +1,63 @@
+# Refs #147: enroll fingerprint on Android emulator (run with scripts/enroll-emulator-fingerprint.sh feeding emu finger touch).
+appId: com.android.settings
+---
+- launchApp
+- tapOn:
+    text: 'Wait'
+    optional: true
+- tapOn:
+    text: 'Security & privacy'
+    optional: true
+- tapOn:
+    text: 'Security'
+    optional: true
+- scrollUntilVisible:
+    element:
+      text: 'Fingerprint'
+    direction: DOWN
+    timeout: 45000
+    optional: true
+- tapOn:
+    text: 'Fingerprint unlock'
+    optional: true
+- tapOn:
+    text: 'Fingerprint'
+- tapOn:
+    text: 'Agree'
+    optional: true
+- tapOn:
+    text: 'I agree'
+    optional: true
+- inputText: '1234'
+- tapOn:
+    text: 'NEXT'
+    optional: true
+- tapOn:
+    text: 'Next'
+    optional: true
+- tapOn:
+    text: 'Confirm'
+    optional: true
+- inputText: '1234'
+- tapOn:
+    text: 'NEXT'
+    optional: true
+- tapOn:
+    text: 'Next'
+    optional: true
+- tapOn:
+    text: 'Confirm'
+    optional: true
+- extendedWaitUntil:
+    visible: 'Touch the sensor'
+    timeout: 90000
+- extendedWaitUntil:
+    visible: 'Fingerprint added'
+    timeout: 120000
+- extendedWaitUntil:
+    visible: 'Done'
+    timeout: 30000
+    optional: true
+- tapOn:
+    text: 'Done'
+    optional: true

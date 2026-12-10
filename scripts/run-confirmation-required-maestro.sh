@@ -27,26 +27,42 @@ run_flow() {
   return 1
 }
 
+run_flow_with_finger_auth() {
+  local name="$1"
+  local flow_file="$2"
+  bash "$root/scripts/biometric-prompt-finger-touch.sh" &
+  local touch_pid=$!
+  run_flow "$name" "$flow_file"
+  local rc=$?
+  kill "$touch_pid" 2>/dev/null || true
+  wait "$touch_pid" 2>/dev/null || true
+  return "$rc"
+}
+
 case "$platform" in
   android)
     apk="${2:?apk path required}"
     adb_pkg=(adb)
     [ -n "${MAESTRO_DEVICE:-}" ] && adb_pkg+=(-s "$MAESTRO_DEVICE")
     timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -q found; do sleep 2; done' _ "${adb_pkg[@]}"
+    chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh"
+    MAESTRO_ENROLL_LOG="$out/android-enroll-fingerprint.log"
+    if ! bash "$root/scripts/enroll-emulator-fingerprint.sh"; then
+      echo "FAIL fingerprint enrollment"
+      exit 1
+    fi
     "${adb_pkg[@]}" uninstall app.capgo.plugin.NativeBiometric >/dev/null 2>&1 || true
     "${adb_pkg[@]}" install "$apk" >"$out/android-install.log" 2>&1 || {
       echo "FAIL install $apk"
       exit 1
     }
-    sleep 3
-    "${adb_pkg[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
+    sleep 2
     "${adb_pkg[@]}" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
     "${adb_pkg[@]}" shell input keyevent 3 >/dev/null 2>&1 || true
     for flow_file in android-confirmation-required-default.yaml android-confirmation-required-false.yaml; do
       name="android-${flow_file%.yaml}"
-      if ! run_flow "$name" "$flow_file"; then
-        sleep 5
-        run_flow "$name-retry" "$flow_file" || status=1
+      if ! run_flow_with_finger_auth "$name" "$flow_file"; then
+        status=1
       fi
     done
     mkdir -p "$out/screenshots"
