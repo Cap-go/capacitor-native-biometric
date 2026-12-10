@@ -15,7 +15,7 @@ finger_touch() {
 }
 
 ui_has() {
-  grep -qi "$1" "$ui_dump"
+  [ -f "$ui_dump" ] && grep -qi "$1" "$ui_dump"
 }
 
 tap_label() {
