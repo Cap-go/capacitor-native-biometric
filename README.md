@@ -32,6 +32,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 - **Authenticate**: `verifyIdentity()` shows the native biometric prompt.
 - **Credentials**: `setCredentials()`, `getCredentials()`, `getSecureCredentials()` and `deleteCredentials()` per server.
 - **Secure data**: `setData()`, `getData()` and `getSecureData()` store any string value.
+- **One-step face unlock**: on Android, `confirmationRequired: false` lets face unlock finish without the extra confirm tap.
 - **Change events**: the `biometryChange` listener runs when the app resumes, so you can detect enrollment changes made while it was in the background.
 - **Platforms**: iOS, Android and Web. Web provides mocks for development.
 
@@ -308,6 +309,29 @@ async saveCredentials(username: string, password: string) {
   this.navigateToHome();
 }
 ```
+
+### Skip the Face Unlock Confirm Tap (Android)
+
+On Android, face unlock usually asks the user to tap a confirm button after their face is recognized. Pass `confirmationRequired: false` to hint that the prompt can finish as soon as the face matches, with no extra tap. Fingerprint and device credential flows are unaffected.
+
+```ts
+import { NativeBiometric } from "@capgo/capacitor-native-biometric";
+
+await NativeBiometric.verifyIdentity({
+  title: "Log in",
+  confirmationRequired: false,
+});
+
+// Also accepted by setCredentials(), getSecureCredentials(), setData() and getSecureData()
+const credentials = await NativeBiometric.getSecureCredentials({
+  server: "www.example.com",
+  confirmationRequired: false,
+});
+```
+
+- **Default:** `true`, so the confirm step stays unless you opt out.
+- **Only a hint:** the system may ignore it.
+- **Android only:** ignored on iOS, where Face ID has no separate confirm tap.
 
 ### Biometric Auth Errors
 
