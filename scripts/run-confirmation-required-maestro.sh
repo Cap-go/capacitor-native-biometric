@@ -12,10 +12,7 @@ status=0
 
 maestro_test_args() {
   local name="$1"
-  MAESTRO_TEST_ARGS=(--format junit --output "$out/$name.xml")
-  if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
-    MAESTRO_TEST_ARGS+=(--debug-output "$out/$name-debug")
-  fi
+  MAESTRO_TEST_ARGS=(--format junit --output "$out/$name.xml" --debug-output "$out/$name-debug")
 }
 
 run_flow() {

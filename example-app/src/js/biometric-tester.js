@@ -10,7 +10,7 @@ import {
   AccessControl,
 } from '@capgo/capacitor-native-biometric';
 import { SplashScreen } from '@capacitor/splash-screen';
-import './confirmation-required-e2e.js';
+import { initConfirmationRequiredE2e } from './confirmation-required-e2e.js';
 
 // Simple function-based approach - no Web Components
 function createBiometricTester() {
@@ -749,6 +749,7 @@ function createBiometricTester() {
 
 // Create and append the tester
 document.body.appendChild(createBiometricTester());
+initConfirmationRequiredE2e();
 
 if (Capacitor.isNativePlatform()) {
   CapacitorUpdater.notifyAppReady().catch((error) => {
