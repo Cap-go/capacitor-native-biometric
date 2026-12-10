@@ -22,9 +22,20 @@ fingerprint_enrolled() {
 }
 
 pull_ui() {
-  "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-enroll-ui.xml >/dev/null 2>&1 || return 1
-  "${adb_cmd[@]}" pull /sdcard/cr-enroll-ui.xml "$ui_dump" >/dev/null 2>&1 || return 1
-  [ -s "$ui_dump" ]
+  local attempt
+  for attempt in 1 2 3 4; do
+    "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-enroll-ui.xml >/dev/null 2>&1 || return 1
+    "${adb_cmd[@]}" pull /sdcard/cr-enroll-ui.xml "$ui_dump" >/dev/null 2>&1 || return 1
+    [ -s "$ui_dump" ] || return 1
+    if grep -qi "isn't responding" "$ui_dump"; then
+      tap_resource_id 'android:id/aerr_wait' || tap_needle 'Wait' || true
+      sleep 1
+      "${adb_cmd[@]}" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+      continue
+    fi
+    return 0
+  done
+  return 1
 }
 
 tap_resource_id() {
@@ -107,6 +118,7 @@ ui_contains() {
 prepare_device() {
   root="$(cd "$(dirname "$0")/.." && pwd)"
   bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
+  "${adb_cmd[@]}" shell pm disable-user --user 0 com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell settings put global device_provisioned 1 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
@@ -161,8 +173,6 @@ taps=(
 )
 
 while [ "$SECONDS" -lt "$end" ]; do
-  bash "$(cd "$(dirname "$0")/.." && pwd)/scripts/dismiss-emulator-system-dialogs.sh" >/dev/null 2>&1 || true
-
   if fingerprint_enrolled; then
     echo "enroll-emulator-fingerprint: success"
     exit 0
