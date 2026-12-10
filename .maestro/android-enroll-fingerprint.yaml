@@ -1,47 +1,26 @@
-# Refs #147: enroll fingerprint on Android emulator (with scripts/enroll-emulator-fingerprint.sh feeding emu finger touch).
+# Refs #147: Pixel Imprint / fingerprint enrollment on API 34 emulator.
 appId: com.android.settings
 ---
-- launchApp
+- launchApp:
+    clearState: false
+    stopApp: false
 - tapOn:
     text: 'Wait'
     optional: true
 - tapOn:
-    text: 'Search settings'
+    text: 'I AGREE'
     optional: true
 - tapOn:
-    text: 'Search Settings'
-    optional: true
-- inputText: 'Fingerprint unlock'
-- tapOn:
-    text: 'Fingerprint unlock'
+    text: 'MORE'
     optional: true
 - tapOn:
-    text: 'Fingerprint'
-    optional: true
-- scrollUntilVisible:
-    element:
-      text: 'Fingerprint unlock'
-    direction: DOWN
-    timeout: 60000
+    text: 'Next'
     optional: true
 - tapOn:
-    text: 'Fingerprint unlock'
-    optional: true
-- tapOn:
-    text: 'Fingerprint'
-- tapOn:
-    text: 'Agree'
-    optional: true
-- tapOn:
-    text: 'I agree'
-    optional: true
-- tapOn:
-    text: 'More'
-    optional: true
-- tapOn:
-    text: 'Got it'
+    text: 'NEXT'
     optional: true
 - inputText: '1234'
+    optional: true
 - tapOn:
     text: 'NEXT'
     optional: true
@@ -52,6 +31,7 @@ appId: com.android.settings
     text: 'Confirm'
     optional: true
 - inputText: '1234'
+    optional: true
 - tapOn:
     text: 'NEXT'
     optional: true
@@ -60,9 +40,6 @@ appId: com.android.settings
     optional: true
 - tapOn:
     text: 'Confirm'
-    optional: true
-- tapOn:
-    text: 'Done'
     optional: true
 - extendedWaitUntil:
     visible: 'Touch the sensor'
