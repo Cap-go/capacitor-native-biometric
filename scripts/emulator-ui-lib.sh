@@ -71,35 +71,39 @@ emulator_tap_from_dump() {
     python3 - "$dump_path" "$needle" "$exact" <<'PY'
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 import html
 
 path, needle, exact = sys.argv[1], sys.argv[2].lower().strip(), sys.argv[3] == "1"
-text = html.unescape(open(path, encoding="utf-8", errors="ignore").read())
-node_re = re.compile(
-    r"<node\b([^>]*)\bbounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"[^>]*/>",
-    re.I,
-)
-for attrs, x1, y1, x2, y2 in node_re.findall(text):
-    if 'clickable="true"' not in attrs:
+raw = html.unescape(open(path, encoding="utf-8", errors="ignore").read())
+root = ET.fromstring(raw)
+
+def label_matches(lowered: str) -> bool:
+    if exact:
+        return lowered == needle
+    if lowered == needle:
+        return True
+    if len(needle) >= 8 and needle in lowered and not lowered.startswith("more "):
+        return True
+    return False
+
+for node in root.iter("node"):
+    if node.attrib.get("clickable") != "true":
         continue
-    label = ""
-    for key in ("text", "content-desc"):
-        m = re.search(rf'{key}="([^"]*)"', attrs)
-        if m and m.group(1):
-            label = m.group(1)
-            break
+    label = (node.attrib.get("text") or node.attrib.get("content-desc") or "").strip()
     if not label:
         continue
     lowered = label.lower().strip()
-    # Partial match must not map "Security & privacy" onto "More security & privacy".
-    if exact:
-        ok = lowered == needle
-    else:
-        ok = lowered == needle or (len(needle) >= 8 and needle in lowered and not lowered.startswith("more "))
-    if ok:
-        print(x1, y1, x2, y2)
-        sys.exit(0)
+    if not label_matches(lowered):
+        continue
+    bounds = node.attrib.get("bounds", "")
+    match = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+    if not match:
+        continue
+    x1, y1, x2, y2 = match.groups()
+    print(x1, y1, x2, y2)
+    sys.exit(0)
 sys.exit(1)
 PY
   )" || return 1

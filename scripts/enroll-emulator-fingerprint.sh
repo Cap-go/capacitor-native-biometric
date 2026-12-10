@@ -18,9 +18,6 @@ unlock_device() {
   "${adb_cmd[@]}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
   "${adb_cmd[@]}" shell input swipe 540 2000 540 800 250 >/dev/null 2>&1 || true
   sleep 1
-  "${adb_cmd[@]}" shell input text 1234 >/dev/null 2>&1 || true
-  "${adb_cmd[@]}" shell input keyevent 66 >/dev/null 2>&1 || true
-  sleep 1
 }
 
 if fingerprint_enrolled; then

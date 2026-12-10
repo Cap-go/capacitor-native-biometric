@@ -27,11 +27,10 @@ tap_label_exact() {
 }
 
 enter_pin() {
-  emulator_tap_resource_in_dump "$ui_dump" 'com.android.settings:id/password_entry' \
-    || tap_label 'PIN' \
-    || "${adb_cmd[@]}" shell input tap 540 1200
+  emulator_tap_resource_in_dump "$ui_dump" 'com.android.settings:id/password_entry' || return 1
+  sleep 0.3
   for _ in 1 2 3 4 5 6 7 8 9 10; do "${adb_cmd[@]}" shell input keyevent 67 >/dev/null 2>&1 || true; done
-  "${adb_cmd[@]}" shell input text 1234
+  for key in 8 9 10 11; do "${adb_cmd[@]}" shell input keyevent "$key" >/dev/null 2>&1 || true; done
   sleep 0.4
   tap_label 'NEXT' || tap_label 'Next' || tap_label 'Confirm' || "${adb_cmd[@]}" shell input keyevent 66
 }
@@ -57,7 +56,7 @@ open_fingerprint_enrollment() {
   sleep 2
   emulator_pull_ui_dismiss_anr "$ui_dump" || true
   if ui_has 'Pixel Imprint' || ui_has 'Ways to unlock' || ui_has 'Touch the sensor' || ui_has 'Fingerprint'; then
-  return 0
+    return 0
   fi
   "${adb_cmd[@]}" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || true
   sleep 2
@@ -99,6 +98,15 @@ while [ "$SECONDS" -lt "$end" ]; do
     emulator_pull_ui_dismiss_anr "$ui_dump" || true
     tap_label_exact 'Device unlock' || tap_label_exact 'Screen lock' || true
     sleep 1
+    continue
+  fi
+
+  if ui_has 'Google Search' || ui_has 'com.google.android.googlequicksearchbox'; then
+    "${adb_cmd[@]}" shell am force-stop com.google.android.googlequicksearchbox >/dev/null 2>&1 || true
+    "${adb_cmd[@]}" shell am force-stop com.android.chrome >/dev/null 2>&1 || true
+    "${adb_cmd[@]}" shell input keyevent 3 >/dev/null 2>&1 || true
+    sleep 0.5
+    open_fingerprint_enrollment
     continue
   fi
 
