@@ -7,7 +7,10 @@ export function initConfirmationRequiredE2e() {
     return;
   }
 
+  let verificationActive = false;
+
   async function run(outcomePrefix, action) {
+    verificationActive = true;
     status.textContent = 'CR pending';
     try {
       const detail = await action();
@@ -42,9 +45,13 @@ export function initConfirmationRequiredE2e() {
   void (async () => {
     try {
       const availability = await NativeBiometric.isAvailable();
-      status.textContent = `CR ready biometry=${availability.biometryType} strong=${availability.strongBiometryIsAvailable}`;
+      if (!verificationActive) {
+        status.textContent = `CR ready biometry=${availability.biometryType} strong=${availability.strongBiometryIsAvailable}`;
+      }
     } catch {
-      status.textContent = 'CR ready biometry=unknown';
+      if (!verificationActive) {
+        status.textContent = 'CR ready biometry=unknown';
+      }
     }
   })();
 }

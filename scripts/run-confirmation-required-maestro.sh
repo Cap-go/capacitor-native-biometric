@@ -42,8 +42,18 @@ run_flow_with_finger_auth() {
 case "$platform" in
   android)
     apk="${2:?apk path required}"
+    android_serial="${ANDROID_SERIAL:-}"
+    maestro_serial="${MAESTRO_DEVICE:-}"
+    if [ -n "$android_serial" ] && [ -n "$maestro_serial" ] && [ "$android_serial" != "$maestro_serial" ]; then
+      echo "ANDROID_SERIAL ($android_serial) and MAESTRO_DEVICE ($maestro_serial) conflict" >&2
+      exit 1
+    fi
+    resolved_serial="${maestro_serial:-$android_serial}"
+    if [ -n "$resolved_serial" ]; then
+      export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
+    fi
     adb_pkg=(adb)
-    [ -n "${MAESTRO_DEVICE:-}" ] && adb_pkg+=(-s "$MAESTRO_DEVICE")
+    [ -n "$resolved_serial" ] && adb_pkg+=(-s "$resolved_serial")
     timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -qE ": found$"; do sleep 2; done' _ "${adb_pkg[@]}"
     chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
     bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
