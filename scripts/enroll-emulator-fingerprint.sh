@@ -34,7 +34,7 @@ unlock_device
 bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 
 feed_finger() {
-  local end_feed=$((SECONDS + 130))
+  local end_feed=$((SECONDS + 175))
   while [ "$SECONDS" -lt "$end_feed" ]; do
     finger_touch
     sleep 0.55

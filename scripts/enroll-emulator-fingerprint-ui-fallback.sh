@@ -88,7 +88,7 @@ open_fingerprint_enrollment() {
 
 open_fingerprint_enrollment
 
-end=$((SECONDS + 110))
+end=$((SECONDS + 150))
 while [ "$SECONDS" -lt "$end" ]; do
   emulator_pull_ui_dismiss_anr "$ui_dump" || sleep 1
 
@@ -136,6 +136,12 @@ while [ "$SECONDS" -lt "$end" ]; do
 
   if ui_has 'Pixel Imprint' || ui_has 'Ways to unlock' || ui_has 'Tap to set up fingerprint'; then
     tap_label 'Pixel Imprint' || tap_label 'Tap to set up fingerprint' || tap_label 'Fingerprint unlock' || true
+    sleep 1
+    continue
+  fi
+
+  if ui_has 'Set up Pixel Imprint' || ui_has 'How it works'; then
+    tap_label 'MORE' || tap_label 'More' || tap_label 'NEXT' || tap_label 'Next' || true
     sleep 1
     continue
   fi

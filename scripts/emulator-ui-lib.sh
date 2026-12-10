@@ -132,12 +132,13 @@ fingerprint_enrolled() {
   if [ -z "$dumpsys_out" ]; then
     return 1
   fi
-  if printf '%s\n' "$dumpsys_out" | python3 <<'PY'
+  if DUMPSYS_FINGERPRINT="$dumpsys_out" python3 <<'PY'
 import json
+import os
 import re
 import sys
 
-text = sys.stdin.read()
+text = os.environ.get("DUMPSYS_FINGERPRINT", "")
 for line in text.splitlines():
     stripped = line.strip()
     if '"prints"' not in stripped:
@@ -174,11 +175,12 @@ fingerprint_prints_summary() {
     echo "prints counts: unknown"
     return 0
   fi
-  printf '%s\n' "$dumpsys_out" | python3 <<'PY'
+  DUMPSYS_FINGERPRINT="$dumpsys_out" python3 <<'PY'
 import json
+import os
 import sys
 
-text = sys.stdin.read()
+text = os.environ.get("DUMPSYS_FINGERPRINT", "")
 for line in text.splitlines():
     stripped = line.strip()
     if '"prints"' not in stripped:
