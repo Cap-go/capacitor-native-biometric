@@ -4,7 +4,9 @@
 emulator_pull_ui() {
   local dest="${1:?ui dump path}"
   rm -f "$dest"
-  "${adb_cmd[@]}" shell rm -f /sdcard/cr-ui-dump.xml >/dev/null 2>&1 || true
+  if ! "${adb_cmd[@]}" shell rm -f /sdcard/cr-ui-dump.xml >/dev/null 2>&1; then
+    return 1
+  fi
   if ! "${adb_cmd[@]}" shell uiautomator dump /sdcard/cr-ui-dump.xml >/dev/null 2>&1; then
     rm -f "$dest"
     return 1

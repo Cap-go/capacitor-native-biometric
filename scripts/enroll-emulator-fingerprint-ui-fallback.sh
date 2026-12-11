@@ -93,7 +93,10 @@ open_fingerprint_enrollment
 
 end=$((SECONDS + 150))
 while [ "$SECONDS" -lt "$end" ]; do
-  emulator_pull_ui_dismiss_anr "$ui_dump" || sleep 1
+  if ! emulator_pull_ui_dismiss_anr "$ui_dump"; then
+    sleep 1
+    continue
+  fi
 
   if ui_has 'More security &amp; privacy' || ui_has 'More security & privacy'; then
     tap_label 'Navigate up' || "${adb_cmd[@]}" shell input keyevent 4
