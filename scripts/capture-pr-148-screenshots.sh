@@ -33,7 +33,8 @@ active_pids=()
 stop_active_children() {
   local pid
   for pid in ${active_pids[@]+"${active_pids[@]}"}; do
-    kill "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    pkill -TERM -P "$pid" 2>/dev/null || true
   done
   for pid in ${active_pids[@]+"${active_pids[@]}"}; do
     wait "$pid" 2>/dev/null || true
@@ -70,12 +71,12 @@ capture_flow() {
   # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
   rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="cr-$label-01-prompt"
-  bash "$root/scripts/biometric-prompt-finger-touch.sh" &
+  (exec bash "$root/scripts/biometric-prompt-finger-touch.sh") &
   local touch_pid=$!
   local rc=0
-  # Run Maestro in the background and wait for it, so a TERM/INT trap runs at once instead of after Maestro.
-  maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-confirmation-required-$label.yaml" \
-    --debug-output "$out/maestro-$label-debug" &
+  # exec maestro so flow_pid is the CLI, not a subshell waiting on it.
+  (exec maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-confirmation-required-$label.yaml" \
+    --debug-output "$out/maestro-$label-debug") &
   local flow_pid=$!
   active_pids=("$flow_pid" "$touch_pid")
   wait "$flow_pid" || rc=$?

@@ -16,7 +16,8 @@ active_pids=()
 stop_active_children() {
   local pid
   for pid in ${active_pids[@]+"${active_pids[@]}"}; do
-    kill "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    pkill -TERM -P "$pid" 2>/dev/null || true
   done
   for pid in ${active_pids[@]+"${active_pids[@]}"}; do
     wait "$pid" 2>/dev/null || true
@@ -32,18 +33,6 @@ maestro_test_args() {
   MAESTRO_TEST_ARGS=(--format junit --output "$out/$name.xml" --debug-output "$out/$name-debug")
 }
 
-run_flow() {
-  local name="$1"
-  local flow="$root/.maestro/$2"
-  maestro_test_args "$name"
-  if (cd "$out" && maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$flow" "${MAESTRO_TEST_ARGS[@]}" >"$out/$name.log" 2>&1); then
-    echo "PASS $name"
-    return 0
-  fi
-  echo "FAIL $name (see $out/$name.log)"
-  return 1
-}
-
 run_flow_with_finger_auth() {
   local name="$1"
   local flow_file="$2"
@@ -56,14 +45,21 @@ run_flow_with_finger_auth() {
   # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
   rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="$gate_shot"
-  bash "$root/scripts/biometric-prompt-finger-touch.sh" &
+  local flow="$root/.maestro/$flow_file"
+  maestro_test_args "$name"
+  (exec bash "$root/scripts/biometric-prompt-finger-touch.sh") &
   local touch_pid=$!
-  # Run the flow in the background and wait for it, so a TERM/INT trap runs at once instead of after Maestro.
-  run_flow "$name" "$flow_file" &
+  # exec maestro so flow_pid is the CLI, not a function subshell waiting on it.
+  (cd "$out" && exec maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$flow" "${MAESTRO_TEST_ARGS[@]}" >"$out/$name.log" 2>&1) &
   local flow_pid=$!
   active_pids=("$flow_pid" "$touch_pid")
   local rc=0
   wait "$flow_pid" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "PASS $name"
+  else
+    echo "FAIL $name (see $out/$name.log)"
+  fi
   active_pids=("$touch_pid")
   stop_active_children
   return "$rc"
