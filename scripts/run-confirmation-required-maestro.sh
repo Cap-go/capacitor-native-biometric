@@ -36,6 +36,8 @@ run_flow_with_finger_auth() {
     *false*) gate_shot=cr-false-01-prompt ;;
   esac
   export BIOMETRIC_FINGER_TOUCH_DEBUG_DIR="$out/$name-debug"
+  # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
+  rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="$gate_shot"
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
   local touch_pid=$!

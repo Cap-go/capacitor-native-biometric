@@ -50,6 +50,8 @@ wait_for_boot() {
 capture_flow() {
   local label="$1"
   export BIOMETRIC_FINGER_TOUCH_DEBUG_DIR="$out/maestro-$label-debug"
+  # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
+  rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="cr-$label-01-prompt"
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
   local touch_pid=$!

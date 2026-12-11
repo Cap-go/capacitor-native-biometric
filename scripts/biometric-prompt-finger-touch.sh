@@ -12,7 +12,10 @@ source "$root/scripts/emulator-ui-lib.sh"
 
 confirm_ui_dump=/tmp/cr-bio-confirm-ui.xml
 # The runner kills this helper after each flow, so remove the UI dump on TERM/INT as well as on exit.
-trap 'rm -f "$confirm_ui_dump"' EXIT
+# Only screenshots written after this helper started can release the gate, so a file left by an earlier run
+# in a reused debug directory never sends a touch before the current flow has captured its prompt.
+gate_marker="$(mktemp "${TMPDIR:-/tmp}/cr-finger-gate.XXXXXX")"
+trap 'rm -f "$confirm_ui_dump" "$gate_marker"' EXIT
 trap 'exit 143' TERM INT
 
 timeout_sec="${BIOMETRIC_FINGER_TOUCH_TIMEOUT_SEC:-300}"
@@ -27,7 +30,7 @@ prompt_visible() {
 
 maestro_prompt_screenshot_ready() {
   [ -n "$gate_snapshot" ] && [ -n "$gate_debug_dir" ] &&
-    find "$gate_debug_dir" -name "${gate_snapshot}.png" -print -quit 2>/dev/null | grep -q .
+    find "$gate_debug_dir" -name "${gate_snapshot}.png" -newer "$gate_marker" -print -quit 2>/dev/null | grep -q .
 }
 
 tap_post_auth_confirm() {
