@@ -66,9 +66,9 @@ capture_flow() {
 
 chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
 
+wait_for_boot
 "${adb_cmd[@]}" uninstall app.capgo.plugin.NativeBiometric >/dev/null 2>&1 || true
 "${adb_cmd[@]}" install -r "$apk"
-wait_for_boot
 bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 MAESTRO_ENROLL_LOG="$out/android-enroll-fingerprint.log" MAESTRO_ENROLL_UI_COPY="$out/android-enroll-ui-last.xml" \
   bash "$root/scripts/enroll-emulator-fingerprint.sh"

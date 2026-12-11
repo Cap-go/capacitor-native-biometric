@@ -29,9 +29,29 @@ unlock_device() {
   sleep 1
 }
 
+enter_device_pin() {
+  local ui_dump=/tmp/cr-unlock-pin-ui.xml
+  emulator_pull_ui "$ui_dump" || true
+  emulator_tap_resource_in_dump "$ui_dump" 'com.android.systemui:id/passwordEntry' 2>/dev/null ||
+    emulator_tap_resource_in_dump "$ui_dump" 'com.android.settings:id/password_entry' 2>/dev/null ||
+    true
+  rm -f "$ui_dump"
+  for key in 8 9 10 11; do "${adb_cmd[@]}" shell input keyevent "$key" >/dev/null 2>&1 || true; done
+  sleep 0.4
+  "${adb_cmd[@]}" shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 1
+}
+
+prepare_device_for_maestro() {
+  bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
+  unlock_device
+  enter_device_pin
+}
+
 # The helpers always touch emulator finger 1, so finger 1 itself must be enrolled; any other ID does not authenticate.
 finger1_before="$(fingerprint_finger1_state)"
 if [ "$finger1_before" = "yes" ]; then
+  prepare_device_for_maestro
   echo "enroll-emulator-fingerprint: finger 1 already enrolled ($(fingerprint_prints_summary))"
   exit 0
 fi
