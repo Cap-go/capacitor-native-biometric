@@ -10,6 +10,11 @@ adb_cmd=("${adb_base[@]}")
 # shellcheck source=emulator-ui-lib.sh
 source "$root/scripts/emulator-ui-lib.sh"
 
+confirm_ui_dump=/tmp/cr-bio-confirm-ui.xml
+# The runner kills this helper after each flow, so remove the UI dump on TERM/INT as well as on exit.
+trap 'rm -f "$confirm_ui_dump"' EXIT
+trap 'exit 143' TERM INT
+
 timeout_sec="${BIOMETRIC_FINGER_TOUCH_TIMEOUT_SEC:-300}"
 settle_sec="${BIOMETRIC_FINGER_TOUCH_SETTLE_SEC:-5}"
 end=$((SECONDS + timeout_sec))
@@ -21,7 +26,7 @@ prompt_visible() {
 }
 
 tap_post_auth_confirm() {
-  local dest=/tmp/cr-bio-confirm-ui.xml
+  local dest="$confirm_ui_dump"
   emulator_pull_ui "$dest" || return 0
   emulator_tap_from_dump "$dest" confirm 0 || true
   emulator_tap_from_dump "$dest" done 0 || true

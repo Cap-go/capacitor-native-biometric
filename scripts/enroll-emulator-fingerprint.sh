@@ -9,6 +9,15 @@ adb_cmd=(adb)
 # shellcheck source=emulator-ui-lib.sh
 source "$root/scripts/emulator-ui-lib.sh"
 
+# UI dump written by enroll-emulator-fingerprint-ui-fallback.sh. Failure paths copy it to
+# MAESTRO_ENROLL_UI_COPY first; the dump itself is removed whenever this script exits.
+enroll_ui_dump=/tmp/cr-enroll-ui.xml
+remove_enroll_ui_dump() {
+  rm -f "$enroll_ui_dump"
+}
+trap remove_enroll_ui_dump EXIT
+trap 'exit 143' TERM INT
+
 finger_touch() {
   "${adb_cmd[@]}" emu finger touch 1 >/dev/null 2>&1 || true
 }
@@ -58,6 +67,7 @@ feed_finger &
 feed_pid=$!
 cleanup() {
   kill "$feed_pid" 2>/dev/null || true
+  remove_enroll_ui_dump
 }
 trap cleanup EXIT
 
@@ -65,17 +75,17 @@ echo "enroll-emulator-fingerprint: running UIAutomator enrollment"
 if ! bash "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh"; then
   kill "$feed_pid" 2>/dev/null || true
   wait "$feed_pid" 2>/dev/null || true
-  trap - EXIT
+  trap remove_enroll_ui_dump EXIT
   echo "enroll-emulator-fingerprint: UIAutomator enrollment failed" >&2
   echo "enroll-emulator-fingerprint: $(fingerprint_prints_summary)" >&2
-  cp /tmp/cr-enroll-ui.xml "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
+  cp "$enroll_ui_dump" "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
   "${adb_cmd[@]}" shell dumpsys fingerprint 2>&1 | head -n 25 >&2 || true
   exit 1
 fi
 
 kill "$feed_pid" 2>/dev/null || true
 wait "$feed_pid" 2>/dev/null || true
-trap - EXIT
+trap remove_enroll_ui_dump EXIT
 
 if fingerprint_finger1_confirmed; then
   echo "enroll-emulator-fingerprint: success (finger 1 state: $(fingerprint_finger1_state), $(fingerprint_prints_summary))"
@@ -84,6 +94,6 @@ fi
 
 echo "enroll-emulator-fingerprint: finger 1 enrollment not confirmed after flow (finger 1 state: $(fingerprint_finger1_state), baseline count: $FINGERPRINT_BASELINE_COUNT)" >&2
 echo "enroll-emulator-fingerprint: $(fingerprint_prints_summary)" >&2
-cp /tmp/cr-enroll-ui.xml "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
+cp "$enroll_ui_dump" "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
 "${adb_cmd[@]}" shell dumpsys fingerprint 2>&1 | head -n 25 >&2 || true
 exit 1

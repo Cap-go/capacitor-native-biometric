@@ -9,6 +9,8 @@ ui_dump="/tmp/cr-dismiss-ui.xml"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=emulator-ui-lib.sh
 source "$root/scripts/emulator-ui-lib.sh"
+trap 'rm -f "$ui_dump"' EXIT
+trap 'exit 143' TERM INT
 
 for _ in 1 2 3; do
   if ! emulator_pull_ui_dismiss_anr "$ui_dump"; then
