@@ -16,13 +16,18 @@ trap 'rm -f "$confirm_ui_dump"' EXIT
 trap 'exit 143' TERM INT
 
 timeout_sec="${BIOMETRIC_FINGER_TOUCH_TIMEOUT_SEC:-300}"
-settle_sec="${BIOMETRIC_FINGER_TOUCH_SETTLE_SEC:-5}"
+gate_debug_dir="${BIOMETRIC_FINGER_TOUCH_DEBUG_DIR:-}"
+gate_snapshot="${BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT:-}"
 end=$((SECONDS + timeout_sec))
 touched=0
-settled=0
 
 prompt_visible() {
   "${adb_base[@]}" shell dumpsys window 2>/dev/null | grep -qiE 'BiometricPrompt|BiometricFragment|FingerprintDialog|biometricprompt'
+}
+
+maestro_prompt_screenshot_ready() {
+  [ -n "$gate_snapshot" ] && [ -n "$gate_debug_dir" ] &&
+    find "$gate_debug_dir" -name "${gate_snapshot}.png" -print -quit 2>/dev/null | grep -q .
 }
 
 tap_post_auth_confirm() {
@@ -35,11 +40,11 @@ tap_post_auth_confirm() {
 
 while [ "$SECONDS" -lt "$end" ]; do
   if prompt_visible; then
-    touched=1
-    if [ "$settled" -eq 0 ]; then
-      sleep "$settle_sec"
-      settled=1
+    if [ -n "$gate_snapshot" ] && ! maestro_prompt_screenshot_ready; then
+      sleep 0.25
+      continue
     fi
+    touched=1
     "${adb_base[@]}" emu finger touch 1 2>/dev/null || true
     tap_post_auth_confirm
     sleep 0.35

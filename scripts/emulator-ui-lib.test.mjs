@@ -30,7 +30,7 @@ const store = (...ids) =>
   `ABX\\0<fingerprints>${ids.map((id) => `<fingerprint fingerId="${id}" groupId="0" deviceId="0" />`).join('')}</fingerprints>`;
 
 function run(fn, env) {
-  const result = spawnSync('bash', ['-c', `adb_cmd=(adb); source "${lib}"; ${fn}`], {
+  const result = spawnSync('bash', ['-c', 'adb_cmd=(adb); source "$0"; $1', lib, fn], {
     env: { PATH: `${binDir}:${process.env.PATH}`, ...env },
     encoding: 'utf8',
   });

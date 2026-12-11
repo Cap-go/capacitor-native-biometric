@@ -30,6 +30,13 @@ run_flow() {
 run_flow_with_finger_auth() {
   local name="$1"
   local flow_file="$2"
+  local gate_shot=
+  case "$flow_file" in
+    *default*) gate_shot=cr-default-01-prompt ;;
+    *false*) gate_shot=cr-false-01-prompt ;;
+  esac
+  export BIOMETRIC_FINGER_TOUCH_DEBUG_DIR="$out/$name-debug"
+  export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="$gate_shot"
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
   local touch_pid=$!
   run_flow "$name" "$flow_file"
