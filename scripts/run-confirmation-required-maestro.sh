@@ -10,6 +10,23 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 status=0
 
+# Background fingerprint helper (and flow) of the flow in progress. Stopped and reaped on exit or
+# TERM/INT so an early runner exit never leaves the helper sending touches until its own deadline.
+active_pids=()
+stop_active_children() {
+  local pid
+  for pid in ${active_pids[@]+"${active_pids[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in ${active_pids[@]+"${active_pids[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  active_pids=()
+}
+trap stop_active_children EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 maestro_test_args() {
   local name="$1"
   MAESTRO_TEST_ARGS=(--format junit --output "$out/$name.xml" --debug-output "$out/$name-debug")
@@ -39,23 +56,16 @@ run_flow_with_finger_auth() {
   # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
   rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="$gate_shot"
-  local touch_pid=
-  cleanup_finger_touch_helper() {
-    if [ -z "${touch_pid:-}" ]; then
-      return 0
-    fi
-    local pid=$touch_pid
-    touch_pid=
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  }
-  trap cleanup_finger_touch_helper EXIT INT TERM
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
-  touch_pid=$!
-  run_flow "$name" "$flow_file"
-  local rc=$?
-  cleanup_finger_touch_helper
-  trap - EXIT INT TERM
+  local touch_pid=$!
+  # Run the flow in the background and wait for it, so a TERM/INT trap runs at once instead of after Maestro.
+  run_flow "$name" "$flow_file" &
+  local flow_pid=$!
+  active_pids=("$flow_pid" "$touch_pid")
+  local rc=0
+  wait "$flow_pid" || rc=$?
+  active_pids=("$touch_pid")
+  stop_active_children
   return "$rc"
 }
 
