@@ -28,9 +28,21 @@ prompt_visible() {
   "${adb_base[@]}" shell dumpsys window 2>/dev/null | grep -qiE 'BiometricPrompt|BiometricFragment|FingerprintDialog|biometricprompt'
 }
 
+# Maestro opens (creates) the screenshot file before it captures, so existence is not a completion signal.
+# A PNG is complete only once its IEND trailer is written, which happens when the capture has finished.
+png_complete() {
+  [ "$(tail -c 8 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "49454e44ae426082" ]
+}
+
 maestro_prompt_screenshot_ready() {
-  [ -n "$gate_snapshot" ] && [ -n "$gate_debug_dir" ] &&
-    find "$gate_debug_dir" -name "${gate_snapshot}.png" -newer "$gate_marker" -print -quit 2>/dev/null | grep -q .
+  [ -n "$gate_snapshot" ] && [ -n "$gate_debug_dir" ] || return 1
+  local shot
+  while IFS= read -r shot; do
+    if png_complete "$shot"; then
+      return 0
+    fi
+  done < <(find "$gate_debug_dir" -name "${gate_snapshot}.png" -newer "$gate_marker" -print 2>/dev/null)
+  return 1
 }
 
 tap_post_auth_confirm() {
