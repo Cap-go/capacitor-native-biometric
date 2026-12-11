@@ -247,15 +247,17 @@ fingerprint_finger1_state() {
   esac
 }
 
-# Echoes the enrollment count for user 0 from `dumpsys fingerprint` (0 when it cannot be parsed).
+# Echoes the enrollment count for user 0 from `dumpsys fingerprint`. Returns 1 with no output when the
+# user 0 entry cannot be parsed, so callers can tell an unreadable count from a real zero.
 fingerprint_user0_count() {
   local dumpsys_out
   dumpsys_out="$("${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null || true)"
   DUMPSYS_FINGERPRINT="$dumpsys_out" python3 <<'PY'
 import json
 import os
+import sys
 
-total = 0
+total = None
 for line in os.environ.get("DUMPSYS_FINGERPRINT", "").splitlines():
     stripped = line.strip()
     if '"prints"' not in stripped or "{" not in stripped:
@@ -264,20 +266,32 @@ for line in os.environ.get("DUMPSYS_FINGERPRINT", "").splitlines():
         payload = json.loads(stripped[stripped.find("{"):])
     except json.JSONDecodeError:
         continue
-    for entry in payload.get("prints") or []:
+    prints = payload.get("prints")
+    if not isinstance(prints, list):
+        continue
+    for entry in prints:
         if isinstance(entry, dict) and int(entry.get("id", -1)) == 0:
-            total += int(entry.get("count", 0))
+            total = (total or 0) + int(entry.get("count", 0))
+if total is None:
+    sys.exit(1)
 print(total)
 PY
 }
 
 # Succeeds only when finger 1 is confirmed enrolled. When the IDs are unreadable (no root), it is confirmed
-# only if the user 0 count grew past FINGERPRINT_BASELINE_COUNT during this run: the enrollment helpers
-# only ever touch finger 1, so any new enrollment is ID 1.
+# only if FINGERPRINT_BASELINE_COUNT is a count read before the flow and the current user 0 count is readable
+# and larger: the enrollment helpers only ever touch finger 1, so any new enrollment is ID 1. An unreadable
+# baseline or current count never confirms.
 fingerprint_finger1_confirmed() {
+  local baseline current
   case "$(fingerprint_finger1_state)" in
     yes) return 0 ;;
     no) return 1 ;;
   esac
-  [ "$(fingerprint_user0_count)" -gt "${FINGERPRINT_BASELINE_COUNT:-0}" ]
+  baseline="${FINGERPRINT_BASELINE_COUNT:-unknown}"
+  case "$baseline" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  current="$(fingerprint_user0_count)" || return 1
+  [ "$current" -gt "$baseline" ]
 }

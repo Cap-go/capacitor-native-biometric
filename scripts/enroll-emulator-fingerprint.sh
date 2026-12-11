@@ -26,14 +26,16 @@ if [ "$finger1_before" = "yes" ]; then
   echo "enroll-emulator-fingerprint: finger 1 already enrolled ($(fingerprint_prints_summary))"
   exit 0
 fi
-FINGERPRINT_BASELINE_COUNT="$(fingerprint_user0_count)"
+if ! FINGERPRINT_BASELINE_COUNT="$(fingerprint_user0_count)"; then
+  FINGERPRINT_BASELINE_COUNT=unknown
+fi
 export FINGERPRINT_BASELINE_COUNT
-if [ "$FINGERPRINT_BASELINE_COUNT" -gt 0 ]; then
-  if [ "$finger1_before" = "no" ]; then
-    echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] lack finger 1, enrolling finger 1"
-  else
-    echo "enroll-emulator-fingerprint: $FINGERPRINT_BASELINE_COUNT enrollment(s) with unreadable IDs (no root), enrolling finger 1 and requiring a new enrollment"
-  fi
+if [ "$finger1_before" = "no" ]; then
+  echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] lack finger 1, enrolling finger 1"
+elif [ "$FINGERPRINT_BASELINE_COUNT" = "unknown" ]; then
+  echo "enroll-emulator-fingerprint: enrolled IDs and baseline count unreadable, finger 1 can only be confirmed by its ID"
+elif [ "$FINGERPRINT_BASELINE_COUNT" -gt 0 ]; then
+  echo "enroll-emulator-fingerprint: $FINGERPRINT_BASELINE_COUNT enrollment(s) with unreadable IDs (no root), enrolling finger 1 and requiring a new enrollment"
 fi
 
 echo "enroll-emulator-fingerprint: preparing device"
