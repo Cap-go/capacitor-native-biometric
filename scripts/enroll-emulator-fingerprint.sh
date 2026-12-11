@@ -20,9 +20,20 @@ unlock_device() {
   sleep 1
 }
 
+# The helpers always touch emulator finger 1, so finger 1 itself must be enrolled; any other ID does not authenticate.
 if fingerprint_enrolled; then
-  echo "enroll-emulator-fingerprint: already enrolled ($(fingerprint_prints_summary))"
-  exit 0
+  case "$(fingerprint_finger1_state)" in
+    yes)
+      echo "enroll-emulator-fingerprint: finger 1 already enrolled ($(fingerprint_prints_summary))"
+      exit 0
+      ;;
+    no)
+      echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] lack finger 1, enrolling finger 1"
+      ;;
+    *)
+      echo "enroll-emulator-fingerprint: enrolled IDs unreadable (no root), cannot confirm finger 1, enrolling finger 1"
+      ;;
+  esac
 fi
 
 echo "enroll-emulator-fingerprint: preparing device"
@@ -65,7 +76,12 @@ wait "$feed_pid" 2>/dev/null || true
 trap - EXIT
 
 if fingerprint_enrolled; then
-  echo "enroll-emulator-fingerprint: success ($(fingerprint_prints_summary))"
+  finger1_after="$(fingerprint_finger1_state)"
+  if [ "$finger1_after" = "no" ]; then
+    echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] still lack finger 1" >&2
+    exit 1
+  fi
+  echo "enroll-emulator-fingerprint: success (finger 1 enrolled: $finger1_after, $(fingerprint_prints_summary))"
   exit 0
 fi
 

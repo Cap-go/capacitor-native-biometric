@@ -217,3 +217,30 @@ for line in text.splitlines():
 print("prints counts: unknown")
 PY
 }
+
+# Prints the enrolled fingerprint IDs for user 0 (space separated) from the framework store
+# /data/system/users/0/settings_fingerprint*.xml (fingerId attribute). On the goldfish/ranchu HAL the
+# enrollment ID equals the value sent by `adb emu finger touch N`, so ID 1 is the finger the helpers touch.
+# Needs root (su on google_apis images). Returns 1 when the store cannot be read.
+fingerprint_enrolled_ids() {
+  local store
+  store="$("${adb_cmd[@]}" shell "su 0 sh -c 'cat /data/system/users/0/settings_fingerprint*.xml' 2>/dev/null" 2>/dev/null || true)"
+  if ! printf '%s' "$store" | grep -q '<fingerprints'; then
+    return 1
+  fi
+  printf '%s' "$store" | grep -o 'fingerId="[0-9-]*"' | grep -o '[0-9-]*' | tr '\n' ' ' | sed 's/ *$//'
+  echo
+}
+
+# Echoes yes, no, or unknown: whether emulator finger 1 (the ID touched by the helpers) is enrolled.
+fingerprint_finger1_state() {
+  local ids
+  if ! ids="$(fingerprint_enrolled_ids)"; then
+    echo unknown
+    return 0
+  fi
+  case " $ids " in
+    *" 1 "*) echo yes ;;
+    *) echo no ;;
+  esac
+}
