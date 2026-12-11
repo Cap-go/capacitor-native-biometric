@@ -341,6 +341,24 @@ This is a plugin specific list of error codes that can be thrown on `verifyIdent
 
 `isCredentialsSaved()` and `isDataSaved()` return true when any credentials or data exist for the server or key (protected or unprotected), so they do not guarantee that `getSecureCredentials()` or `getSecureData()` will succeed. Handle code `21` in your catch block, or only call after storing with `accessControl` BIOMETRY_CURRENT_SET or BIOMETRY_ANY. See [`getSecureCredentials()`](#getsecurecredentials) and [`getSecureData()`](#getsecuredata) for details.
 
+<!-- capgo-related-plugins:start -->
+## Related Capgo Plugins
+
+### Looking for a smaller, single-purpose plugin?
+
+If you only need one isolated capability from this plugin without the full feature set:
+
+- [`@capgo/capacitor-secure-storage`](https://github.com/Cap-go/capacitor-secure-storage) ([docs](https://capgo.app/docs/plugins/secure-storage/)) — Focused alternative if you only need Encrypted key-value storage backed by iOS Keychain and Android Keystore. Clean dedicated encrypted KV API (`set`, `get`, `remove`, `clear`, `keys`, `setKeyPrefix`) without biometric prompt code or Face ID `NSFaceIDUsageDescription` permission.
+- [`@capgo/capacitor-persistent-account`](https://github.com/Cap-go/capacitor-persistent-account) ([docs](https://capgo.app/docs/plugins/persistent-account/)) — Focused alternative if you only need Storing user account data securely in native Keychain / persistent storage so it survives app reinstalls. Ultra-minimal two-method API (`saveAccount` / `readAccount`) specifically designed to persist one account blob across reinstalls.
+
+### Complementary Capgo plugins
+
+- [`@capgo/capacitor-icloud-kv`](https://github.com/Cap-go/capacitor-icloud-kv) — Small key-value app state persistence that syncs across devices and survives a new phone via iCloud KVS (iOS) and Android Backup. Use instead of local-only `capacitor-secure-storage` for non-secret settings/progress/streaks that should follow the user to a new phone.
+- [`@capgo/capacitor-persistent-uuid`](https://github.com/Cap-go/capacitor-persistent-uuid) ([docs](https://capgo.app/docs/plugins/persistent-uuid/)) — Single app-scoped UUID persisted natively across reinstalls (`getId` / `resetId`). Narrow single-purpose alternative if you only need a stable reinstall-surviving device/app identifier.
+- [`@capgo/capacitor-autofill-save-password`](https://github.com/Cap-go/capacitor-autofill-save-password) ([docs](https://capgo.app/docs/plugins/autofill-save-password/)) — Native OS password-manager autofill save/read dialog (`promptDialog` / `readPassword`). Integrates with OS AutoFill password managers rather than app-private Keychain KV storage.
+
+<!-- capgo-related-plugins:end -->
+
 <docgen-index>
 
 * [`isAvailable(...)`](#isavailable)
