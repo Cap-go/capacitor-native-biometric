@@ -221,10 +221,12 @@ PY
 # Prints the enrolled fingerprint IDs for user 0 (space separated) from the framework store
 # /data/system/users/0/settings_fingerprint*.xml (fingerId attribute). On the goldfish/ranchu HAL the
 # enrollment ID equals the value sent by `adb emu finger touch N`, so ID 1 is the finger the helpers touch.
+# Android 12+ writes that store as binary XML (ABX), so it is decoded with abx2xml (plain XML falls back to cat).
 # Needs root (su on google_apis images). Returns 1 when the store cannot be read.
 fingerprint_enrolled_ids() {
   local store
-  store="$("${adb_cmd[@]}" shell "su 0 sh -c 'cat /data/system/users/0/settings_fingerprint*.xml' 2>/dev/null" 2>/dev/null | tr -d '\0' || true)"
+  # shellcheck disable=SC2016
+  store="$("${adb_cmd[@]}" shell 'su 0 sh -c '"'"'for f in /data/system/users/0/settings_fingerprint*.xml; do [ -f "$f" ] || continue; abx2xml "$f" - 2>/dev/null || cat "$f"; done'"'"' 2>/dev/null' 2>/dev/null | tr -d '\0' || true)"
   if ! printf '%s' "$store" | grep -q '<fingerprints'; then
     return 1
   fi
@@ -243,4 +245,39 @@ fingerprint_finger1_state() {
     *" 1 "*) echo yes ;;
     *) echo no ;;
   esac
+}
+
+# Echoes the enrollment count for user 0 from `dumpsys fingerprint` (0 when it cannot be parsed).
+fingerprint_user0_count() {
+  local dumpsys_out
+  dumpsys_out="$("${adb_cmd[@]}" shell dumpsys fingerprint 2>/dev/null || true)"
+  DUMPSYS_FINGERPRINT="$dumpsys_out" python3 <<'PY'
+import json
+import os
+
+total = 0
+for line in os.environ.get("DUMPSYS_FINGERPRINT", "").splitlines():
+    stripped = line.strip()
+    if '"prints"' not in stripped or "{" not in stripped:
+        continue
+    try:
+        payload = json.loads(stripped[stripped.find("{"):])
+    except json.JSONDecodeError:
+        continue
+    for entry in payload.get("prints") or []:
+        if isinstance(entry, dict) and int(entry.get("id", -1)) == 0:
+            total += int(entry.get("count", 0))
+print(total)
+PY
+}
+
+# Succeeds only when finger 1 is confirmed enrolled. When the IDs are unreadable (no root), it is confirmed
+# only if the user 0 count grew past FINGERPRINT_BASELINE_COUNT during this run: the enrollment helpers
+# only ever touch finger 1, so any new enrollment is ID 1.
+fingerprint_finger1_confirmed() {
+  case "$(fingerprint_finger1_state)" in
+    yes) return 0 ;;
+    no) return 1 ;;
+  esac
+  [ "$(fingerprint_user0_count)" -gt "${FINGERPRINT_BASELINE_COUNT:-0}" ]
 }

@@ -21,19 +21,19 @@ unlock_device() {
 }
 
 # The helpers always touch emulator finger 1, so finger 1 itself must be enrolled; any other ID does not authenticate.
-if fingerprint_enrolled; then
-  case "$(fingerprint_finger1_state)" in
-    yes)
-      echo "enroll-emulator-fingerprint: finger 1 already enrolled ($(fingerprint_prints_summary))"
-      exit 0
-      ;;
-    no)
-      echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] lack finger 1, enrolling finger 1"
-      ;;
-    *)
-      echo "enroll-emulator-fingerprint: enrolled IDs unreadable (no root), cannot confirm finger 1, enrolling finger 1"
-      ;;
-  esac
+finger1_before="$(fingerprint_finger1_state)"
+if [ "$finger1_before" = "yes" ]; then
+  echo "enroll-emulator-fingerprint: finger 1 already enrolled ($(fingerprint_prints_summary))"
+  exit 0
+fi
+FINGERPRINT_BASELINE_COUNT="$(fingerprint_user0_count)"
+export FINGERPRINT_BASELINE_COUNT
+if [ "$FINGERPRINT_BASELINE_COUNT" -gt 0 ]; then
+  if [ "$finger1_before" = "no" ]; then
+    echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] lack finger 1, enrolling finger 1"
+  else
+    echo "enroll-emulator-fingerprint: $FINGERPRINT_BASELINE_COUNT enrollment(s) with unreadable IDs (no root), enrolling finger 1 and requiring a new enrollment"
+  fi
 fi
 
 echo "enroll-emulator-fingerprint: preparing device"
@@ -75,17 +75,12 @@ kill "$feed_pid" 2>/dev/null || true
 wait "$feed_pid" 2>/dev/null || true
 trap - EXIT
 
-if fingerprint_enrolled; then
-  finger1_after="$(fingerprint_finger1_state)"
-  if [ "$finger1_after" = "no" ]; then
-    echo "enroll-emulator-fingerprint: enrolled IDs [$(fingerprint_enrolled_ids)] still lack finger 1" >&2
-    exit 1
-  fi
-  echo "enroll-emulator-fingerprint: success (finger 1 enrolled: $finger1_after, $(fingerprint_prints_summary))"
+if fingerprint_finger1_confirmed; then
+  echo "enroll-emulator-fingerprint: success (finger 1 state: $(fingerprint_finger1_state), $(fingerprint_prints_summary))"
   exit 0
 fi
 
-echo "enroll-emulator-fingerprint: no enrolled fingerprint after flow" >&2
+echo "enroll-emulator-fingerprint: finger 1 enrollment not confirmed after flow (finger 1 state: $(fingerprint_finger1_state), baseline count: $FINGERPRINT_BASELINE_COUNT)" >&2
 echo "enroll-emulator-fingerprint: $(fingerprint_prints_summary)" >&2
 cp /tmp/cr-enroll-ui.xml "${MAESTRO_ENROLL_UI_COPY:-/tmp/cr-enroll-ui-last.xml}" 2>/dev/null || true
 "${adb_cmd[@]}" shell dumpsys fingerprint 2>&1 | head -n 25 >&2 || true

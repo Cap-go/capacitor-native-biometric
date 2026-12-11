@@ -118,7 +118,7 @@ while [ "$SECONDS" -lt "$end" ]; do
     continue
   fi
 
-  if fingerprint_enrolled; then
+  if fingerprint_finger1_confirmed; then
     exit 0
   fi
 
@@ -169,7 +169,7 @@ while [ "$SECONDS" -lt "$end" ]; do
   fi
 
   tapped=0
-  for label in MORE Next NEXT 'Fingerprint unlock' Fingerprint 'Set up'; do
+  for label in MORE Next NEXT 'Add fingerprint' 'Fingerprint unlock' Fingerprint 'Set up'; do
     if tap_label "$label"; then
       tapped=1
       sleep 0.8
@@ -183,7 +183,7 @@ while [ "$SECONDS" -lt "$end" ]; do
   fi
 done
 
-if fingerprint_enrolled; then
+if fingerprint_finger1_confirmed; then
   exit 0
 fi
 exit 1
