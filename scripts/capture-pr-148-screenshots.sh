@@ -53,13 +53,24 @@ capture_flow() {
   # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
   rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="cr-$label-01-prompt"
+  local touch_pid=
+  cleanup_finger_touch_helper() {
+    if [ -z "${touch_pid:-}" ]; then
+      return 0
+    fi
+    local pid=$touch_pid
+    touch_pid=
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  }
+  trap cleanup_finger_touch_helper EXIT INT TERM
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
-  local touch_pid=$!
+  touch_pid=$!
   local rc=0
   maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$root/.maestro/android-confirmation-required-$label.yaml" \
     --debug-output "$out/maestro-$label-debug" || rc=$?
-  kill "$touch_pid" 2>/dev/null || true
-  wait "$touch_pid" 2>/dev/null || true
+  cleanup_finger_touch_helper
+  trap - EXIT INT TERM
   local cap_rc=0
   screencap "android-$label-after-flow" || cap_rc=$?
   if [ "$rc" -ne 0 ]; then

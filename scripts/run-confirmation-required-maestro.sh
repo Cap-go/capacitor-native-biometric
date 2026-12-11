@@ -39,12 +39,23 @@ run_flow_with_finger_auth() {
   # Fresh debug directory per run so the finger touch gate only sees this run's prompt screenshot.
   rm -rf "$BIOMETRIC_FINGER_TOUCH_DEBUG_DIR"
   export BIOMETRIC_FINGER_TOUCH_GATE_SNAPSHOT="$gate_shot"
+  local touch_pid=
+  cleanup_finger_touch_helper() {
+    if [ -z "${touch_pid:-}" ]; then
+      return 0
+    fi
+    local pid=$touch_pid
+    touch_pid=
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  }
+  trap cleanup_finger_touch_helper EXIT INT TERM
   bash "$root/scripts/biometric-prompt-finger-touch.sh" &
-  local touch_pid=$!
+  touch_pid=$!
   run_flow "$name" "$flow_file"
   local rc=$?
-  kill "$touch_pid" 2>/dev/null || true
-  wait "$touch_pid" 2>/dev/null || true
+  cleanup_finger_touch_helper
+  trap - EXIT INT TERM
   return "$rc"
 }
 
