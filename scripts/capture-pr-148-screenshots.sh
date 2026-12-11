@@ -14,11 +14,18 @@ fi
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
 export PATH="$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/emulator:$PATH"
 
-serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
+android_serial="${ANDROID_SERIAL:-}"
+maestro_serial="${MAESTRO_DEVICE:-}"
+if [ -n "$android_serial" ] && [ -n "$maestro_serial" ] && [ "$android_serial" != "$maestro_serial" ]; then
+  echo "ANDROID_SERIAL ($android_serial) and MAESTRO_DEVICE ($maestro_serial) conflict" >&2
+  exit 1
+fi
+resolved_serial="${maestro_serial:-$android_serial}"
+if [ -n "$resolved_serial" ]; then
+  export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
+fi
 adb_cmd=(adb)
-[ -n "$serial" ] && adb_cmd+=(-s "$serial")
-export ANDROID_SERIAL="${ANDROID_SERIAL:-$serial}"
-export MAESTRO_DEVICE="${MAESTRO_DEVICE:-$serial}"
+[ -n "$resolved_serial" ] && adb_cmd+=(-s "$resolved_serial")
 
 screencap() {
   local name="$1"
