@@ -1,14 +1,15 @@
 // Refs #147: fingerprint helpers in emulator-ui-lib.sh, driven by a fake adb (no emulator needed).
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const lib = join(dirname(fileURLToPath(import.meta.url)), 'emulator-ui-lib.sh');
 const binDir = mkdtempSync(join(tmpdir(), 'fake-adb-'));
+after(() => rmSync(binDir, { recursive: true, force: true }));
 // Fake adb: `shell dumpsys fingerprint` prints FAKE_DUMPSYS, the root store read prints FAKE_STORE.
 writeFileSync(
   join(binDir, 'adb'),
