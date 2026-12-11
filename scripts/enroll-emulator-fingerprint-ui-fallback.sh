@@ -113,7 +113,7 @@ while [ "$SECONDS" -lt "$end" ]; do
     continue
   fi
 
-  if ui_has 'Network & internet' && ui_has 'Battery'; then
+  if (ui_has 'Network & internet' || ui_has 'Network &amp; internet' || ui_has 'Network &amp;amp; internet') && ui_has 'Battery'; then
     open_fingerprint_enrollment
     continue
   fi

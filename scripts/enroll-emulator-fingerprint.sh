@@ -73,6 +73,7 @@ bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 "${adb_cmd[@]}" shell settings put secure user_setup_complete 1 >/dev/null 2>&1 || true
 "${adb_cmd[@]}" shell locksettings set-pin 1234 >/dev/null 2>&1 || true
 unlock_device
+enter_device_pin
 bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
 
 feed_finger() {

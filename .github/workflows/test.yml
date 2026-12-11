@@ -186,5 +186,6 @@ jobs:
         with:
           name: maestro-confirmation-required-android
           path: maestro-artifacts
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 5
