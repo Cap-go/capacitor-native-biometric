@@ -73,7 +73,7 @@ case "$platform" in
     export MAESTRO_CLI_NO_ANALYTICS="${MAESTRO_CLI_NO_ANALYTICS:-1}"
     "${adb_pkg[@]}" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
     "${adb_pkg[@]}" shell input keyevent 3 >/dev/null 2>&1 || true
-    for flow_file in android-confirmation-required-default.yaml android-confirmation-required-false.yaml; do
+    for flow_file in android-confirmation-required-false.yaml android-confirmation-required-default.yaml; do
       name="android-${flow_file%.yaml}"
       if ! run_flow_with_finger_auth "$name" "$flow_file"; then
         status=1

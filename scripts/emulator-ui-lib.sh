@@ -225,6 +225,7 @@ PY
 fingerprint_enrolled_ids() {
   local store
   store="$("${adb_cmd[@]}" shell "su 0 sh -c 'cat /data/system/users/0/settings_fingerprint*.xml' 2>/dev/null" 2>/dev/null || true)"
+  store="$(printf '%s' "$store" | tr -d '\0')"
   if ! printf '%s' "$store" | grep -q '<fingerprints'; then
     return 1
   fi
