@@ -168,13 +168,29 @@ final class AsymmetricSecureDataHelper {
 
         if (ks.containsAlias(alias)) {
             KeyStore.PrivateKeyEntry entry = requirePrivateKeyEntry(ks, alias);
-            try {
-                Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
-                probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
-                return entry;
-            } catch (KeyPermanentlyInvalidatedException e) {
+            if (
+                KeystoreKeySecurityHelper.shouldRegenerateDowngradedEnrollmentKey(
+                    accessControl,
+                    allowBiometricBindingDowngrade,
+                    KeystoreKeySecurityHelper.readPrivateKeyEnrollmentInvalidated(entry.getPrivateKey())
+                )
+            ) {
                 ks.deleteEntry(alias);
-                prefs.edit().remove("secure_" + storageKey).remove(secureFormatKey(storageKey)).apply();
+                prefs
+                    .edit()
+                    .remove("secure_" + storageKey)
+                    .remove(secureFormatKey(storageKey))
+                    .remove("secure_" + storageKey + "_access_control")
+                    .apply();
+            } else {
+                try {
+                    Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
+                    probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
+                    return entry;
+                } catch (KeyPermanentlyInvalidatedException e) {
+                    ks.deleteEntry(alias);
+                    prefs.edit().remove("secure_" + storageKey).remove(secureFormatKey(storageKey)).apply();
+                }
             }
         }
 

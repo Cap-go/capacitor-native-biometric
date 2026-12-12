@@ -1,6 +1,8 @@
 package ee.forgr.biometric;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import android.security.keystore.KeyProperties;
 import java.security.GeneralSecurityException;
@@ -95,5 +97,25 @@ public class KeystoreKeySecurityHelperTest {
             KeystoreKeySecurityHelper.KEY_SECURITY_SOFTWARE,
             KeystoreKeySecurityHelper.mapKeyInfoSecurityLevel(false, false, null)
         );
+    }
+
+    @Test
+    public void shouldRegenerateDowngradedEnrollmentKey_whenCurrentSetWithoutDowngrade() {
+        assertTrue(KeystoreKeySecurityHelper.shouldRegenerateDowngradedEnrollmentKey(1, false, false));
+    }
+
+    @Test
+    public void shouldRegenerateDowngradedEnrollmentKey_skipsWhenDowngradeAllowed() {
+        assertFalse(KeystoreKeySecurityHelper.shouldRegenerateDowngradedEnrollmentKey(1, true, false));
+    }
+
+    @Test
+    public void shouldRegenerateDowngradedEnrollmentKey_skipsWhenKeyAlreadyBound() {
+        assertFalse(KeystoreKeySecurityHelper.shouldRegenerateDowngradedEnrollmentKey(1, false, true));
+    }
+
+    @Test
+    public void shouldRegenerateDowngradedEnrollmentKey_skipsForBiometryAny() {
+        assertFalse(KeystoreKeySecurityHelper.shouldRegenerateDowngradedEnrollmentKey(2, false, false));
     }
 }

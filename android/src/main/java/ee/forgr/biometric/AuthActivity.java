@@ -217,6 +217,9 @@ public class AuthActivity extends AppCompatActivity {
         BiometricPrompt.CryptoObject cryptoObject;
         if ("setSecureCredentials".equals(mode) || "setSecureData".equals(mode)) {
             cryptoObject = createCredentialEncryptCryptoObject();
+            if (isFinishing()) {
+                return;
+            }
         } else if ("getSecureData".equals(mode) && isAsymmetricSecureData(getIntent().getStringExtra("server"))) {
             cryptoObject = createAsymmetricDecryptCryptoObject();
             if (isFinishing()) {
@@ -228,7 +231,9 @@ public class AuthActivity extends AppCompatActivity {
             cryptoObject = createCryptoObject();
         }
         if (cryptoObject == null) {
-            finishActivity("error", 0, "Biometric crypto object unavailable");
+            if (!isFinishing()) {
+                finishActivity("error", 0, "Biometric crypto object unavailable");
+            }
             return;
         }
         biometricPrompt.authenticate(promptInfo, cryptoObject);
@@ -417,8 +422,19 @@ public class AuthActivity extends AppCompatActivity {
                 getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().remove("secure_" + server).apply();
             } else {
                 SecretKey existing = (SecretKey) ks.getKey(alias, null);
-                lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(existing);
-                return existing;
+                if (
+                    KeystoreKeySecurityHelper.shouldRegenerateDowngradedEnrollmentKey(
+                        accessControl,
+                        allowBiometricBindingDowngrade,
+                        KeystoreKeySecurityHelper.readSecretKeyEnrollmentInvalidated(existing)
+                    )
+                ) {
+                    ks.deleteEntry(alias);
+                    getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().remove("secure_" + server).apply();
+                } else {
+                    lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(existing);
+                    return existing;
+                }
             }
         }
 

@@ -72,6 +72,45 @@ final class KeystoreKeySecurityHelper {
         return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
     }
 
+    static boolean readSecretKeyEnrollmentInvalidated(SecretKey key) throws GeneralSecurityException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
+        SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
+        KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+        return info.isInvalidatedByBiometricEnrollment();
+    }
+
+    static boolean readPrivateKeyEnrollmentInvalidated(PrivateKey privateKey) throws GeneralSecurityException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
+        java.security.KeyFactory factory = java.security.KeyFactory.getInstance(privateKey.getAlgorithm(), "AndroidKeyStore");
+        KeyInfo info = (KeyInfo) factory.getKeySpec(privateKey, KeyInfo.class);
+        return info.isInvalidatedByBiometricEnrollment();
+    }
+
+    /**
+     * When a write requests BIOMETRY_CURRENT_SET without downgrade permission, an existing key that
+     * was created without enrollment invalidation must be regenerated instead of reused.
+     */
+    static boolean shouldRegenerateDowngradedEnrollmentKey(
+        int requestedAccessControl,
+        boolean allowBiometricBindingDowngrade,
+        boolean keyInvalidatedByEnrollment
+    ) {
+        if (requestedAccessControl != 1) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
+        if (allowBiometricBindingDowngrade) {
+            return false;
+        }
+        return !keyInvalidatedByEnrollment;
+    }
+
     static int mapKeyInfoSecurityLevel(boolean insideSecureHardware, Integer securityLevelApiS) {
         return mapKeyInfoSecurityLevel(insideSecureHardware, false, securityLevelApiS);
     }
