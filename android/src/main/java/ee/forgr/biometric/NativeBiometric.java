@@ -693,13 +693,6 @@ public class NativeBiometric extends Plugin {
                     call.resolve(ret);
                 } catch (BiometricBindingUnavailableException e) {
                     AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
-                    getContext()
-                        .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                        .edit()
-                        .remove("secure_" + storageKey)
-                        .remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey))
-                        .remove("secure_" + storageKey + "_access_control")
-                        .apply();
                     call.reject(e.getMessage(), String.valueOf(KeystoreKeySecurityHelper.PLUGIN_ERROR_BIOMETRIC_BINDING_UNAVAILABLE));
                 } catch (GeneralSecurityException | IOException e) {
                     call.reject("Failed to save data", e);
@@ -712,7 +705,7 @@ public class NativeBiometric extends Plugin {
                     .edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
                 editor.apply();
-                call.resolve();
+                call.resolve(new JSObject());
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save data", e);
             }
