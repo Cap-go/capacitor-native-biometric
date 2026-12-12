@@ -141,7 +141,7 @@ while [ "$SECONDS" -lt "$end" ]; do
   fi
 
   if ui_has 'Set up Pixel Imprint' || ui_has 'How it works'; then
-    tap_label 'MORE' || tap_label 'More' || "${adb_cmd[@]}" shell input tap 911 2242
+    tap_label 'MORE' || tap_label 'More' || tap_label 'I AGREE' || "${adb_cmd[@]}" shell input tap 911 2242
     sleep 2
     continue
   fi
