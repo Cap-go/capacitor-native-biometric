@@ -109,6 +109,12 @@ wait "$feed_pid" 2>/dev/null || true
 trap remove_enroll_ui_dump EXIT
 
 if fingerprint_finger1_confirmed; then
+  # Leave Security/Settings before Maestro launches the example app (I AGREE can finish enrollment in-place).
+  prepare_device_for_maestro
+  "${adb_cmd[@]}" shell am force-stop com.android.settings >/dev/null 2>&1 || true
+  "${adb_cmd[@]}" shell input keyevent 3 >/dev/null 2>&1 || true
+  bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
+  sleep 1
   echo "enroll-emulator-fingerprint: success (finger 1 state: $(fingerprint_finger1_state), $(fingerprint_prints_summary))"
   exit 0
 fi
