@@ -240,6 +240,50 @@ export interface SetCredentialOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Only for Android. Ignored on iOS and web.
+   * Only applies when `accessControl` is `BIOMETRY_CURRENT_SET` and the device Keymaster
+   * rejects enrollment invalidation (`setInvalidatedByBiometricEnrollment(true)`).
+   *
+   * When `false` (default), `setCredentials` rejects with `BiometricAuthError.BIOMETRIC_BINDING_UNAVAILABLE`.
+   * When `true`, the plugin retries key generation without enrollment invalidation (legacy behavior).
+   *
+   * @default false
+   * @since 8.10.0
+   */
+  allowBiometricBindingDowngrade?: boolean;
+}
+
+export enum KeySecurityLevel {
+  /**
+   * Android: software-backed Keystore key.
+   */
+  SOFTWARE = 0,
+  /**
+   * Android: TEE or other trusted execution environment (`KeyInfo.isInsideSecureHardware()` /
+   * `KeyInfo.SECURITY_LEVEL_TRUSTED_ENVIRONMENT`).
+   */
+  TRUSTED_ENVIRONMENT = 1,
+  /**
+   * Android: StrongBox secure element.
+   */
+  STRONG_BOX = 2,
+  /**
+   * Security level could not be determined.
+   */
+  UNKNOWN = 3,
+  /**
+   * iOS: protected Keychain item. The plugin does not expose Secure Enclave vs software backing
+   * for biometric-protected generic-password entries.
+   */
+  KEYCHAIN = 4,
+}
+
+export interface SetCredentialsResult {
+  /**
+   * Present when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
+   */
+  keySecurityLevel?: KeySecurityLevel;
 }
 
 export interface GetSecureCredentialsOptions {
@@ -340,6 +384,18 @@ export interface SetDataOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * @see SetCredentialOptions.allowBiometricBindingDowngrade
+   * @since 8.10.0
+   */
+  allowBiometricBindingDowngrade?: boolean;
+}
+
+export interface SetDataResult {
+  /**
+   * Present when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
+   */
+  keySecurityLevel?: KeySecurityLevel;
 }
 
 export interface GetDataOptions {
@@ -494,6 +550,14 @@ export enum BiometricAuthError {
    * @since 8.4.0
    */
   NO_PROTECTED_CREDENTIALS_FOUND = 21,
+  /**
+   * Android only (`setCredentials`, `setData` with biometric access control).
+   * `BIOMETRY_CURRENT_SET` was requested but the device cannot create a key that is invalidated
+   * on biometric enrollment changes.
+   *
+   * @since 8.10.0
+   */
+  BIOMETRIC_BINDING_UNAVAILABLE = 22,
 }
 
 /**
@@ -555,7 +619,7 @@ export interface NativeBiometricPlugin {
    * @memberof NativeBiometricPlugin
    * @since 1.0.0
    */
-  setCredentials(options: SetCredentialOptions): Promise<void>;
+  setCredentials(options: SetCredentialOptions): Promise<SetCredentialsResult>;
   /**
    * Deletes the stored credentials for a given server.
    * @param {DeleteCredentialOptions} options
@@ -612,7 +676,7 @@ export interface NativeBiometricPlugin {
    * @memberof NativeBiometricPlugin
    * @since 8.6.0
    */
-  setData(options: SetDataOptions): Promise<void>;
+  setData(options: SetDataOptions): Promise<SetDataResult>;
 
   /**
    * Gets a previously stored value for the given key.

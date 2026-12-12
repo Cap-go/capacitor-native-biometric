@@ -8,6 +8,8 @@ import type {
   GetCredentialOptions,
   GetSecureCredentialsOptions,
   SetCredentialOptions,
+  SetCredentialsResult,
+  SetDataResult,
   DeleteCredentialOptions,
   IsCredentialsSavedOptions,
   IsCredentialsSavedResult,
@@ -21,7 +23,7 @@ import type {
   Credentials,
   BiometryChangeListener,
 } from './definitions';
-import { BiometryType, AuthenticationStrength } from './definitions';
+import { BiometryType, AuthenticationStrength, KeySecurityLevel } from './definitions';
 
 export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlugin {
   /**
@@ -48,7 +50,6 @@ export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlug
     });
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   async addListener(_eventName: 'biometryChange', _listener: BiometryChangeListener): Promise<PluginListenerHandle> {
     // Web platform: no-op, but return a valid handle
     return {
@@ -58,7 +59,6 @@ export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlug
     };
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   verifyIdentity(_options?: BiometricOptions): Promise<void> {
     console.log('verifyIdentity (dummy implementation)');
     // Dummy implementation: always succeeds for browser testing
@@ -83,14 +83,18 @@ export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlug
     return Promise.resolve(credentials);
   }
 
-  setCredentials(_options: SetCredentialOptions): Promise<void> {
+  setCredentials(_options: SetCredentialOptions): Promise<SetCredentialsResult> {
     console.log('setCredentials (dummy implementation)', { server: _options.server });
     // Dummy implementation: store in memory
     this.credentialStore.set(_options.server, {
       username: _options.username,
       password: _options.password,
     });
-    return Promise.resolve();
+    const accessControl = _options.accessControl ?? 0;
+    if (accessControl > 0) {
+      return Promise.resolve({ keySecurityLevel: KeySecurityLevel.SOFTWARE });
+    }
+    return Promise.resolve({});
   }
 
   deleteCredentials(_options: DeleteCredentialOptions): Promise<void> {
@@ -106,10 +110,14 @@ export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlug
     return Promise.resolve({ isSaved: this.credentialStore.has(_options.server) });
   }
 
-  setData(_options: SetDataOptions): Promise<void> {
+  setData(_options: SetDataOptions): Promise<SetDataResult> {
     console.log('setData (dummy implementation)', { key: _options.key });
     this.dataStore.set(_options.key, _options.value);
-    return Promise.resolve();
+    const accessControl = _options.accessControl ?? 0;
+    if (accessControl > 0) {
+      return Promise.resolve({ keySecurityLevel: KeySecurityLevel.SOFTWARE });
+    }
+    return Promise.resolve({});
   }
 
   getData(_options: GetDataOptions): Promise<StoredData> {

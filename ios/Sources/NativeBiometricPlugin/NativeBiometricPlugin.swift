@@ -202,12 +202,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedCredentials(credentials, server, accessControl)
-                call.resolve()
+                var obj = JSObject()
+                obj["keySecurityLevel"] = 4
+                call.resolve(obj)
             } catch KeychainError.duplicateItem {
                 do {
                     try deleteProtectedCredentials(server)
                     try storeProtectedCredentials(credentials, server, accessControl)
-                    call.resolve()
+                    var obj = JSObject()
+                    obj["keySecurityLevel"] = 4
+                    call.resolve(obj)
                 } catch {
                     call.reject(error.localizedDescription)
                 }
@@ -321,12 +325,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedData(value, key, accessControl)
-                call.resolve()
+                var obj = JSObject()
+                obj["keySecurityLevel"] = 4
+                call.resolve(obj)
             } catch KeychainError.duplicateItem {
                 do {
                     try deleteProtectedData(key)
                     try storeProtectedData(value, key, accessControl)
-                    call.resolve()
+                    var obj = JSObject()
+                    obj["keySecurityLevel"] = 4
+                    call.resolve(obj)
                 } catch {
                     call.reject(error.localizedDescription)
                 }

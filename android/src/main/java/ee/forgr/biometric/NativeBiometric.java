@@ -408,6 +408,10 @@ public class NativeBiometric extends Plugin {
             intent.putExtra("password", password);
             intent.putExtra("accessControl", accessControl);
             intent.putExtra("authValidityDuration", authValidityDuration != null ? authValidityDuration : 0);
+            intent.putExtra(
+                "allowBiometricBindingDowngrade",
+                Boolean.TRUE.equals(call.getBoolean("allowBiometricBindingDowngrade", false))
+            );
 
             String title = call.getString("title", "Protect Credentials");
             if (title == null || title.trim().isEmpty()) {
@@ -431,7 +435,7 @@ public class NativeBiometric extends Plugin {
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
                 editor.apply();
-                call.resolve();
+                call.resolve(new JSObject());
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save credentials", e);
             }
@@ -525,7 +529,11 @@ public class NativeBiometric extends Plugin {
         if (result.getResultCode() == Activity.RESULT_OK) {
             Intent data = result.getData();
             if (data != null && "success".equals(data.getStringExtra("result"))) {
-                call.resolve();
+                JSObject ret = new JSObject();
+                if (data.hasExtra("keySecurityLevel")) {
+                    ret.put("keySecurityLevel", data.getIntExtra("keySecurityLevel", KeystoreKeySecurityHelper.KEY_SECURITY_UNKNOWN));
+                }
+                call.resolve(ret);
             } else {
                 String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
                 String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Failed to store credentials";
@@ -642,6 +650,10 @@ public class NativeBiometric extends Plugin {
                 intent.putExtra("value", value);
                 intent.putExtra("accessControl", accessControl);
                 intent.putExtra("authValidityDuration", validity);
+                intent.putExtra(
+                    "allowBiometricBindingDowngrade",
+                    Boolean.TRUE.equals(call.getBoolean("allowBiometricBindingDowngrade", false))
+                );
 
                 String title = call.getString("title", "Protect Data");
                 if (title == null || title.trim().isEmpty()) {
@@ -659,22 +671,36 @@ public class NativeBiometric extends Plugin {
                 startActivityForResult(call, intent, "setSecureDataResult");
             } else {
                 try {
-                    String encoded = AsymmetricSecureDataHelper.encryptAndEncode(
+                    boolean allowDowngrade = Boolean.TRUE.equals(call.getBoolean("allowBiometricBindingDowngrade", false));
+                    AsymmetricSecureDataHelper.EncryptResult encryptResult = AsymmetricSecureDataHelper.encryptAndEncode(
                         getContext(),
                         storageKey,
                         value.getBytes(StandardCharsets.UTF_8),
-                        accessControl
+                        accessControl,
+                        allowDowngrade
                     );
                     SharedPreferences.Editor editor = getContext()
                         .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
                         .edit();
-                    editor.putString("secure_" + storageKey, encoded);
+                    editor.putString("secure_" + storageKey, encryptResult.encoded);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
                     editor.apply();
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
-                    call.resolve();
+                    JSObject ret = new JSObject();
+                    ret.put("keySecurityLevel", encryptResult.keySecurityLevel);
+                    call.resolve(ret);
+                } catch (BiometricBindingUnavailableException e) {
+                    AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
+                    getContext()
+                        .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove("secure_" + storageKey)
+                        .remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey))
+                        .remove("secure_" + storageKey + "_access_control")
+                        .apply();
+                    call.reject(e.getMessage(), String.valueOf(KeystoreKeySecurityHelper.PLUGIN_ERROR_BIOMETRIC_BINDING_UNAVAILABLE));
                 } catch (GeneralSecurityException | IOException e) {
                     call.reject("Failed to save data", e);
                 }
@@ -811,7 +837,11 @@ public class NativeBiometric extends Plugin {
         if (result.getResultCode() == Activity.RESULT_OK) {
             Intent data = result.getData();
             if (data != null && "success".equals(data.getStringExtra("result"))) {
-                call.resolve();
+                JSObject ret = new JSObject();
+                if (data.hasExtra("keySecurityLevel")) {
+                    ret.put("keySecurityLevel", data.getIntExtra("keySecurityLevel", KeystoreKeySecurityHelper.KEY_SECURITY_UNKNOWN));
+                }
+                call.resolve(ret);
             } else {
                 String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
                 String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Failed to store data";

@@ -52,6 +52,8 @@ public class AuthActivity extends AppCompatActivity {
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
+    private boolean allowBiometricBindingDowngrade;
+    private Integer lastCredentialKeySecurityLevel;
     private BiometricAuthenticatorConfig authenticatorConfig;
     private static final String AUTH_KEY_AUTH_TYPES = "auth_key_auth_types";
     private static final String AUTH_KEY_AUTH_TYPES_SCHEME = "auth_key_auth_types_scheme";
@@ -93,6 +95,7 @@ public class AuthActivity extends AppCompatActivity {
         if ("setSecureCredentials".equals(mode) || "setSecureData".equals(mode)) {
             // Not yet persisted — this call establishes the mode for the alias.
             authValidityDuration = Math.max(0, getIntent().getIntExtra("authValidityDuration", 0));
+            allowBiometricBindingDowngrade = getIntent().getBooleanExtra("allowBiometricBindingDowngrade", false);
         } else if ("getSecureCredentials".equals(mode) || "getSecureData".equals(mode)) {
             authValidityDuration = getStoredAuthValidityDuration(server);
         }
@@ -243,6 +246,9 @@ public class AuthActivity extends AppCompatActivity {
         }
         if (errorDetails != null) {
             intent.putExtra("errorDetails", errorDetails);
+        }
+        if ("success".equals(result) && lastCredentialKeySecurityLevel != null) {
+            intent.putExtra("keySecurityLevel", lastCredentialKeySecurityLevel);
         }
         setResult(RESULT_OK, intent);
         finish();
@@ -410,30 +416,45 @@ public class AuthActivity extends AppCompatActivity {
                 ks.deleteEntry(alias);
                 getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().remove("secure_" + server).apply();
             } else {
-                return (SecretKey) ks.getKey(alias, null);
+                SecretKey existing = (SecretKey) ks.getKey(alias, null);
+                lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(existing);
+                return existing;
             }
         }
 
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
-        SecretKey key;
+        SecretKey key = null;
         try {
             key = buildCredentialKey(alias, invalidatedByEnrollment, authValidityDuration);
         } catch (ProviderException e) {
-            // Xiaomi/MIUI and Oppo/ColorOS Keymasters may reject setInvalidatedByBiometricEnrollment(true)
-            // with a generic ProviderException. Retry without it when it was requested.
-            if (invalidatedByEnrollment) {
+            try {
+                KeystoreKeySecurityHelper.handleProviderExceptionOnKeyGeneration(
+                    invalidatedByEnrollment,
+                    allowBiometricBindingDowngrade,
+                    e,
+                    () -> {
+                        try {
+                            KeyStore ksDelete = KeyStore.getInstance("AndroidKeyStore");
+                            ksDelete.load(null);
+                            ksDelete.deleteEntry(alias);
+                        } catch (GeneralSecurityException | IOException ignored) {
+                            // Best effort
+                        }
+                    }
+                );
+            } catch (KeystoreKeySecurityHelper.EnrollmentBindingRetryWithoutInvalidationSignal retrySignal) {
                 try {
                     key = buildCredentialKey(alias, false, authValidityDuration);
                 } catch (ProviderException retryError) {
                     throw new GeneralSecurityException("Keystore key generation failed", retryError);
                 }
-            } else {
-                // ProviderException is unchecked; convert it so callers handle it gracefully
-                // (return null -> error result) instead of crashing AuthActivity.onCreate.
-                throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
+        if (key == null) {
+            throw new GeneralSecurityException("Keystore key generation failed");
+        }
+        lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(key);
         storeAuthValidityDuration(server, authValidityDuration);
         storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
         if (accessControl > 0) {
@@ -567,6 +588,9 @@ public class AuthActivity extends AppCompatActivity {
                 cipher.init(Cipher.ENCRYPT_MODE, key);
             }
             return new BiometricPrompt.CryptoObject(cipher);
+        } catch (BiometricBindingUnavailableException e) {
+            finishActivity("error", KeystoreKeySecurityHelper.PLUGIN_ERROR_BIOMETRIC_BINDING_UNAVAILABLE, e.getMessage());
+            return null;
         } catch (GeneralSecurityException | IOException e) {
             return null;
         }
@@ -763,6 +787,9 @@ public class AuthActivity extends AppCompatActivity {
         } catch (UserNotAuthenticatedException e) {
             // Validity window expired (or this is the first use) — a prompt is required.
             return false;
+        } catch (BiometricBindingUnavailableException e) {
+            finishActivity("error", KeystoreKeySecurityHelper.PLUGIN_ERROR_BIOMETRIC_BINDING_UNAVAILABLE, e.getMessage());
+            return true;
         } catch (GeneralSecurityException | IOException e) {
             finishActivity("error", 0, "Keystore operation failed: " + e.getMessage());
             return true;
@@ -791,6 +818,8 @@ public class AuthActivity extends AppCompatActivity {
                 }
                 decryptAndReturnCredentials(cipher);
             }
+        } catch (BiometricBindingUnavailableException e) {
+            finishActivity("error", KeystoreKeySecurityHelper.PLUGIN_ERROR_BIOMETRIC_BINDING_UNAVAILABLE, e.getMessage());
         } catch (GeneralSecurityException | IOException e) {
             finishActivity("error", 0, "Keystore operation failed after authentication: " + e.getMessage());
         }

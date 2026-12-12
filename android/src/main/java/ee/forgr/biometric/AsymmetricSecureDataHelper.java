@@ -62,8 +62,24 @@ final class AsymmetricSecureDataHelper {
      * Encrypts {@code plaintext} with a fresh AES-256-GCM key, wraps that key with the RSA public
      * key (no user authentication), and returns the Base64-encoded blob.
      */
-    static String encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
-        throws GeneralSecurityException, IOException {
+    static final class EncryptResult {
+
+        final String encoded;
+        final int keySecurityLevel;
+
+        EncryptResult(String encoded, int keySecurityLevel) {
+            this.encoded = encoded;
+            this.keySecurityLevel = keySecurityLevel;
+        }
+    }
+
+    static EncryptResult encryptAndEncode(
+        Context context,
+        String storageKey,
+        byte[] plaintext,
+        int accessControl,
+        boolean allowBiometricBindingDowngrade
+    ) throws GeneralSecurityException, IOException {
         byte[] aesKey = new byte[AES_KEY_SIZE_BYTES];
         new SecureRandom().nextBytes(aesKey);
 
@@ -74,10 +90,12 @@ final class AsymmetricSecureDataHelper {
         aesCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
         byte[] ciphertext = aesCipher.doFinal(plaintext);
 
-        KeyStore.PrivateKeyEntry entry = getOrCreateKeyPair(context, storageKey, accessControl);
+        KeyStore.PrivateKeyEntry entry = getOrCreateKeyPair(context, storageKey, accessControl, allowBiometricBindingDowngrade);
         byte[] wrappedKey = rsaWrap(aesKey, entry.getCertificate().getPublicKey());
+        int keySecurityLevel = KeystoreKeySecurityHelper.readPrivateKeySecurityLevel(entry.getPrivateKey());
 
-        return Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
+        String encoded = Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
+        return new EncryptResult(encoded, keySecurityLevel);
     }
 
     /**
@@ -131,8 +149,12 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
-    private static KeyStore.PrivateKeyEntry getOrCreateKeyPair(Context context, String storageKey, int accessControl)
-        throws GeneralSecurityException, IOException {
+    private static KeyStore.PrivateKeyEntry getOrCreateKeyPair(
+        Context context,
+        String storageKey,
+        int accessControl,
+        boolean allowBiometricBindingDowngrade
+    ) throws GeneralSecurityException, IOException {
         String alias = asymmetricAlias(storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
@@ -158,18 +180,31 @@ final class AsymmetricSecureDataHelper {
 
         int effectiveAccessControl = accessControl > 0 ? accessControl : storedAccessControl;
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
+        boolean generated = false;
         try {
             generateKeyPair(alias, invalidatedByEnrollment);
+            generated = true;
         } catch (ProviderException e) {
-            if (invalidatedByEnrollment) {
+            try {
+                KeystoreKeySecurityHelper.handleProviderExceptionOnKeyGeneration(
+                    invalidatedByEnrollment,
+                    allowBiometricBindingDowngrade,
+                    e,
+                    () -> deleteAsymmetricKey(context, storageKey)
+                );
+            } catch (KeystoreKeySecurityHelper.EnrollmentBindingRetryWithoutInvalidationSignal retrySignal) {
                 try {
                     generateKeyPair(alias, false);
+                    generated = true;
                 } catch (ProviderException retryError) {
+                    deleteAsymmetricKey(context, storageKey);
                     throw new GeneralSecurityException("Keystore key generation failed", retryError);
                 }
-            } else {
-                throw new GeneralSecurityException("Keystore key generation failed", e);
             }
+        }
+        if (!generated) {
+            deleteAsymmetricKey(context, storageKey);
+            throw new GeneralSecurityException("Keystore key generation failed");
         }
         return requirePrivateKeyEntry(ks, alias);
     }
