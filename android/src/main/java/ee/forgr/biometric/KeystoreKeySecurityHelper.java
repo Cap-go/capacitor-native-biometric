@@ -63,26 +63,22 @@ final class KeystoreKeySecurityHelper {
     static int readSecretKeySecurityLevel(SecretKey key) throws GeneralSecurityException {
         SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
         KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
-        return mapKeyInfoSecurityLevel(
-            info.isInsideSecureHardware(),
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.isStrongBoxBacked(),
-            api31SecurityLevel(info)
-        );
+        return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
     }
 
     static int readPrivateKeySecurityLevel(PrivateKey privateKey) throws GeneralSecurityException {
         java.security.KeyFactory factory = java.security.KeyFactory.getInstance(privateKey.getAlgorithm(), "AndroidKeyStore");
         KeyInfo info = (KeyInfo) factory.getKeySpec(privateKey, KeyInfo.class);
-        return mapKeyInfoSecurityLevel(
-            info.isInsideSecureHardware(),
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.isStrongBoxBacked(),
-            api31SecurityLevel(info)
-        );
+        return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
+    }
+
+    static int mapKeyInfoSecurityLevel(boolean insideSecureHardware, Integer securityLevelApiS) {
+        return mapKeyInfoSecurityLevel(insideSecureHardware, false, securityLevelApiS);
     }
 
     static int mapKeyInfoSecurityLevel(boolean insideSecureHardware, boolean strongBoxBacked, Integer securityLevelApiS) {
         if (securityLevelApiS != null) {
-            if (securityLevelApiS == KeyProperties.SECURITY_LEVEL_STRONG_BOX) {
+            if (securityLevelApiS == KeyProperties.SECURITY_LEVEL_STRONGBOX) {
                 return KEY_SECURITY_STRONG_BOX;
             }
             if (securityLevelApiS == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT) {

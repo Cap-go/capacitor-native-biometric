@@ -61,7 +61,7 @@ public class KeystoreKeySecurityHelperTest {
     public void mapKeyInfoSecurityLevel_api31StrongBox() {
         assertEquals(
             KeystoreKeySecurityHelper.KEY_SECURITY_STRONG_BOX,
-            KeystoreKeySecurityHelper.mapKeyInfoSecurityLevel(false, false, KeyProperties.SECURITY_LEVEL_STRONG_BOX)
+            KeystoreKeySecurityHelper.mapKeyInfoSecurityLevel(false, false, KeyProperties.SECURITY_LEVEL_STRONGBOX)
         );
     }
 
