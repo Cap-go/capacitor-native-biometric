@@ -679,6 +679,10 @@ public class NativeBiometric extends Plugin {
                         accessControl,
                         allowDowngrade
                     );
+                    String previousActiveAlias = null;
+                    if (encryptResult.pendingKeyRotation) {
+                        previousActiveAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
+                    }
                     SharedPreferences.Editor editor = getContext()
                         .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
                         .edit();
@@ -686,9 +690,20 @@ public class NativeBiometric extends Plugin {
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
+                    if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
+                        editor.putString(
+                            AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
+                            encryptResult.rotationKeyAlias
+                        );
+                    }
                     editor.apply();
-                    if (encryptResult.pendingKeyRotation) {
-                        AsymmetricSecureDataHelper.finalizeAsymmetricKeyRotation(getContext(), storageKey);
+                    if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
+                        AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
+                            getContext(),
+                            storageKey,
+                            previousActiveAlias,
+                            encryptResult.rotationKeyAlias
+                        );
                     }
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
                     JSObject ret = new JSObject();

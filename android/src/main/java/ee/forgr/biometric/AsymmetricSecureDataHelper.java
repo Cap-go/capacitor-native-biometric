@@ -32,7 +32,8 @@ import javax.crypto.spec.SecretKeySpec;
 final class AsymmetricSecureDataHelper {
 
     static final String ASYMMETRIC_KEY_PREFIX = "NativeBiometricAsymmetric_";
-    private static final String ASYMMETRIC_PENDING_SUFFIX = "__pending";
+    static final String ASYMMETRIC_STAGING_PREFIX = "NativeBiometricAsymmetricPending_";
+    private static final String LEGACY_ASYMMETRIC_PENDING_SUFFIX = "__pending";
     static final String FORMAT_SUFFIX = "_format";
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
@@ -59,17 +60,21 @@ final class AsymmetricSecureDataHelper {
         return ASYMMETRIC_KEY_PREFIX + storageKey;
     }
 
-    static String asymmetricPendingAlias(String storageKey) {
-        return ASYMMETRIC_KEY_PREFIX + storageKey + ASYMMETRIC_PENDING_SUFFIX;
+    static String asymmetricStagingKeystoreAlias(String storageKey) {
+        return ASYMMETRIC_STAGING_PREFIX + storageKey;
+    }
+
+    static String legacyAsymmetricPendingAlias(String storageKey) {
+        return ASYMMETRIC_KEY_PREFIX + storageKey + LEGACY_ASYMMETRIC_PENDING_SUFFIX;
     }
 
     private static String asymmetricStagingAlias(String storageKey, String activeAlias) {
-        String pending = asymmetricPendingAlias(storageKey);
+        String staging = asymmetricStagingKeystoreAlias(storageKey);
         String defaultAlias = asymmetricAlias(storageKey);
-        if (activeAlias.equals(pending)) {
+        if (activeAlias.equals(staging) || activeAlias.equals(legacyAsymmetricPendingAlias(storageKey))) {
             return defaultAlias;
         }
-        return pending;
+        return staging;
     }
 
     static String asymmetricActiveAliasPrefsKey(String storageKey) {
@@ -100,11 +105,13 @@ final class AsymmetricSecureDataHelper {
         final String encoded;
         final int keySecurityLevel;
         final boolean pendingKeyRotation;
+        final String rotationKeyAlias;
 
-        EncryptResult(String encoded, int keySecurityLevel, boolean pendingKeyRotation) {
+        EncryptResult(String encoded, int keySecurityLevel, boolean pendingKeyRotation, String rotationKeyAlias) {
             this.encoded = encoded;
             this.keySecurityLevel = keySecurityLevel;
             this.pendingKeyRotation = pendingKeyRotation;
+            this.rotationKeyAlias = rotationKeyAlias;
         }
     }
 
@@ -131,7 +138,12 @@ final class AsymmetricSecureDataHelper {
             int keySecurityLevel = KeystoreKeySecurityHelper.readPrivateKeySecurityLevel(resolution.entry.getPrivateKey());
 
             String encoded = Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
-            return new EncryptResult(encoded, keySecurityLevel, resolution.pendingKeyRotation);
+            return new EncryptResult(
+                encoded,
+                keySecurityLevel,
+                resolution.pendingKeyRotation,
+                resolution.pendingKeyRotation ? resolution.generationAlias : null
+            );
         } catch (GeneralSecurityException e) {
             if (resolution.pendingKeyRotation) {
                 discardPendingAsymmetricKey(context, storageKey);
@@ -141,24 +153,26 @@ final class AsymmetricSecureDataHelper {
     }
 
     /**
-     * Commits a staged asymmetric key after encrypted data was persisted. Deletes the previous active key.
+     * Deletes retired asymmetric keys after the new active alias and ciphertext were persisted.
      */
-    static void finalizeAsymmetricKeyRotation(Context context, String storageKey) throws GeneralSecurityException, IOException {
-        String pending = asymmetricPendingAlias(storageKey);
+    static void retirePreviousAsymmetricKeys(Context context, String storageKey, String previousActiveAlias, String newActiveAlias)
+        throws GeneralSecurityException, IOException {
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
-        if (!ks.containsAlias(pending)) {
-            return;
-        }
-        String previousActive = resolveActiveAsymmetricAlias(context, storageKey);
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
-        prefs.edit().putString(asymmetricActiveAliasPrefsKey(storageKey), pending).apply();
-        if (ks.containsAlias(previousActive) && !previousActive.equals(pending)) {
-            ks.deleteEntry(previousActive);
+        if (previousActiveAlias != null && !previousActiveAlias.equals(newActiveAlias) && ks.containsAlias(previousActiveAlias)) {
+            ks.deleteEntry(previousActiveAlias);
         }
         String defaultAlias = asymmetricAlias(storageKey);
-        if (ks.containsAlias(defaultAlias) && !defaultAlias.equals(pending)) {
+        if (!defaultAlias.equals(newActiveAlias) && ks.containsAlias(defaultAlias)) {
             ks.deleteEntry(defaultAlias);
+        }
+        String stagingAlias = asymmetricStagingKeystoreAlias(storageKey);
+        if (!stagingAlias.equals(newActiveAlias) && ks.containsAlias(stagingAlias)) {
+            ks.deleteEntry(stagingAlias);
+        }
+        String legacyStaging = legacyAsymmetricPendingAlias(storageKey);
+        if (!legacyStaging.equals(newActiveAlias) && ks.containsAlias(legacyStaging)) {
+            ks.deleteEntry(legacyStaging);
         }
     }
 
@@ -166,7 +180,8 @@ final class AsymmetricSecureDataHelper {
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
-            ks.deleteEntry(asymmetricPendingAlias(storageKey));
+            ks.deleteEntry(asymmetricStagingKeystoreAlias(storageKey));
+            ks.deleteEntry(legacyAsymmetricPendingAlias(storageKey));
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
@@ -210,7 +225,8 @@ final class AsymmetricSecureDataHelper {
             String active = resolveActiveAsymmetricAlias(context, storageKey);
             ks.deleteEntry(active);
             ks.deleteEntry(asymmetricAlias(storageKey));
-            ks.deleteEntry(asymmetricPendingAlias(storageKey));
+            ks.deleteEntry(asymmetricStagingKeystoreAlias(storageKey));
+            ks.deleteEntry(legacyAsymmetricPendingAlias(storageKey));
             context
                 .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
                 .edit()
@@ -235,10 +251,12 @@ final class AsymmetricSecureDataHelper {
 
         final KeyStore.PrivateKeyEntry entry;
         final boolean pendingKeyRotation;
+        final String generationAlias;
 
-        KeyPairResolution(KeyStore.PrivateKeyEntry entry, boolean pendingKeyRotation) {
+        KeyPairResolution(KeyStore.PrivateKeyEntry entry, boolean pendingKeyRotation, String generationAlias) {
             this.entry = entry;
             this.pendingKeyRotation = pendingKeyRotation;
+            this.generationAlias = generationAlias;
         }
     }
 
@@ -272,7 +290,7 @@ final class AsymmetricSecureDataHelper {
                 try {
                     Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
                     probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
-                    return new KeyPairResolution(entry, false);
+                    return new KeyPairResolution(entry, false, activeAlias);
                 } catch (KeyPermanentlyInvalidatedException e) {
                     stagedRotation = true;
                 }
@@ -323,7 +341,7 @@ final class AsymmetricSecureDataHelper {
             }
             throw new GeneralSecurityException("Keystore key generation failed");
         }
-        return new KeyPairResolution(requirePrivateKeyEntry(ks, generationAlias), stagedRotation);
+        return new KeyPairResolution(requirePrivateKeyEntry(ks, generationAlias), stagedRotation, generationAlias);
     }
 
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)

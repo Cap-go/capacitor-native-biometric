@@ -45,6 +45,7 @@ public class AuthActivity extends AppCompatActivity {
     private static final String SECURE_VALIDITY_SUFFIX = "_validity";
     private static final String SECURE_AUTH_SCHEME_SUFFIX = "_auth_scheme";
     private static final String SECURE_ACCESS_CONTROL_SUFFIX = "_access_control";
+    private static final String CREDENTIAL_STAGING_PREFIX = "NativeBiometricSecurePending_";
     private static final String CREDENTIAL_PENDING_SUFFIX = "__pending";
     private static final String CREDENTIAL_KEYSTORE_ALIAS_SUFFIX = "_keystore_alias";
 
@@ -392,17 +393,21 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private static String credentialPendingAlias(String server) {
+    private static String credentialStagingKeystoreAlias(String server) {
+        return CREDENTIAL_STAGING_PREFIX + server;
+    }
+
+    private static String legacyCredentialPendingAlias(String server) {
         return SECURE_KEY_PREFIX + server + CREDENTIAL_PENDING_SUFFIX;
     }
 
     private static String credentialStagingAlias(String server, String activeAlias) {
-        String pending = credentialPendingAlias(server);
+        String staging = credentialStagingKeystoreAlias(server);
         String defaultAlias = SECURE_KEY_PREFIX + server;
-        if (activeAlias.equals(pending)) {
+        if (activeAlias.equals(staging) || activeAlias.equals(legacyCredentialPendingAlias(server))) {
             return defaultAlias;
         }
-        return pending;
+        return staging;
     }
 
     private static String credentialKeystoreAliasPrefsKey(String server) {
@@ -429,7 +434,10 @@ public class AuthActivity extends AppCompatActivity {
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            String pending = pendingCredentialKeyAlias != null ? pendingCredentialKeyAlias : credentialPendingAlias(server);
+            String pending = pendingCredentialKeyAlias != null ? pendingCredentialKeyAlias : credentialStagingKeystoreAlias(server);
+            if (ks.containsAlias(legacyCredentialPendingAlias(server))) {
+                ks.deleteEntry(legacyCredentialPendingAlias(server));
+            }
             if (ks.containsAlias(pending)) {
                 ks.deleteEntry(pending);
             }
