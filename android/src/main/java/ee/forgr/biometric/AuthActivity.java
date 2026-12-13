@@ -424,7 +424,7 @@ public class AuthActivity extends AppCompatActivity {
             if (ks.containsAlias(pending)) {
                 ks.deleteEntry(pending);
             }
-        } catch (GeneralSecurityException | IOException | KeyStoreException ignored) {
+        } catch (Exception ignored) {
             // Best effort
         } finally {
             pendingCredentialKeyAlias = null;
