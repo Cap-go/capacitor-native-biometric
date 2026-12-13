@@ -873,7 +873,11 @@ public class AuthActivity extends AppCompatActivity {
             if (accessControl > 0) {
                 editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
             }
-            editor.apply();
+            if (!editor.commit()) {
+                discardPendingCredentialKey(server);
+                finishActivity("error", 0, "Failed to persist encrypted credentials");
+                return;
+            }
 
             if (pendingCredentialKeyAlias != null && !previousAlias.equals(pendingCredentialKeyAlias)) {
                 try {

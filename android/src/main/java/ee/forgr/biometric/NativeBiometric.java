@@ -697,7 +697,13 @@ public class NativeBiometric extends Plugin {
                         );
                         editor.remove(AsymmetricSecureDataHelper.legacyAsymmetricActiveAliasPrefsKey(storageKey));
                     }
-                    editor.apply();
+                    if (!editor.commit()) {
+                        if (encryptResult.pendingKeyRotation) {
+                            AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
+                        }
+                        call.reject("Failed to save data");
+                        return;
+                    }
                     if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
                         try {
                             AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
