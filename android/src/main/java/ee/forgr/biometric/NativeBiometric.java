@@ -472,7 +472,7 @@ public class NativeBiometric extends Plugin {
         }
 
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-        String encryptedData = sharedPreferences.getString("secure_" + server, null);
+        String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(getContext(), server);
         if (encryptedData == null) {
             call.reject("No protected credentials found", "21");
             return;
@@ -746,47 +746,63 @@ public class NativeBiometric extends Plugin {
                         !aliasToPersist.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey)) ||
                         AsymmetricSecureDataHelper.hasLegacyMainPrefsAsymmetricAlias(getContext(), storageKey);
 
-                    SharedPreferences.Editor editor = prefs.edit();
-                    editor.putString("secure_" + storageKey, encryptResult.encoded);
-                    editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
-                    editor.putInt("secure_" + storageKey + "_access_control", accessControl);
-                    editor.putInt("secure_" + storageKey + "_validity", 0);
-                    if (!editor.commit()) {
-                        if (encryptResult.pendingKeyRotation) {
-                            AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
-                        }
-                        call.reject("Failed to save data");
-                        return;
-                    }
-
                     if (persistAliasMetadata) {
-                        boolean aliasCommitted = aliasMetadataPrefs
-                            .edit()
-                            .putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), aliasToPersist)
-                            .commit();
-                        if (!aliasCommitted) {
-                            SharedPreferences.Editor rollback = prefs.edit();
-                            if (snapCiphertext != null) {
-                                rollback.putString("secure_" + storageKey, snapCiphertext);
-                            } else {
-                                rollback.remove("secure_" + storageKey);
+                        AsymmetricSecureDataHelper.AsymmetricPersistBundle bundle = new AsymmetricSecureDataHelper.AsymmetricPersistBundle(
+                            encryptResult.encoded,
+                            aliasToPersist,
+                            accessControl
+                        );
+                        if (!AsymmetricSecureDataHelper.commitAsymmetricPersistBundle(getContext(), storageKey, bundle)) {
+                            if (encryptResult.pendingKeyRotation) {
+                                AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                             }
-                            if (snapHadFormat) {
-                                rollback.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), snapFormat);
-                            } else {
-                                rollback.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
+                            call.reject("Failed to save data");
+                            return;
+                        }
+                        if (!AsymmetricSecureDataHelper.promoteAsymmetricPersistBundle(getContext(), storageKey)) {
+                            AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(getContext(), storageKey);
+                            AsymmetricSecureDataHelper.rollbackAsymmetricCiphertextSnapshot(
+                                getContext(),
+                                storageKey,
+                                snapCiphertext,
+                                snapFormat,
+                                snapHadFormat,
+                                snapAccessControl,
+                                snapHadAccessControl,
+                                snapValidity,
+                                snapHadValidity
+                            );
+                            AsymmetricSecureDataHelper.rollbackAsymmetricAliasMetadata(
+                                getContext(),
+                                storageKey,
+                                snapActiveAlias,
+                                snapHadActiveAlias,
+                                activeAlias
+                            );
+                            if (encryptResult.pendingKeyRotation) {
+                                AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                             }
-                            if (snapHadAccessControl) {
-                                rollback.putInt("secure_" + storageKey + "_access_control", snapAccessControl);
-                            } else {
-                                rollback.remove("secure_" + storageKey + "_access_control");
-                            }
-                            if (snapHadValidity) {
-                                rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
-                            } else {
-                                rollback.remove("secure_" + storageKey + "_validity");
-                            }
-                            rollback.commit();
+                            call.reject("Failed to save data");
+                            return;
+                        }
+                    } else {
+                        SharedPreferences.Editor editor = prefs.edit();
+                        editor.putString("secure_" + storageKey, encryptResult.encoded);
+                        editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
+                        editor.putInt("secure_" + storageKey + "_access_control", accessControl);
+                        editor.putInt("secure_" + storageKey + "_validity", 0);
+                        if (!editor.commit()) {
+                            AsymmetricSecureDataHelper.rollbackAsymmetricCiphertextSnapshot(
+                                getContext(),
+                                storageKey,
+                                snapCiphertext,
+                                snapFormat,
+                                snapHadFormat,
+                                snapAccessControl,
+                                snapHadAccessControl,
+                                snapValidity,
+                                snapHadValidity
+                            );
                             if (encryptResult.pendingKeyRotation) {
                                 AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                             }
@@ -870,7 +886,7 @@ public class NativeBiometric extends Plugin {
 
         String storageKey = dataStorageKey(key);
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-        String encryptedData = sharedPreferences.getString("secure_" + storageKey, null);
+        String encryptedData = AsymmetricSecureDataHelper.readProtectedAsymmetricCiphertext(getContext(), storageKey);
         if (encryptedData == null) {
             call.reject("No protected data found", "21");
             return;

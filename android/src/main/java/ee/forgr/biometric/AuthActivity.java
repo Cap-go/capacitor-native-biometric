@@ -422,6 +422,41 @@ public class AuthActivity extends AppCompatActivity {
         return alias != null && alias.equals(readCommittedCredentialKeyAlias(server));
     }
 
+    private void rollbackCredentialCiphertextSnapshot(
+        SharedPreferences prefs,
+        String server,
+        String snapCiphertext,
+        int snapValidity,
+        boolean snapHadValidity,
+        int snapAuthScheme,
+        boolean snapHadAuthScheme,
+        int snapAccessControl,
+        boolean snapHadAccessControl
+    ) {
+        SharedPreferences.Editor rollback = prefs.edit();
+        if (snapCiphertext != null) {
+            rollback.putString("secure_" + server, snapCiphertext);
+        } else {
+            rollback.remove("secure_" + server);
+        }
+        if (snapHadValidity) {
+            rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);
+        } else {
+            rollback.remove("secure_" + server + SECURE_VALIDITY_SUFFIX);
+        }
+        if (snapHadAuthScheme) {
+            rollback.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, snapAuthScheme);
+        } else {
+            rollback.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+        }
+        if (snapHadAccessControl) {
+            rollback.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, snapAccessControl);
+        } else {
+            rollback.remove("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
+        }
+        rollback.commit();
+    }
+
     private String resolveCredentialKeyAlias(String server, KeyStore ks) {
         String override = readCommittedCredentialKeyAlias(server);
         try {
@@ -759,7 +794,7 @@ public class AuthActivity extends AppCompatActivity {
         try {
             String server = getIntent().getStringExtra("server");
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
+            String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(this, server);
             if (encryptedData == null) return null;
 
             byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);
@@ -818,8 +853,7 @@ public class AuthActivity extends AppCompatActivity {
     private void handleGetSecureDataAsymmetric(BiometricPrompt.AuthenticationResult result) {
         try {
             String server = getIntent().getStringExtra("server");
-            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
+            String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(this, server);
             if (encryptedData == null) {
                 finishActivity("error", 21, "No protected data found");
                 return;
@@ -898,47 +932,65 @@ public class AuthActivity extends AppCompatActivity {
                 !aliasToPersist.equals(SECURE_KEY_PREFIX + server) ||
                 AsymmetricSecureDataHelper.hasLegacyMainPrefsCredentialAlias(this, server);
 
-            SharedPreferences.Editor editor = prefs.edit();
-            editor.putString("secure_" + server, encoded);
-            editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
-            editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
-            if (accessControl > 0) {
-                editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
-            }
-            if (!editor.commit()) {
-                discardPendingCredentialKey(server);
-                finishActivity("error", 0, "Failed to persist encrypted credentials");
-                return;
-            }
-
+            int persistedAccessControl = accessControl > 0 ? accessControl : 0;
             if (persistAliasMetadata) {
-                boolean aliasCommitted = aliasMetadataPrefs
-                    .edit()
-                    .putString(credentialKeystoreAliasPrefsKey(server), aliasToPersist)
-                    .commit();
-                if (!aliasCommitted) {
-                    SharedPreferences.Editor rollback = prefs.edit();
-                    if (snapCiphertext != null) {
-                        rollback.putString("secure_" + server, snapCiphertext);
-                    } else {
-                        rollback.remove("secure_" + server);
-                    }
-                    if (snapHadValidity) {
-                        rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);
-                    } else {
-                        rollback.remove("secure_" + server + SECURE_VALIDITY_SUFFIX);
-                    }
-                    if (snapHadAuthScheme) {
-                        rollback.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, snapAuthScheme);
-                    } else {
-                        rollback.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
-                    }
-                    if (snapHadAccessControl) {
-                        rollback.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, snapAccessControl);
-                    } else {
-                        rollback.remove("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
-                    }
-                    rollback.commit();
+                AsymmetricSecureDataHelper.CredentialPersistBundle bundle = new AsymmetricSecureDataHelper.CredentialPersistBundle(
+                    encoded,
+                    aliasToPersist,
+                    authValidityDuration,
+                    BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION,
+                    persistedAccessControl
+                );
+                if (!AsymmetricSecureDataHelper.commitCredentialPersistBundle(this, server, bundle)) {
+                    discardPendingCredentialKey(server);
+                    finishActivity("error", 0, "Failed to persist encrypted credentials");
+                    return;
+                }
+                if (!AsymmetricSecureDataHelper.promoteCredentialPersistBundle(this, server)) {
+                    AsymmetricSecureDataHelper.clearCredentialPersistBundle(this, server);
+                    rollbackCredentialCiphertextSnapshot(
+                        prefs,
+                        server,
+                        snapCiphertext,
+                        snapValidity,
+                        snapHadValidity,
+                        snapAuthScheme,
+                        snapHadAuthScheme,
+                        snapAccessControl,
+                        snapHadAccessControl
+                    );
+                    AsymmetricSecureDataHelper.rollbackCredentialAliasMetadata(
+                        this,
+                        server,
+                        snapAlias,
+                        snapHadAlias,
+                        previousAlias,
+                        SECURE_KEY_PREFIX
+                    );
+                    discardPendingCredentialKey(server);
+                    finishActivity("error", 0, "Failed to persist encrypted credentials");
+                    return;
+                }
+            } else {
+                SharedPreferences.Editor editor = prefs.edit();
+                editor.putString("secure_" + server, encoded);
+                editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
+                editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
+                if (accessControl > 0) {
+                    editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
+                }
+                if (!editor.commit()) {
+                    rollbackCredentialCiphertextSnapshot(
+                        prefs,
+                        server,
+                        snapCiphertext,
+                        snapValidity,
+                        snapHadValidity,
+                        snapAuthScheme,
+                        snapHadAuthScheme,
+                        snapAccessControl,
+                        snapHadAccessControl
+                    );
                     discardPendingCredentialKey(server);
                     finishActivity("error", 0, "Failed to persist encrypted credentials");
                     return;
@@ -974,8 +1026,7 @@ public class AuthActivity extends AppCompatActivity {
         try {
             String server = getIntent().getStringExtra("server");
 
-            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
+            String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(this, server);
             if (encryptedData == null) {
                 finishActivity("error", 21, "No protected credentials found");
                 return;
@@ -1088,8 +1139,7 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private Cipher createCredentialCipherForDecrypt(String server, int authValidityDuration) throws GeneralSecurityException, IOException {
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        String encryptedData = prefs.getString("secure_" + server, null);
+        String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(this, server);
         if (encryptedData == null) return null;
 
         byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);

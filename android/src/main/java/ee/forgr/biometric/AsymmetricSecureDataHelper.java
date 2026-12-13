@@ -23,6 +23,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
+import org.json.JSONObject;
 
 /**
  * Asymmetric Keystore storage for secure data ({@code setData}/{@code getSecureData}) when
@@ -95,7 +96,7 @@ final class AsymmetricSecureDataHelper {
         return LEGACY_MAIN_PREFS_ASYMMETRIC_ALIAS_PREFIX + storageKey;
     }
 
-    static String readAsymmetricActiveAliasOverride(Context context, String storageKey) {
+    static String readPersistedAsymmetricActiveAliasOverride(Context context, String storageKey) {
         SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
         String override = metadata.getString(asymmetricActiveAliasPrefsKey(storageKey), null);
         if (isAsymmetricKeystoreAliasPreferenceValue(override)) {
@@ -111,6 +112,14 @@ final class AsymmetricSecureDataHelper {
             return legacy;
         }
         return null;
+    }
+
+    static String readAsymmetricActiveAliasOverride(Context context, String storageKey) {
+        AsymmetricPersistBundle bundle = readAsymmetricPersistBundle(context, storageKey);
+        if (bundle != null && isAsymmetricKeystoreAliasPreferenceValue(bundle.alias)) {
+            return bundle.alias;
+        }
+        return readPersistedAsymmetricActiveAliasOverride(context, storageKey);
     }
 
     static void removeAsymmetricActiveAliasOverrides(Context context, String storageKey) {
@@ -148,7 +157,177 @@ final class AsymmetricSecureDataHelper {
         );
     }
 
+    private static final String CREDENTIAL_PERSIST_BUNDLE_PREFIX = "credential_bundle_";
+    private static final String ASYMMETRIC_PERSIST_BUNDLE_PREFIX = "asymmetric_bundle_";
+
+    static final class CredentialPersistBundle {
+
+        final String ciphertext;
+        final String alias;
+        final int validity;
+        final int authScheme;
+        final int accessControl;
+
+        CredentialPersistBundle(String ciphertext, String alias, int validity, int authScheme, int accessControl) {
+            this.ciphertext = ciphertext;
+            this.alias = alias;
+            this.validity = validity;
+            this.authScheme = authScheme;
+            this.accessControl = accessControl;
+        }
+    }
+
+    static final class AsymmetricPersistBundle {
+
+        final String ciphertext;
+        final String alias;
+        final int accessControl;
+
+        AsymmetricPersistBundle(String ciphertext, String alias, int accessControl) {
+            this.ciphertext = ciphertext;
+            this.alias = alias;
+            this.accessControl = accessControl;
+        }
+    }
+
+    private static String credentialPersistBundleKey(String server) {
+        return CREDENTIAL_PERSIST_BUNDLE_PREFIX + server;
+    }
+
+    private static String asymmetricPersistBundleKey(String storageKey) {
+        return ASYMMETRIC_PERSIST_BUNDLE_PREFIX + storageKey;
+    }
+
+    static CredentialPersistBundle readCredentialPersistBundle(Context context, String server) {
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        String raw = metadata.getString(credentialPersistBundleKey(server), null);
+        if (raw == null) {
+            return null;
+        }
+        try {
+            JSONObject json = new JSONObject(raw);
+            return new CredentialPersistBundle(
+                json.getString("ciphertext"),
+                json.getString("alias"),
+                json.getInt("validity"),
+                json.getInt("authScheme"),
+                json.optInt("accessControl", 0)
+            );
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static AsymmetricPersistBundle readAsymmetricPersistBundle(Context context, String storageKey) {
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        String raw = metadata.getString(asymmetricPersistBundleKey(storageKey), null);
+        if (raw == null) {
+            return null;
+        }
+        try {
+            JSONObject json = new JSONObject(raw);
+            return new AsymmetricPersistBundle(json.getString("ciphertext"), json.getString("alias"), json.optInt("accessControl", 0));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static void clearCredentialPersistBundle(Context context, String server) {
+        keystoreAliasMetadataPrefs(context).edit().remove(credentialPersistBundleKey(server)).commit();
+    }
+
+    static void clearAsymmetricPersistBundle(Context context, String storageKey) {
+        keystoreAliasMetadataPrefs(context).edit().remove(asymmetricPersistBundleKey(storageKey)).commit();
+    }
+
+    static boolean commitCredentialPersistBundle(Context context, String server, CredentialPersistBundle bundle) {
+        try {
+            JSONObject json = new JSONObject();
+            json.put("ciphertext", bundle.ciphertext);
+            json.put("alias", bundle.alias);
+            json.put("validity", bundle.validity);
+            json.put("authScheme", bundle.authScheme);
+            if (bundle.accessControl > 0) {
+                json.put("accessControl", bundle.accessControl);
+            }
+            return keystoreAliasMetadataPrefs(context).edit().putString(credentialPersistBundleKey(server), json.toString()).commit();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static boolean commitAsymmetricPersistBundle(Context context, String storageKey, AsymmetricPersistBundle bundle) {
+        try {
+            JSONObject json = new JSONObject();
+            json.put("ciphertext", bundle.ciphertext);
+            json.put("alias", bundle.alias);
+            json.put("accessControl", bundle.accessControl);
+            return keystoreAliasMetadataPrefs(context).edit().putString(asymmetricPersistBundleKey(storageKey), json.toString()).commit();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static boolean promoteCredentialPersistBundle(Context context, String server) {
+        CredentialPersistBundle bundle = readCredentialPersistBundle(context, server);
+        if (bundle == null) {
+            return true;
+        }
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_" + server, bundle.ciphertext);
+        editor.putInt("secure_" + server + "_validity", bundle.validity);
+        editor.putInt("secure_" + server + "_auth_scheme", bundle.authScheme);
+        if (bundle.accessControl > 0) {
+            editor.putInt("secure_" + server + "_access_control", bundle.accessControl);
+        }
+        if (!editor.commit()) {
+            return false;
+        }
+        if (!metadata.edit().putString(credentialActiveAliasPrefsKey(server), bundle.alias).commit()) {
+            return false;
+        }
+        metadata.edit().remove(credentialPersistBundleKey(server)).commit();
+        return true;
+    }
+
+    static boolean promoteAsymmetricPersistBundle(Context context, String storageKey) {
+        AsymmetricPersistBundle bundle = readAsymmetricPersistBundle(context, storageKey);
+        if (bundle == null) {
+            return true;
+        }
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_" + storageKey, bundle.ciphertext);
+        editor.putInt(secureFormatKey(storageKey), FORMAT_ASYMMETRIC);
+        editor.putInt("secure_" + storageKey + "_access_control", bundle.accessControl);
+        editor.putInt("secure_" + storageKey + "_validity", 0);
+        if (!editor.commit()) {
+            return false;
+        }
+        if (!metadata.edit().putString(asymmetricActiveAliasPrefsKey(storageKey), bundle.alias).commit()) {
+            return false;
+        }
+        metadata.edit().remove(asymmetricPersistBundleKey(storageKey)).commit();
+        return true;
+    }
+
+    static String readProtectedCredentialCiphertext(Context context, String server) {
+        promoteCredentialPersistBundle(context, server);
+        CredentialPersistBundle bundle = readCredentialPersistBundle(context, server);
+        if (bundle != null) {
+            return bundle.ciphertext;
+        }
+        return context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE).getString("secure_" + server, null);
+    }
+
     static String readCredentialActiveAliasOverride(Context context, String server) {
+        CredentialPersistBundle bundle = readCredentialPersistBundle(context, server);
+        if (bundle != null && isCredentialKeystoreAliasPreferenceValue(bundle.alias)) {
+            return bundle.alias;
+        }
         SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
         String override = metadata.getString(credentialActiveAliasPrefsKey(server), null);
         if (isCredentialKeystoreAliasPreferenceValue(override)) {
@@ -277,6 +456,92 @@ final class AsymmetricSecureDataHelper {
 
     static boolean isAsymmetricKeystoreAliasPreferenceValue(String value) {
         return (value != null && (value.startsWith(ASYMMETRIC_KEY_PREFIX) || value.startsWith(ASYMMETRIC_STAGING_PREFIX)));
+    }
+
+    static String readProtectedAsymmetricCiphertext(Context context, String storageKey) {
+        promoteAsymmetricPersistBundle(context, storageKey);
+        AsymmetricPersistBundle bundle = readAsymmetricPersistBundle(context, storageKey);
+        if (bundle != null) {
+            return bundle.ciphertext;
+        }
+        return context
+            .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
+            .getString("secure_" + storageKey, null);
+    }
+
+    static void rollbackCredentialAliasMetadata(
+        Context context,
+        String server,
+        String snapAlias,
+        boolean snapHadAlias,
+        String previousAlias,
+        String secureKeyPrefix
+    ) {
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        SharedPreferences.Editor editor = metadata.edit();
+        if (snapHadAlias && snapAlias != null) {
+            editor.putString(credentialActiveAliasPrefsKey(server), snapAlias);
+        } else if (!previousAlias.equals(secureKeyPrefix + server)) {
+            editor.putString(credentialActiveAliasPrefsKey(server), previousAlias);
+        } else {
+            editor.remove(credentialActiveAliasPrefsKey(server));
+        }
+        editor.commit();
+    }
+
+    static void rollbackAsymmetricCiphertextSnapshot(
+        Context context,
+        String storageKey,
+        String snapCiphertext,
+        int snapFormat,
+        boolean snapHadFormat,
+        int snapAccessControl,
+        boolean snapHadAccessControl,
+        int snapValidity,
+        boolean snapHadValidity
+    ) {
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences.Editor rollback = prefs.edit();
+        if (snapCiphertext != null) {
+            rollback.putString("secure_" + storageKey, snapCiphertext);
+        } else {
+            rollback.remove("secure_" + storageKey);
+        }
+        if (snapHadFormat) {
+            rollback.putInt(secureFormatKey(storageKey), snapFormat);
+        } else {
+            rollback.remove(secureFormatKey(storageKey));
+        }
+        if (snapHadAccessControl) {
+            rollback.putInt("secure_" + storageKey + "_access_control", snapAccessControl);
+        } else {
+            rollback.remove("secure_" + storageKey + "_access_control");
+        }
+        if (snapHadValidity) {
+            rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
+        } else {
+            rollback.remove("secure_" + storageKey + "_validity");
+        }
+        rollback.commit();
+    }
+
+    static void rollbackAsymmetricAliasMetadata(
+        Context context,
+        String storageKey,
+        String snapAlias,
+        boolean snapHadAlias,
+        String previousAlias
+    ) {
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        SharedPreferences.Editor editor = metadata.edit();
+        if (snapHadAlias && snapAlias != null) {
+            editor.putString(asymmetricActiveAliasPrefsKey(storageKey), snapAlias);
+        } else if (!previousAlias.equals(asymmetricAlias(storageKey))) {
+            editor.putString(asymmetricActiveAliasPrefsKey(storageKey), previousAlias);
+        } else {
+            editor.remove(asymmetricActiveAliasPrefsKey(storageKey));
+        }
+        editor.commit();
     }
 
     static String resolveActiveAsymmetricAlias(Context context, String storageKey) throws GeneralSecurityException, IOException {
