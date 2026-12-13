@@ -61,33 +61,49 @@ final class KeystoreKeySecurityHelper {
     }
 
     static int readSecretKeySecurityLevel(SecretKey key) throws GeneralSecurityException {
-        SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
-        KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
-        return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
+        try {
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
+            KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+            return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
+        } catch (ProviderException e) {
+            return KEY_SECURITY_UNKNOWN;
+        }
     }
 
     static int readPrivateKeySecurityLevel(PrivateKey privateKey) throws GeneralSecurityException {
-        java.security.KeyFactory factory = java.security.KeyFactory.getInstance(privateKey.getAlgorithm(), "AndroidKeyStore");
-        KeyInfo info = (KeyInfo) factory.getKeySpec(privateKey, KeyInfo.class);
-        return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
+        try {
+            java.security.KeyFactory factory = java.security.KeyFactory.getInstance(privateKey.getAlgorithm(), "AndroidKeyStore");
+            KeyInfo info = (KeyInfo) factory.getKeySpec(privateKey, KeyInfo.class);
+            return mapKeyInfoSecurityLevel(info.isInsideSecureHardware(), api31SecurityLevel(info));
+        } catch (ProviderException e) {
+            return KEY_SECURITY_UNKNOWN;
+        }
     }
 
     static boolean readSecretKeyEnrollmentInvalidated(SecretKey key) throws GeneralSecurityException {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return false;
         }
-        SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
-        KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
-        return info.isInvalidatedByBiometricEnrollment();
+        try {
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
+            KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+            return info.isInvalidatedByBiometricEnrollment();
+        } catch (ProviderException e) {
+            return false;
+        }
     }
 
     static boolean readPrivateKeyEnrollmentInvalidated(PrivateKey privateKey) throws GeneralSecurityException {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return false;
         }
-        java.security.KeyFactory factory = java.security.KeyFactory.getInstance(privateKey.getAlgorithm(), "AndroidKeyStore");
-        KeyInfo info = (KeyInfo) factory.getKeySpec(privateKey, KeyInfo.class);
-        return info.isInvalidatedByBiometricEnrollment();
+        try {
+            java.security.KeyFactory factory = java.security.KeyFactory.getInstance(privateKey.getAlgorithm(), "AndroidKeyStore");
+            KeyInfo info = (KeyInfo) factory.getKeySpec(privateKey, KeyInfo.class);
+            return info.isInvalidatedByBiometricEnrollment();
+        } catch (ProviderException e) {
+            return false;
+        }
     }
 
     /**

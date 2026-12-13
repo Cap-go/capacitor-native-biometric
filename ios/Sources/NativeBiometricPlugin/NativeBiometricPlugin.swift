@@ -221,11 +221,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             do {
                 try storeCredentialsInKeychain(credentials, server)
-                call.resolve()
+                call.resolve(JSObject())
             } catch KeychainError.duplicateItem {
                 do {
                     try updateCredentialsInKeychain(credentials, server)
-                    call.resolve()
+                    call.resolve(JSObject())
                 } catch {
                     call.reject(error.localizedDescription)
                 }
@@ -344,11 +344,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             do {
                 try storeDataInKeychain(value, key)
-                call.resolve()
+                call.resolve(JSObject())
             } catch KeychainError.duplicateItem {
                 do {
                     try updateDataInKeychain(value, key)
-                    call.resolve()
+                    call.resolve(JSObject())
                 } catch {
                     call.reject(error.localizedDescription)
                 }
