@@ -756,8 +756,7 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private int getStoredAuthValidityDuration(String server) {
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        return prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0);
+        return AsymmetricSecureDataHelper.readEffectiveCredentialValidity(this, server);
     }
 
     private void storeAuthValidityDuration(String server, int authValidityDuration) {
@@ -934,6 +933,8 @@ public class AuthActivity extends AppCompatActivity {
 
             int persistedAccessControl = accessControl > 0 ? accessControl : 0;
             if (persistAliasMetadata) {
+                String snapBundleRaw = AsymmetricSecureDataHelper.readCredentialPersistBundleRaw(this, server);
+                boolean snapHadBundle = AsymmetricSecureDataHelper.hasCredentialPersistBundle(this, server);
                 AsymmetricSecureDataHelper.CredentialPersistBundle bundle = new AsymmetricSecureDataHelper.CredentialPersistBundle(
                     encoded,
                     aliasToPersist,
@@ -942,6 +943,7 @@ public class AuthActivity extends AppCompatActivity {
                     persistedAccessControl
                 );
                 if (!AsymmetricSecureDataHelper.commitCredentialPersistBundle(this, server, bundle)) {
+                    AsymmetricSecureDataHelper.restoreCredentialPersistBundleRecord(this, server, snapBundleRaw, snapHadBundle);
                     discardPendingCredentialKey(server);
                     finishActivity("error", 0, "Failed to persist encrypted credentials");
                     return;
@@ -1139,6 +1141,7 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private Cipher createCredentialCipherForDecrypt(String server, int authValidityDuration) throws GeneralSecurityException, IOException {
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
         String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(this, server);
         if (encryptedData == null) return null;
 
@@ -1230,7 +1233,7 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private int getStoredAccessControl(String server) {
-        return getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
+        return AsymmetricSecureDataHelper.readEffectiveCredentialAccessControl(this, server);
     }
 
     private void storeCredentialAuthScheme(String server, int schemeVersion) {

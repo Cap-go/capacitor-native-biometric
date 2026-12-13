@@ -619,6 +619,11 @@ public class NativeBiometric extends Plugin {
 
                 AuthActivity.purgeCredentialKeystoreAliases(getContext(), KEY_ALIAS);
 
+                if (!AsymmetricSecureDataHelper.clearCredentialPersistBundle(getContext(), KEY_ALIAS)) {
+                    call.reject("Failed to delete");
+                    return;
+                }
+
                 call.resolve();
             } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
                 call.reject("Failed to delete", e);
@@ -747,12 +752,20 @@ public class NativeBiometric extends Plugin {
                         AsymmetricSecureDataHelper.hasLegacyMainPrefsAsymmetricAlias(getContext(), storageKey);
 
                     if (persistAliasMetadata) {
+                        String snapBundleRaw = AsymmetricSecureDataHelper.readAsymmetricPersistBundleRaw(getContext(), storageKey);
+                        boolean snapHadBundle = AsymmetricSecureDataHelper.hasAsymmetricPersistBundle(getContext(), storageKey);
                         AsymmetricSecureDataHelper.AsymmetricPersistBundle bundle = new AsymmetricSecureDataHelper.AsymmetricPersistBundle(
                             encryptResult.encoded,
                             aliasToPersist,
                             accessControl
                         );
                         if (!AsymmetricSecureDataHelper.commitAsymmetricPersistBundle(getContext(), storageKey, bundle)) {
+                            AsymmetricSecureDataHelper.restoreAsymmetricPersistBundleRecord(
+                                getContext(),
+                                storageKey,
+                                snapBundleRaw,
+                                snapHadBundle
+                            );
                             if (encryptResult.pendingKeyRotation) {
                                 AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                             }
@@ -941,6 +954,11 @@ public class NativeBiometric extends Plugin {
                 // Ignore — may not exist
             }
             AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
+
+            if (!AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(getContext(), storageKey)) {
+                call.reject("Failed to delete data");
+                return;
+            }
 
             call.resolve();
         } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
