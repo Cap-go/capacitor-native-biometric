@@ -196,6 +196,7 @@ export interface SetCredentialOptions {
    * On iOS, this adds SecAccessControl to the Keychain item.
    * On Android, this creates a biometric-protected Keystore key and requires
    * BiometricPrompt authentication for both storing and retrieving credentials.
+   * Reported `keySecurityLevel` may be software-backed even when protection is enabled.
    *
    * @default AccessControl.NONE
    * @since 8.4.0
@@ -249,12 +250,14 @@ export interface SetCredentialOptions {
    */
   maxAttempts?: number;
   /**
-   * Only for Android. Ignored on iOS and web.
-   * Only applies when `accessControl` is `BIOMETRY_CURRENT_SET` and the device Keymaster
-   * rejects enrollment invalidation (`setInvalidatedByBiometricEnrollment(true)`).
+   * Android only. Ignored on iOS and web.
+   *
+   * Applies when `accessControl` is `BIOMETRY_CURRENT_SET` and either (1) Keymaster rejects
+   * enrollment invalidation (`setInvalidatedByBiometricEnrollment(true)`), or (2) you use a
+   * positive `authValidityDuration` (strict binding is required before the key is generated).
    *
    * When `false` (default), `setCredentials` rejects with `BiometricAuthError.BIOMETRIC_BINDING_UNAVAILABLE`.
-   * When `true`, the plugin retries key generation without enrollment invalidation (legacy behavior).
+   * When `true`, the plugin generates a key without enrollment invalidation (legacy behavior).
    *
    * @default false
    * @since 8.10.0
@@ -264,7 +267,8 @@ export interface SetCredentialOptions {
 
 export enum KeySecurityLevel {
   /**
-   * Android: software-backed Keystore key.
+   * Android: software-backed Keystore key. Web: in-memory protected storage (no OS encryption or
+   * biometric binding; returned for protected writes on the web implementation).
    */
   SOFTWARE = 0,
   /**
@@ -355,8 +359,9 @@ export interface SetDataOptions {
   value: string;
   /**
    * Access control level for the stored value.
-   * When set to BIOMETRY_CURRENT_SET or BIOMETRY_ANY, the value is hardware-protected
-   * and requires biometric authentication to access via `getSecureData()`.
+   * When set to BIOMETRY_CURRENT_SET or BIOMETRY_ANY, the value requires biometric
+   * authentication to access via `getSecureData()`. Android may use software-backed keys;
+   * reported `keySecurityLevel` reflects the backing that was obtained.
    *
    * @default AccessControl.NONE
    * @since 8.6.0
@@ -393,6 +398,10 @@ export interface SetDataOptions {
    */
   maxAttempts?: number;
   /**
+   * Android only. Same semantics as {@link SetCredentialOptions.allowBiometricBindingDowngrade}
+   * for asymmetric `setData` writes with `BIOMETRY_CURRENT_SET`.
+   *
+   * @default false
    * @see SetCredentialOptions.allowBiometricBindingDowngrade
    * @since 8.10.0
    */
@@ -622,12 +631,17 @@ export interface NativeBiometricPlugin {
   getCredentials(options: GetCredentialOptions): Promise<Credentials>;
   /**
    * Stores the given credentials for a given server.
+   *
+   * On Android with biometric `accessControl`, the resolved value may include
+   * `keySecurityLevel` ({@link SetCredentialsResult}). Callers that only `await` the write
+   * without using the result stay source-compatible.
+   *
    * @param {SetCredentialOptions} options
-   * @returns {Promise<any>}
+   * @returns {Promise<void>}
    * @memberof NativeBiometricPlugin
    * @since 1.0.0
    */
-  setCredentials(options: SetCredentialOptions): Promise<SetCredentialsResult>;
+  setCredentials(options: SetCredentialOptions): Promise<void>;
   /**
    * Deletes the stored credentials for a given server.
    * @param {DeleteCredentialOptions} options
@@ -679,12 +693,16 @@ export interface NativeBiometricPlugin {
    * For biometric-protected storage, set `accessControl` and retrieve the value
    * with `getSecureData()`. Credential helpers remain available for username/password flows.
    *
+   * On Android with biometric `accessControl`, the resolved value may include
+   * `keySecurityLevel` ({@link SetDataResult}). Callers that only `await` the write without
+   * using the result stay source-compatible.
+   *
    * @param {SetDataOptions} options
    * @returns {Promise<void>}
    * @memberof NativeBiometricPlugin
    * @since 8.6.0
    */
-  setData(options: SetDataOptions): Promise<SetDataResult>;
+  setData(options: SetDataOptions): Promise<void>;
 
   /**
    * Gets a previously stored value for the given key.

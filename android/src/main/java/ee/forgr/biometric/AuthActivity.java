@@ -852,7 +852,7 @@ public class AuthActivity extends AppCompatActivity {
     private void handleGetSecureDataAsymmetric(BiometricPrompt.AuthenticationResult result) {
         try {
             String server = getIntent().getStringExtra("server");
-            String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(this, server);
+            String encryptedData = AsymmetricSecureDataHelper.readProtectedAsymmetricCiphertext(this, server);
             if (encryptedData == null) {
                 finishActivity("error", 21, "No protected data found");
                 return;
@@ -949,7 +949,6 @@ public class AuthActivity extends AppCompatActivity {
                     return;
                 }
                 if (!AsymmetricSecureDataHelper.promoteCredentialPersistBundle(this, server)) {
-                    AsymmetricSecureDataHelper.clearCredentialPersistBundle(this, server);
                     rollbackCredentialCiphertextSnapshot(
                         prefs,
                         server,
@@ -969,6 +968,7 @@ public class AuthActivity extends AppCompatActivity {
                         previousAlias,
                         SECURE_KEY_PREFIX
                     );
+                    AsymmetricSecureDataHelper.restoreCredentialPersistBundleRecord(this, server, snapBundleRaw, snapHadBundle);
                     discardPendingCredentialKey(server);
                     finishActivity("error", 0, "Failed to persist encrypted credentials");
                     return;

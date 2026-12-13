@@ -773,7 +773,6 @@ public class NativeBiometric extends Plugin {
                             return;
                         }
                         if (!AsymmetricSecureDataHelper.promoteAsymmetricPersistBundle(getContext(), storageKey)) {
-                            AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(getContext(), storageKey);
                             AsymmetricSecureDataHelper.rollbackAsymmetricCiphertextSnapshot(
                                 getContext(),
                                 storageKey,
@@ -791,6 +790,12 @@ public class NativeBiometric extends Plugin {
                                 snapActiveAlias,
                                 snapHadActiveAlias,
                                 activeAlias
+                            );
+                            AsymmetricSecureDataHelper.restoreAsymmetricPersistBundleRecord(
+                                getContext(),
+                                storageKey,
+                                snapBundleRaw,
+                                snapHadBundle
                             );
                             if (encryptResult.pendingKeyRotation) {
                                 AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
@@ -823,6 +828,8 @@ public class NativeBiometric extends Plugin {
                             return;
                         }
                     }
+
+                    AsymmetricSecureDataHelper.invalidateCredentialPersistBundleForStorageKey(getContext(), storageKey);
 
                     SharedPreferences.Editor legacyEditor = prefs.edit();
                     AsymmetricSecureDataHelper.removeLegacyMainPrefsAsymmetricAliasKeys(prefs, legacyEditor, storageKey);

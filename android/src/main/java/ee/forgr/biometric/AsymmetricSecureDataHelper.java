@@ -131,7 +131,10 @@ final class AsymmetricSecureDataHelper {
         keystoreAliasMetadataPrefs(context).edit().remove(asymmetricActiveAliasPrefsKey(storageKey)).apply();
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
-        editor.remove(legacyMainPrefsAsymmetricAliasKey(storageKey));
+        String mainPrefsAlias = prefs.getString(legacyMainPrefsAsymmetricAliasKey(storageKey), null);
+        if (isAsymmetricKeystoreAliasPreferenceValue(mainPrefsAlias)) {
+            editor.remove(legacyMainPrefsAsymmetricAliasKey(storageKey));
+        }
         String legacyAlias = prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null);
         if (isAsymmetricKeystoreAliasPreferenceValue(legacyAlias)) {
             editor.remove(legacyAsymmetricActiveAliasPrefsKey(storageKey));
@@ -216,7 +219,8 @@ final class AsymmetricSecureDataHelper {
         if (raw != null) {
             return raw;
         }
-        return keystoreAliasMetadataPrefs(context).getString(legacyCredentialPersistBundleMetadataKey(server), null);
+        String legacyRaw = keystoreAliasMetadataPrefs(context).getString(legacyCredentialPersistBundleMetadataKey(server), null);
+        return isCredentialPersistBundleJson(legacyRaw) ? legacyRaw : null;
     }
 
     private static String readAsymmetricPersistBundleRawFromStores(Context context, String storageKey) {
@@ -224,15 +228,52 @@ final class AsymmetricSecureDataHelper {
         if (raw != null) {
             return raw;
         }
-        return keystoreAliasMetadataPrefs(context).getString(legacyAsymmetricPersistBundleMetadataKey(storageKey), null);
+        String legacyRaw = keystoreAliasMetadataPrefs(context).getString(legacyAsymmetricPersistBundleMetadataKey(storageKey), null);
+        return isAsymmetricPersistBundleJson(legacyRaw) ? legacyRaw : null;
+    }
+
+    private static boolean isCredentialPersistBundleJson(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(raw);
+            return json.has("ciphertext") && json.has("alias") && json.has("validity") && json.has("authScheme");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isAsymmetricPersistBundleJson(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        try {
+            JSONObject json = new JSONObject(raw);
+            return json.has("ciphertext") && json.has("alias");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static void removeLegacyCredentialPersistBundleMetadata(Context context, String server) {
-        keystoreAliasMetadataPrefs(context).edit().remove(legacyCredentialPersistBundleMetadataKey(server)).apply();
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        String legacyKey = legacyCredentialPersistBundleMetadataKey(server);
+        if (isCredentialPersistBundleJson(metadata.getString(legacyKey, null))) {
+            metadata.edit().remove(legacyKey).apply();
+        }
     }
 
     private static void removeLegacyAsymmetricPersistBundleMetadata(Context context, String storageKey) {
-        keystoreAliasMetadataPrefs(context).edit().remove(legacyAsymmetricPersistBundleMetadataKey(storageKey)).apply();
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        String legacyKey = legacyAsymmetricPersistBundleMetadataKey(storageKey);
+        if (isAsymmetricPersistBundleJson(metadata.getString(legacyKey, null))) {
+            metadata.edit().remove(legacyKey).apply();
+        }
+    }
+
+    static void invalidateCredentialPersistBundleForStorageKey(Context context, String storageKey) {
+        clearCredentialPersistBundle(context, storageKey);
     }
 
     static CredentialPersistBundle readCredentialPersistBundle(Context context, String server) {
