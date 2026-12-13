@@ -403,8 +403,12 @@ public class AuthActivity extends AppCompatActivity {
     private String resolveCredentialKeyAlias(String server, KeyStore ks) {
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
         String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
-        if (override != null && ks.containsAlias(override)) {
-            return override;
+        try {
+            if (override != null && ks.containsAlias(override)) {
+                return override;
+            }
+        } catch (KeyStoreException ignored) {
+            // Best effort
         }
         if (override != null) {
             prefs.edit().remove(credentialKeystoreAliasPrefsKey(server)).apply();
@@ -420,7 +424,7 @@ public class AuthActivity extends AppCompatActivity {
             if (ks.containsAlias(pending)) {
                 ks.deleteEntry(pending);
             }
-        } catch (GeneralSecurityException | IOException ignored) {
+        } catch (GeneralSecurityException | IOException | KeyStoreException ignored) {
             // Best effort
         } finally {
             pendingCredentialKeyAlias = null;
@@ -810,8 +814,14 @@ public class AuthActivity extends AppCompatActivity {
             }
             editor.apply();
 
-            if (pendingCredentialKeyAlias != null && !previousAlias.equals(pendingCredentialKeyAlias) && ks.containsAlias(previousAlias)) {
-                ks.deleteEntry(previousAlias);
+            if (pendingCredentialKeyAlias != null && !previousAlias.equals(pendingCredentialKeyAlias)) {
+                try {
+                    if (ks.containsAlias(previousAlias)) {
+                        ks.deleteEntry(previousAlias);
+                    }
+                } catch (KeyStoreException ignored) {
+                    // Best effort
+                }
             }
             pendingCredentialKeyAlias = null;
 
