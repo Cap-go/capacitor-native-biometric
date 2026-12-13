@@ -21,6 +21,14 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void legacyPendingAlias_collidesWithAnotherStorageKeysDefaultAlias() {
+        assertEquals(
+            AsymmetricSecureDataHelper.legacyAsymmetricPendingAlias("foo"),
+            AsymmetricSecureDataHelper.asymmetricAlias("foo__pending")
+        );
+    }
+
+    @Test
     public void asymmetricActiveAliasPrefsKey_isStable() {
         String storageKey = "key";
         assertEquals("secure_key_asymmetric_keystore_alias", AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));

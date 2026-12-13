@@ -171,7 +171,12 @@ final class AsymmetricSecureDataHelper {
             ks.deleteEntry(stagingAlias);
         }
         String legacyStaging = legacyAsymmetricPendingAlias(storageKey);
-        if (!legacyStaging.equals(newActiveAlias) && ks.containsAlias(legacyStaging)) {
+        if (
+            previousActiveAlias != null &&
+            legacyStaging.equals(previousActiveAlias) &&
+            !legacyStaging.equals(newActiveAlias) &&
+            ks.containsAlias(legacyStaging)
+        ) {
             ks.deleteEntry(legacyStaging);
         }
     }
@@ -228,9 +233,14 @@ final class AsymmetricSecureDataHelper {
             ks.load(null);
             String active = resolveActiveAsymmetricAlias(context, storageKey);
             ks.deleteEntry(active);
-            ks.deleteEntry(asymmetricAlias(storageKey));
-            ks.deleteEntry(asymmetricStagingKeystoreAlias(storageKey));
-            ks.deleteEntry(legacyAsymmetricPendingAlias(storageKey));
+            String defaultAlias = asymmetricAlias(storageKey);
+            if (!defaultAlias.equals(active)) {
+                ks.deleteEntry(defaultAlias);
+            }
+            String stagingAlias = asymmetricStagingKeystoreAlias(storageKey);
+            if (!stagingAlias.equals(active)) {
+                ks.deleteEntry(stagingAlias);
+            }
             context
                 .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
                 .edit()
