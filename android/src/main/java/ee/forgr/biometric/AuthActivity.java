@@ -703,14 +703,13 @@ public class AuthActivity extends AppCompatActivity {
         try {
             String server = getIntent().getStringExtra("server");
             int accessControl = getIntent().getIntExtra("accessControl", 2);
-            SecretKey key = getOrCreateCredentialKey(server, accessControl);
+            SecretKey key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
             Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
             try {
                 cipher.init(Cipher.ENCRYPT_MODE, key);
             } catch (InvalidKeyException e) {
                 // Handles KeyPermanentlyInvalidatedException and UserNotAuthenticatedException
                 // (key created with time-based auth on older Android).
-                int authValidityDuration = getIntent().getIntExtra("authValidityDuration", 0);
                 key = stageCredentialKeyAfterInvalidation(server, accessControl, authValidityDuration);
                 lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(key);
                 cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -849,14 +848,13 @@ public class AuthActivity extends AppCompatActivity {
             String previousAlias = resolveCredentialKeyAlias(server, ks);
 
             int accessControl = getIntent().getIntExtra("accessControl", 2);
-            int storedAuthValidityDuration = getIntent().getIntExtra("authValidityDuration", 0);
 
             SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
             editor.putString("secure_" + server, encoded);
             if (pendingCredentialKeyAlias != null) {
                 editor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
             }
-            editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, storedAuthValidityDuration);
+            editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
             editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
             if (accessControl > 0) {
                 editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
