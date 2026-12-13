@@ -42,6 +42,8 @@ import java.security.UnrecoverableEntryException;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
 import javax.crypto.CipherOutputStream;
@@ -53,6 +55,9 @@ import org.json.JSONException;
 
 @CapacitorPlugin(name = "NativeBiometric")
 public class NativeBiometric extends Plugin {
+
+    private static final Set<String> IN_FLIGHT_PROTECTED_CREDENTIAL_WRITES = ConcurrentHashMap.newKeySet();
+    private static final Set<String> IN_FLIGHT_PROTECTED_DATA_WRITES = ConcurrentHashMap.newKeySet();
 
     private final String pluginVersion = "7.5.4";
 
@@ -426,6 +431,10 @@ public class NativeBiometric extends Plugin {
             intent.putExtra("negativeButtonText", negativeButtonText);
             MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
+            if (!IN_FLIGHT_PROTECTED_CREDENTIAL_WRITES.add(KEY_ALIAS)) {
+                call.reject("Another protected write is already in progress for this server");
+                return;
+            }
             startActivityForResult(call, intent, "setSecureCredentialsResult");
         } else {
             try {
@@ -526,21 +535,28 @@ public class NativeBiometric extends Plugin {
 
     @ActivityCallback
     private void setSecureCredentialsResult(PluginCall call, ActivityResult result) {
-        if (result.getResultCode() == Activity.RESULT_OK) {
-            Intent data = result.getData();
-            if (data != null && "success".equals(data.getStringExtra("result"))) {
-                JSObject ret = new JSObject();
-                if (data.hasExtra("keySecurityLevel")) {
-                    ret.put("keySecurityLevel", data.getIntExtra("keySecurityLevel", KeystoreKeySecurityHelper.KEY_SECURITY_UNKNOWN));
+        String server = call.getString("server", null);
+        try {
+            if (result.getResultCode() == Activity.RESULT_OK) {
+                Intent data = result.getData();
+                if (data != null && "success".equals(data.getStringExtra("result"))) {
+                    JSObject ret = new JSObject();
+                    if (data.hasExtra("keySecurityLevel")) {
+                        ret.put("keySecurityLevel", data.getIntExtra("keySecurityLevel", KeystoreKeySecurityHelper.KEY_SECURITY_UNKNOWN));
+                    }
+                    call.resolve(ret);
+                } else {
+                    String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
+                    String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Failed to store credentials";
+                    call.reject(errorDetails, errorCode);
                 }
-                call.resolve(ret);
             } else {
-                String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
-                String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Failed to store credentials";
-                call.reject(errorDetails, errorCode);
+                call.reject("Failed to store credentials");
             }
-        } else {
-            call.reject("Failed to store credentials");
+        } finally {
+            if (server != null) {
+                IN_FLIGHT_PROTECTED_CREDENTIAL_WRITES.remove(server);
+            }
         }
     }
 
@@ -664,6 +680,10 @@ public class NativeBiometric extends Plugin {
                 intent.putExtra("negativeButtonText", negativeButtonText);
                 MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
+                if (!IN_FLIGHT_PROTECTED_DATA_WRITES.add(storageKey)) {
+                    call.reject("Another protected write is already in progress for this key");
+                    return;
+                }
                 startActivityForResult(call, intent, "setSecureDataResult");
             } else {
                 try {
@@ -901,21 +921,29 @@ public class NativeBiometric extends Plugin {
 
     @ActivityCallback
     private void setSecureDataResult(PluginCall call, ActivityResult result) {
-        if (result.getResultCode() == Activity.RESULT_OK) {
-            Intent data = result.getData();
-            if (data != null && "success".equals(data.getStringExtra("result"))) {
-                JSObject ret = new JSObject();
-                if (data.hasExtra("keySecurityLevel")) {
-                    ret.put("keySecurityLevel", data.getIntExtra("keySecurityLevel", KeystoreKeySecurityHelper.KEY_SECURITY_UNKNOWN));
+        String key = call.getString("key", null);
+        String storageKey = key != null ? dataStorageKey(key) : null;
+        try {
+            if (result.getResultCode() == Activity.RESULT_OK) {
+                Intent data = result.getData();
+                if (data != null && "success".equals(data.getStringExtra("result"))) {
+                    JSObject ret = new JSObject();
+                    if (data.hasExtra("keySecurityLevel")) {
+                        ret.put("keySecurityLevel", data.getIntExtra("keySecurityLevel", KeystoreKeySecurityHelper.KEY_SECURITY_UNKNOWN));
+                    }
+                    call.resolve(ret);
+                } else {
+                    String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
+                    String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Failed to store data";
+                    call.reject(errorDetails, errorCode);
                 }
-                call.resolve(ret);
             } else {
-                String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
-                String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Failed to store data";
-                call.reject(errorDetails, errorCode);
+                call.reject("Failed to store data");
             }
-        } else {
-            call.reject("Failed to store data");
+        } finally {
+            if (storageKey != null) {
+                IN_FLIGHT_PROTECTED_DATA_WRITES.remove(storageKey);
+            }
         }
     }
 
