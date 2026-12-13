@@ -266,12 +266,13 @@ final class AsymmetricSecureDataHelper {
             if (!stagingAlias.equals(active)) {
                 ks.deleteEntry(stagingAlias);
             }
-            context
-                .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-                .edit()
-                .remove(asymmetricActiveAliasPrefsKey(storageKey))
-                .remove(legacyAsymmetricActiveAliasPrefsKey(storageKey))
-                .apply();
+            SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit().remove(asymmetricActiveAliasPrefsKey(storageKey));
+            String legacyAlias = prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null);
+            if (isAsymmetricKeystoreAliasPreferenceValue(legacyAlias)) {
+                editor.remove(legacyAsymmetricActiveAliasPrefsKey(storageKey));
+            }
+            editor.apply();
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
