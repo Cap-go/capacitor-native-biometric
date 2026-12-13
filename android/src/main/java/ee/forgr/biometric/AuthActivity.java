@@ -46,6 +46,7 @@ public class AuthActivity extends AppCompatActivity {
     private static final String SECURE_AUTH_SCHEME_SUFFIX = "_auth_scheme";
     private static final String SECURE_ACCESS_CONTROL_SUFFIX = "_access_control";
     private static final String CREDENTIAL_STAGING_PREFIX = "NativeBiometricSecurePending_";
+    private static final String CREDENTIAL_ALIAS_PREFS_PREFIX = "NativeBiometricCredentialAlias_";
     private static final String CREDENTIAL_PENDING_SUFFIX = "__pending";
     private static final String CREDENTIAL_KEYSTORE_ALIAS_SUFFIX = "_keystore_alias";
 
@@ -411,12 +412,24 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private static String credentialKeystoreAliasPrefsKey(String server) {
+        return CREDENTIAL_ALIAS_PREFS_PREFIX + server;
+    }
+
+    private static String legacyCredentialKeystoreAliasPrefsKey(String server) {
         return "secure_" + server + CREDENTIAL_KEYSTORE_ALIAS_SUFFIX;
+    }
+
+    private String readCredentialKeystoreAliasOverride(SharedPreferences prefs, String server) {
+        String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
+        if (override == null) {
+            override = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
+        }
+        return override;
     }
 
     private String resolveCredentialKeyAlias(String server, KeyStore ks) {
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
+        String override = readCredentialKeystoreAliasOverride(prefs, server);
         try {
             if (override != null && ks.containsAlias(override)) {
                 return override;
@@ -425,7 +438,7 @@ public class AuthActivity extends AppCompatActivity {
             // Best effort
         }
         if (override != null) {
-            prefs.edit().remove(credentialKeystoreAliasPrefsKey(server)).apply();
+            prefs.edit().remove(credentialKeystoreAliasPrefsKey(server)).remove(legacyCredentialKeystoreAliasPrefsKey(server)).apply();
         }
         return SECURE_KEY_PREFIX + server;
     }
@@ -853,6 +866,7 @@ public class AuthActivity extends AppCompatActivity {
             editor.putString("secure_" + server, encoded);
             if (pendingCredentialKeyAlias != null) {
                 editor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
+                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
             }
             editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
             editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);

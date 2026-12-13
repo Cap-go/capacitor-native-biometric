@@ -695,6 +695,7 @@ public class NativeBiometric extends Plugin {
                             AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
                             encryptResult.rotationKeyAlias
                         );
+                        editor.remove(AsymmetricSecureDataHelper.legacyAsymmetricActiveAliasPrefsKey(storageKey));
                     }
                     editor.apply();
                     if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {

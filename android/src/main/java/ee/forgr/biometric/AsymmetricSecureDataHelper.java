@@ -33,6 +33,7 @@ final class AsymmetricSecureDataHelper {
 
     static final String ASYMMETRIC_KEY_PREFIX = "NativeBiometricAsymmetric_";
     static final String ASYMMETRIC_STAGING_PREFIX = "NativeBiometricAsymmetricPending_";
+    private static final String ASYMMETRIC_ALIAS_PREFS_PREFIX = "NativeBiometricAsymmetricAlias_";
     private static final String LEGACY_ASYMMETRIC_PENDING_SUFFIX = "__pending";
     static final String FORMAT_SUFFIX = "_format";
     static final int FORMAT_SYMMETRIC = 0;
@@ -78,6 +79,10 @@ final class AsymmetricSecureDataHelper {
     }
 
     static String asymmetricActiveAliasPrefsKey(String storageKey) {
+        return ASYMMETRIC_ALIAS_PREFS_PREFIX + storageKey;
+    }
+
+    static String legacyAsymmetricActiveAliasPrefsKey(String storageKey) {
         return "secure_" + storageKey + "_asymmetric_keystore_alias";
     }
 
@@ -86,12 +91,15 @@ final class AsymmetricSecureDataHelper {
         ks.load(null);
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
         String override = prefs.getString(asymmetricActiveAliasPrefsKey(storageKey), null);
+        if (override == null) {
+            override = prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null);
+        }
         if (override != null && ks.containsAlias(override)) {
             return override;
         }
         String defaultAlias = asymmetricAlias(storageKey);
         if (override != null) {
-            prefs.edit().remove(asymmetricActiveAliasPrefsKey(storageKey)).apply();
+            prefs.edit().remove(asymmetricActiveAliasPrefsKey(storageKey)).remove(legacyAsymmetricActiveAliasPrefsKey(storageKey)).apply();
         }
         return defaultAlias;
     }
@@ -245,6 +253,7 @@ final class AsymmetricSecureDataHelper {
                 .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
                 .edit()
                 .remove(asymmetricActiveAliasPrefsKey(storageKey))
+                .remove(legacyAsymmetricActiveAliasPrefsKey(storageKey))
                 .apply();
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort

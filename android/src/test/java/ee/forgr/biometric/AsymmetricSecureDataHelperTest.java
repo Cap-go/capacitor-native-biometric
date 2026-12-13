@@ -29,8 +29,13 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
-    public void asymmetricActiveAliasPrefsKey_isStable() {
+    public void asymmetricActiveAliasPrefsKey_usesCollisionSafePrefix() {
         String storageKey = "key";
-        assertEquals("secure_key_asymmetric_keystore_alias", AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+        assertEquals("NativeBiometricAsymmetricAlias_key", AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+    }
+
+    @Test
+    public void legacyAsymmetricAliasPrefsKey_collidesWithCiphertextKeyForSuffixedStorageKey() {
+        assertEquals(AsymmetricSecureDataHelper.legacyAsymmetricActiveAliasPrefsKey("foo"), "secure_" + "foo_asymmetric_keystore_alias");
     }
 }
