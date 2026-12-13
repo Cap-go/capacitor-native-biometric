@@ -86,20 +86,37 @@ final class AsymmetricSecureDataHelper {
         return "secure_" + storageKey + "_asymmetric_keystore_alias";
     }
 
+    static boolean isAsymmetricKeystoreAliasPreferenceValue(String value) {
+        return (value != null && (value.startsWith(ASYMMETRIC_KEY_PREFIX) || value.startsWith(ASYMMETRIC_STAGING_PREFIX)));
+    }
+
     static String resolveActiveAsymmetricAlias(Context context, String storageKey) throws GeneralSecurityException, IOException {
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
         String override = prefs.getString(asymmetricActiveAliasPrefsKey(storageKey), null);
+        boolean overrideFromLegacy = false;
         if (override == null) {
-            override = prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null);
+            String legacy = prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null);
+            if (isAsymmetricKeystoreAliasPreferenceValue(legacy)) {
+                override = legacy;
+                overrideFromLegacy = true;
+            }
         }
         if (override != null && ks.containsAlias(override)) {
             return override;
         }
         String defaultAlias = asymmetricAlias(storageKey);
         if (override != null) {
-            prefs.edit().remove(asymmetricActiveAliasPrefsKey(storageKey)).remove(legacyAsymmetricActiveAliasPrefsKey(storageKey)).apply();
+            SharedPreferences.Editor editor = prefs.edit();
+            if (overrideFromLegacy) {
+                if (isAsymmetricKeystoreAliasPreferenceValue(override)) {
+                    editor.remove(legacyAsymmetricActiveAliasPrefsKey(storageKey));
+                }
+            } else {
+                editor.remove(asymmetricActiveAliasPrefsKey(storageKey));
+            }
+            editor.apply();
         }
         return defaultAlias;
     }

@@ -419,10 +419,17 @@ public class AuthActivity extends AppCompatActivity {
         return "secure_" + server + CREDENTIAL_KEYSTORE_ALIAS_SUFFIX;
     }
 
+    private static boolean isCredentialKeystoreAliasPreferenceValue(String value) {
+        return (value != null && (value.startsWith(SECURE_KEY_PREFIX) || value.startsWith(CREDENTIAL_STAGING_PREFIX)));
+    }
+
     private String readCredentialKeystoreAliasOverride(SharedPreferences prefs, String server) {
         String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
         if (override == null) {
-            override = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
+            String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
+            if (isCredentialKeystoreAliasPreferenceValue(legacy)) {
+                override = legacy;
+            }
         }
         return override;
     }
@@ -438,9 +445,50 @@ public class AuthActivity extends AppCompatActivity {
             // Best effort
         }
         if (override != null) {
-            prefs.edit().remove(credentialKeystoreAliasPrefsKey(server)).remove(legacyCredentialKeystoreAliasPrefsKey(server)).apply();
+            SharedPreferences.Editor editor = prefs.edit();
+            String fromNew = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
+            if (override.equals(fromNew)) {
+                editor.remove(credentialKeystoreAliasPrefsKey(server));
+            } else if (isCredentialKeystoreAliasPreferenceValue(override)) {
+                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
+            }
+            editor.apply();
         }
         return SECURE_KEY_PREFIX + server;
+    }
+
+    static void purgeCredentialKeystoreAliases(android.content.Context context, String server) {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            SharedPreferences prefs = context.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE);
+            String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
+            if (override == null) {
+                String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
+                if (isCredentialKeystoreAliasPreferenceValue(legacy)) {
+                    override = legacy;
+                }
+            }
+            if (override != null && ks.containsAlias(override)) {
+                ks.deleteEntry(override);
+            }
+            String defaultAlias = SECURE_KEY_PREFIX + server;
+            if (ks.containsAlias(defaultAlias)) {
+                ks.deleteEntry(defaultAlias);
+            }
+            String stagingAlias = CREDENTIAL_STAGING_PREFIX + server;
+            if (ks.containsAlias(stagingAlias)) {
+                ks.deleteEntry(stagingAlias);
+            }
+            SharedPreferences.Editor editor = prefs.edit().remove(credentialKeystoreAliasPrefsKey(server));
+            String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
+            if (isCredentialKeystoreAliasPreferenceValue(legacy)) {
+                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
+            }
+            editor.apply();
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best effort
+        }
     }
 
     private void discardPendingCredentialKey(String server) {
@@ -866,7 +914,6 @@ public class AuthActivity extends AppCompatActivity {
             editor.putString("secure_" + server, encoded);
             if (pendingCredentialKeyAlias != null) {
                 editor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
-                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
             }
             editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
             editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);

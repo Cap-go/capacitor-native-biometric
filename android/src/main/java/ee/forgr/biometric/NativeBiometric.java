@@ -581,11 +581,7 @@ public class NativeBiometric extends Plugin {
                 editor.remove("secure_" + KEY_ALIAS + "_access_control");
                 editor.apply();
 
-                try {
-                    getKeyStore().deleteEntry("NativeBiometricSecure_" + KEY_ALIAS);
-                } catch (KeyStoreException e) {
-                    // Ignore — may not exist
-                }
+                AuthActivity.purgeCredentialKeystoreAliases(getContext(), KEY_ALIAS);
 
                 call.resolve();
             } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
@@ -695,7 +691,6 @@ public class NativeBiometric extends Plugin {
                             AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
                             encryptResult.rotationKeyAlias
                         );
-                        editor.remove(AsymmetricSecureDataHelper.legacyAsymmetricActiveAliasPrefsKey(storageKey));
                     }
                     if (!editor.commit()) {
                         if (encryptResult.pendingKeyRotation) {

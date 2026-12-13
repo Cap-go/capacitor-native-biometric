@@ -46,6 +46,11 @@ export enum AccessControl {
    * Biometric authentication required for credential access.
    * Credentials are invalidated if biometrics change (e.g., new fingerprint enrolled).
    * More secure but credentials are lost if user modifies their biometric enrollment.
+   *
+   * On Android, when `allowBiometricBindingDowngrade` is `false`, a positive
+   * `authValidityDuration` is rejected with `BiometricAuthError.BIOMETRIC_BINDING_UNAVAILABLE`
+   * even on devices that support enrollment invalidation. Use per-operation authentication
+   * (`authValidityDuration` 0) or set `allowBiometricBindingDowngrade: true`.
    */
   BIOMETRY_CURRENT_SET = 1,
   /**
@@ -213,6 +218,9 @@ export interface SetCredentialOptions {
    * prompt. This trades security for convenience: any in-app code that can reach
    * the decryption call — not just the code path that triggered the prompt — can
    * silently read the credentials for the remainder of the window.
+   *
+   * With `accessControl` `BIOMETRY_CURRENT_SET` and `allowBiometricBindingDowngrade` `false`,
+   * Android rejects any value greater than `0` with `BIOMETRIC_BINDING_UNAVAILABLE`.
    *
    * @default 0
    * @since 8.5.0
