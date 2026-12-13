@@ -37,6 +37,7 @@ final class AsymmetricSecureDataHelper {
     private static final String LEGACY_MAIN_PREFS_ASYMMETRIC_ALIAS_PREFIX = "NativeBiometricAsymmetricAlias_";
     private static final String LEGACY_ASYMMETRIC_PENDING_SUFFIX = "__pending";
     static final String KEYSTORE_ALIAS_METADATA_PREFS = "NativeBiometricKeystoreAliasMetadata";
+    static final String KEYSTORE_PERSIST_BUNDLE_PREFS = "NativeBiometricKeystorePersistBundles";
     static final String FORMAT_SUFFIX = "_format";
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
@@ -82,6 +83,10 @@ final class AsymmetricSecureDataHelper {
 
     static SharedPreferences keystoreAliasMetadataPrefs(Context context) {
         return context.getSharedPreferences(KEYSTORE_ALIAS_METADATA_PREFS, Context.MODE_PRIVATE);
+    }
+
+    static SharedPreferences persistBundlePrefs(Context context) {
+        return context.getSharedPreferences(KEYSTORE_PERSIST_BUNDLE_PREFS, Context.MODE_PRIVATE);
     }
 
     static String asymmetricActiveAliasPrefsKey(String storageKey) {
@@ -157,8 +162,8 @@ final class AsymmetricSecureDataHelper {
         );
     }
 
-    private static final String CREDENTIAL_PERSIST_BUNDLE_PREFIX = "credential_persist_record_";
-    private static final String ASYMMETRIC_PERSIST_BUNDLE_PREFIX = "asymmetric_persist_record_";
+    private static final String LEGACY_CREDENTIAL_PERSIST_BUNDLE_METADATA_PREFIX = "credential_persist_record_";
+    private static final String LEGACY_ASYMMETRIC_PERSIST_BUNDLE_METADATA_PREFIX = "asymmetric_persist_record_";
 
     static final class CredentialPersistBundle {
 
@@ -191,16 +196,47 @@ final class AsymmetricSecureDataHelper {
     }
 
     private static String credentialPersistBundleKey(String server) {
-        return CREDENTIAL_PERSIST_BUNDLE_PREFIX + server;
+        return "credential:" + server;
     }
 
     private static String asymmetricPersistBundleKey(String storageKey) {
-        return ASYMMETRIC_PERSIST_BUNDLE_PREFIX + storageKey;
+        return "asymmetric:" + storageKey;
+    }
+
+    private static String legacyCredentialPersistBundleMetadataKey(String server) {
+        return LEGACY_CREDENTIAL_PERSIST_BUNDLE_METADATA_PREFIX + server;
+    }
+
+    private static String legacyAsymmetricPersistBundleMetadataKey(String storageKey) {
+        return LEGACY_ASYMMETRIC_PERSIST_BUNDLE_METADATA_PREFIX + storageKey;
+    }
+
+    private static String readCredentialPersistBundleRawFromStores(Context context, String server) {
+        String raw = persistBundlePrefs(context).getString(credentialPersistBundleKey(server), null);
+        if (raw != null) {
+            return raw;
+        }
+        return keystoreAliasMetadataPrefs(context).getString(legacyCredentialPersistBundleMetadataKey(server), null);
+    }
+
+    private static String readAsymmetricPersistBundleRawFromStores(Context context, String storageKey) {
+        String raw = persistBundlePrefs(context).getString(asymmetricPersistBundleKey(storageKey), null);
+        if (raw != null) {
+            return raw;
+        }
+        return keystoreAliasMetadataPrefs(context).getString(legacyAsymmetricPersistBundleMetadataKey(storageKey), null);
+    }
+
+    private static void removeLegacyCredentialPersistBundleMetadata(Context context, String server) {
+        keystoreAliasMetadataPrefs(context).edit().remove(legacyCredentialPersistBundleMetadataKey(server)).apply();
+    }
+
+    private static void removeLegacyAsymmetricPersistBundleMetadata(Context context, String storageKey) {
+        keystoreAliasMetadataPrefs(context).edit().remove(legacyAsymmetricPersistBundleMetadataKey(storageKey)).apply();
     }
 
     static CredentialPersistBundle readCredentialPersistBundle(Context context, String server) {
-        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
-        String raw = metadata.getString(credentialPersistBundleKey(server), null);
+        String raw = readCredentialPersistBundleRawFromStores(context, server);
         if (raw == null) {
             return null;
         }
@@ -219,8 +255,7 @@ final class AsymmetricSecureDataHelper {
     }
 
     static AsymmetricPersistBundle readAsymmetricPersistBundle(Context context, String storageKey) {
-        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
-        String raw = metadata.getString(asymmetricPersistBundleKey(storageKey), null);
+        String raw = readAsymmetricPersistBundleRawFromStores(context, storageKey);
         if (raw == null) {
             return null;
         }
@@ -233,47 +268,63 @@ final class AsymmetricSecureDataHelper {
     }
 
     static boolean clearCredentialPersistBundle(Context context, String server) {
-        return keystoreAliasMetadataPrefs(context).edit().remove(credentialPersistBundleKey(server)).commit();
+        removeLegacyCredentialPersistBundleMetadata(context, server);
+        return persistBundlePrefs(context).edit().remove(credentialPersistBundleKey(server)).commit();
     }
 
     static boolean clearAsymmetricPersistBundle(Context context, String storageKey) {
-        return keystoreAliasMetadataPrefs(context).edit().remove(asymmetricPersistBundleKey(storageKey)).commit();
+        removeLegacyAsymmetricPersistBundleMetadata(context, storageKey);
+        return persistBundlePrefs(context).edit().remove(asymmetricPersistBundleKey(storageKey)).commit();
     }
 
     static boolean hasCredentialPersistBundle(Context context, String server) {
-        return keystoreAliasMetadataPrefs(context).contains(credentialPersistBundleKey(server));
+        return (
+            persistBundlePrefs(context).contains(credentialPersistBundleKey(server)) ||
+            keystoreAliasMetadataPrefs(context).contains(legacyCredentialPersistBundleMetadataKey(server))
+        );
     }
 
     static boolean hasAsymmetricPersistBundle(Context context, String storageKey) {
-        return keystoreAliasMetadataPrefs(context).contains(asymmetricPersistBundleKey(storageKey));
+        return (
+            persistBundlePrefs(context).contains(asymmetricPersistBundleKey(storageKey)) ||
+            keystoreAliasMetadataPrefs(context).contains(legacyAsymmetricPersistBundleMetadataKey(storageKey))
+        );
     }
 
     static String readCredentialPersistBundleRaw(Context context, String server) {
-        return keystoreAliasMetadataPrefs(context).getString(credentialPersistBundleKey(server), null);
+        return readCredentialPersistBundleRawFromStores(context, server);
     }
 
     static String readAsymmetricPersistBundleRaw(Context context, String storageKey) {
-        return keystoreAliasMetadataPrefs(context).getString(asymmetricPersistBundleKey(storageKey), null);
+        return readAsymmetricPersistBundleRawFromStores(context, storageKey);
     }
 
     static boolean restoreCredentialPersistBundleRecord(Context context, String server, String snapRaw, boolean snapHad) {
-        SharedPreferences.Editor editor = keystoreAliasMetadataPrefs(context).edit();
+        SharedPreferences.Editor editor = persistBundlePrefs(context).edit();
         if (snapHad && snapRaw != null) {
             editor.putString(credentialPersistBundleKey(server), snapRaw);
         } else {
             editor.remove(credentialPersistBundleKey(server));
         }
-        return editor.commit();
+        boolean restored = editor.commit();
+        if (restored) {
+            removeLegacyCredentialPersistBundleMetadata(context, server);
+        }
+        return restored;
     }
 
     static boolean restoreAsymmetricPersistBundleRecord(Context context, String storageKey, String snapRaw, boolean snapHad) {
-        SharedPreferences.Editor editor = keystoreAliasMetadataPrefs(context).edit();
+        SharedPreferences.Editor editor = persistBundlePrefs(context).edit();
         if (snapHad && snapRaw != null) {
             editor.putString(asymmetricPersistBundleKey(storageKey), snapRaw);
         } else {
             editor.remove(asymmetricPersistBundleKey(storageKey));
         }
-        return editor.commit();
+        boolean restored = editor.commit();
+        if (restored) {
+            removeLegacyAsymmetricPersistBundleMetadata(context, storageKey);
+        }
+        return restored;
     }
 
     static int readEffectiveCredentialValidity(Context context, String server) {
@@ -316,7 +367,11 @@ final class AsymmetricSecureDataHelper {
             if (bundle.accessControl > 0) {
                 json.put("accessControl", bundle.accessControl);
             }
-            return keystoreAliasMetadataPrefs(context).edit().putString(credentialPersistBundleKey(server), json.toString()).commit();
+            boolean committed = persistBundlePrefs(context).edit().putString(credentialPersistBundleKey(server), json.toString()).commit();
+            if (committed) {
+                removeLegacyCredentialPersistBundleMetadata(context, server);
+            }
+            return committed;
         } catch (Exception ignored) {
             return false;
         }
@@ -328,7 +383,14 @@ final class AsymmetricSecureDataHelper {
             json.put("ciphertext", bundle.ciphertext);
             json.put("alias", bundle.alias);
             json.put("accessControl", bundle.accessControl);
-            return keystoreAliasMetadataPrefs(context).edit().putString(asymmetricPersistBundleKey(storageKey), json.toString()).commit();
+            boolean committed = persistBundlePrefs(context)
+                .edit()
+                .putString(asymmetricPersistBundleKey(storageKey), json.toString())
+                .commit();
+            if (committed) {
+                removeLegacyAsymmetricPersistBundleMetadata(context, storageKey);
+            }
+            return committed;
         } catch (Exception ignored) {
             return false;
         }
@@ -354,7 +416,7 @@ final class AsymmetricSecureDataHelper {
         if (!metadata.edit().putString(credentialActiveAliasPrefsKey(server), bundle.alias).commit()) {
             return false;
         }
-        metadata.edit().remove(credentialPersistBundleKey(server)).commit();
+        clearCredentialPersistBundle(context, server);
         return true;
     }
 
@@ -376,7 +438,7 @@ final class AsymmetricSecureDataHelper {
         if (!metadata.edit().putString(asymmetricActiveAliasPrefsKey(storageKey), bundle.alias).commit()) {
             return false;
         }
-        metadata.edit().remove(asymmetricPersistBundleKey(storageKey)).commit();
+        clearAsymmetricPersistBundle(context, storageKey);
         return true;
     }
 
