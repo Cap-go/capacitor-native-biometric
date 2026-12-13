@@ -63,6 +63,15 @@ final class AsymmetricSecureDataHelper {
         return ASYMMETRIC_KEY_PREFIX + storageKey + ASYMMETRIC_PENDING_SUFFIX;
     }
 
+    private static String asymmetricStagingAlias(String storageKey, String activeAlias) {
+        String pending = asymmetricPendingAlias(storageKey);
+        String defaultAlias = asymmetricAlias(storageKey);
+        if (activeAlias.equals(pending)) {
+            return defaultAlias;
+        }
+        return pending;
+    }
+
     static String asymmetricActiveAliasPrefsKey(String storageKey) {
         return "secure_" + storageKey + "_asymmetric_keystore_alias";
     }
@@ -270,7 +279,7 @@ final class AsymmetricSecureDataHelper {
             }
         }
 
-        String generationAlias = stagedRotation ? asymmetricPendingAlias(storageKey) : activeAlias;
+        String generationAlias = stagedRotation ? asymmetricStagingAlias(storageKey, activeAlias) : activeAlias;
         if (stagedRotation && ks.containsAlias(generationAlias)) {
             ks.deleteEntry(generationAlias);
         }

@@ -396,6 +396,15 @@ public class AuthActivity extends AppCompatActivity {
         return SECURE_KEY_PREFIX + server + CREDENTIAL_PENDING_SUFFIX;
     }
 
+    private static String credentialStagingAlias(String server, String activeAlias) {
+        String pending = credentialPendingAlias(server);
+        String defaultAlias = SECURE_KEY_PREFIX + server;
+        if (activeAlias.equals(pending)) {
+            return defaultAlias;
+        }
+        return pending;
+    }
+
     private static String credentialKeystoreAliasPrefsKey(String server) {
         return "secure_" + server + CREDENTIAL_KEYSTORE_ALIAS_SUFFIX;
     }
@@ -439,6 +448,17 @@ public class AuthActivity extends AppCompatActivity {
         throws GeneralSecurityException, IOException {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
+        if (pendingCredentialKeyAlias != null) {
+            try {
+                if (ks.containsAlias(pendingCredentialKeyAlias)) {
+                    SecretKey staged = (SecretKey) ks.getKey(pendingCredentialKeyAlias, null);
+                    lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(staged);
+                    return staged;
+                }
+            } catch (KeyStoreException | NoSuchAlgorithmException | UnrecoverableKeyException e) {
+                throw new GeneralSecurityException("Failed to load staged credential key", e);
+            }
+        }
         String activeAlias = resolveCredentialKeyAlias(server, ks);
         boolean stagedRotation = false;
 
@@ -485,7 +505,7 @@ public class AuthActivity extends AppCompatActivity {
             }
         }
 
-        String generationAlias = stagedRotation ? credentialPendingAlias(server) : activeAlias;
+        String generationAlias = stagedRotation ? credentialStagingAlias(server, activeAlias) : activeAlias;
         if (stagedRotation) {
             pendingCredentialKeyAlias = generationAlias;
             if (ks.containsAlias(generationAlias)) {
@@ -495,13 +515,27 @@ public class AuthActivity extends AppCompatActivity {
             pendingCredentialKeyAlias = null;
         }
 
+        try {
+            SecretKey key = buildCredentialKeyWithEnrollmentPolicy(server, generationAlias, accessControl, authValidityDuration);
+            lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(key);
+            return key;
+        } catch (GeneralSecurityException e) {
+            if (stagedRotation) {
+                discardPendingCredentialKey(server);
+            }
+            throw e;
+        }
+    }
+
+    private SecretKey buildCredentialKeyWithEnrollmentPolicy(String server, String alias, int accessControl, int authValidityDuration)
+        throws GeneralSecurityException, IOException {
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         SecretKey key = null;
         try {
-            key = buildCredentialKey(generationAlias, invalidatedByEnrollment, authValidityDuration);
+            key = buildCredentialKey(alias, invalidatedByEnrollment, authValidityDuration);
         } catch (ProviderException e) {
-            String targetAlias = generationAlias;
+            String targetAlias = alias;
             try {
                 KeystoreKeySecurityHelper.handleProviderExceptionOnKeyGeneration(
                     invalidatedByEnrollment,
@@ -519,28 +553,32 @@ public class AuthActivity extends AppCompatActivity {
                 );
             } catch (KeystoreKeySecurityHelper.EnrollmentBindingRetryWithoutInvalidationSignal retrySignal) {
                 try {
-                    key = buildCredentialKey(generationAlias, false, authValidityDuration);
+                    key = buildCredentialKey(alias, false, authValidityDuration);
                 } catch (ProviderException retryError) {
-                    if (stagedRotation) {
-                        discardPendingCredentialKey(server);
-                    }
                     throw new GeneralSecurityException("Keystore key generation failed", retryError);
                 }
             }
         }
         if (key == null) {
-            if (stagedRotation) {
-                discardPendingCredentialKey(server);
-            }
             throw new GeneralSecurityException("Keystore key generation failed");
         }
-        lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(key);
-        storeAuthValidityDuration(server, authValidityDuration);
-        storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
-        if (accessControl > 0) {
-            storeAccessControl(server, accessControl);
-        }
         return key;
+    }
+
+    private SecretKey stageCredentialKeyAfterInvalidation(String server, int accessControl, int authValidityDuration)
+        throws GeneralSecurityException, IOException {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        String activeAlias = resolveCredentialKeyAlias(server, ks);
+        pendingCredentialKeyAlias = credentialStagingAlias(server, activeAlias);
+        try {
+            if (ks.containsAlias(pendingCredentialKeyAlias)) {
+                ks.deleteEntry(pendingCredentialKeyAlias);
+            }
+        } catch (KeyStoreException ignored) {
+            // Best effort
+        }
+        return buildCredentialKeyWithEnrollmentPolicy(server, pendingCredentialKeyAlias, accessControl, authValidityDuration);
     }
 
     private boolean shouldRegenerateAuthKey(int storedScheme) {
@@ -661,16 +699,8 @@ public class AuthActivity extends AppCompatActivity {
             } catch (InvalidKeyException e) {
                 // Handles KeyPermanentlyInvalidatedException and UserNotAuthenticatedException
                 // (key created with time-based auth on older Android).
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                pendingCredentialKeyAlias = credentialPendingAlias(server);
-                if (ks.containsAlias(pendingCredentialKeyAlias)) {
-                    ks.deleteEntry(pendingCredentialKeyAlias);
-                }
                 int authValidityDuration = getIntent().getIntExtra("authValidityDuration", 0);
-                int effectiveAccessControl = resolveAccessControl(server, accessControl);
-                boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
-                key = buildCredentialKey(pendingCredentialKeyAlias, invalidatedByEnrollment, authValidityDuration);
+                key = stageCredentialKeyAfterInvalidation(server, accessControl, authValidityDuration);
                 lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(key);
                 cipher.init(Cipher.ENCRYPT_MODE, key);
             }
@@ -807,10 +837,18 @@ public class AuthActivity extends AppCompatActivity {
             ks.load(null);
             String previousAlias = resolveCredentialKeyAlias(server, ks);
 
+            int accessControl = getIntent().getIntExtra("accessControl", 2);
+            int storedAuthValidityDuration = getIntent().getIntExtra("authValidityDuration", 0);
+
             SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
             editor.putString("secure_" + server, encoded);
             if (pendingCredentialKeyAlias != null) {
                 editor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
+            }
+            editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, storedAuthValidityDuration);
+            editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
+            if (accessControl > 0) {
+                editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
             }
             editor.apply();
 
@@ -945,15 +983,7 @@ public class AuthActivity extends AppCompatActivity {
                 throw e;
             }
             // KeyPermanentlyInvalidatedException (biometric enrollment changed) — stage replacement key.
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            pendingCredentialKeyAlias = credentialPendingAlias(server);
-            if (ks.containsAlias(pendingCredentialKeyAlias)) {
-                ks.deleteEntry(pendingCredentialKeyAlias);
-            }
-            int effectiveAccessControl = resolveAccessControl(server, accessControl);
-            boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
-            key = buildCredentialKey(pendingCredentialKeyAlias, invalidatedByEnrollment, authValidityDuration);
+            key = stageCredentialKeyAfterInvalidation(server, accessControl, authValidityDuration);
             lastCredentialKeySecurityLevel = KeystoreKeySecurityHelper.readSecretKeySecurityLevel(key);
             cipher.init(Cipher.ENCRYPT_MODE, key);
         }
