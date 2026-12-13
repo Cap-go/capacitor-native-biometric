@@ -47,9 +47,7 @@ public class AuthActivity extends AppCompatActivity {
     private static final String SECURE_AUTH_SCHEME_SUFFIX = "_auth_scheme";
     private static final String SECURE_ACCESS_CONTROL_SUFFIX = "_access_control";
     private static final String CREDENTIAL_STAGING_PREFIX = "NativeBiometricSecurePending_";
-    private static final String CREDENTIAL_ALIAS_PREFS_PREFIX = "NativeBiometricCredentialAlias_";
     private static final String CREDENTIAL_PENDING_SUFFIX = "__pending";
-    private static final String CREDENTIAL_KEYSTORE_ALIAS_SUFFIX = "_keystore_alias";
 
     private BiometricPrompt biometricPrompt;
     private Cipher authCipher;
@@ -413,31 +411,19 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private static String credentialKeystoreAliasPrefsKey(String server) {
-        return CREDENTIAL_ALIAS_PREFS_PREFIX + server;
+        return AsymmetricSecureDataHelper.credentialActiveAliasPrefsKey(server);
     }
 
-    private static String legacyCredentialKeystoreAliasPrefsKey(String server) {
-        return "secure_" + server + CREDENTIAL_KEYSTORE_ALIAS_SUFFIX;
+    private String readCommittedCredentialKeyAlias(String server) {
+        return AsymmetricSecureDataHelper.readCredentialActiveAliasOverride(this, server);
     }
 
-    private static boolean isCredentialKeystoreAliasPreferenceValue(String value) {
-        return (value != null && (value.startsWith(SECURE_KEY_PREFIX) || value.startsWith(CREDENTIAL_STAGING_PREFIX)));
-    }
-
-    private String readCredentialKeystoreAliasOverride(SharedPreferences prefs, String server) {
-        String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
-        if (override == null) {
-            String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
-            if (isCredentialKeystoreAliasPreferenceValue(legacy)) {
-                override = legacy;
-            }
-        }
-        return override;
+    private boolean isCredentialAliasCommitted(String server, String alias) {
+        return alias != null && alias.equals(readCommittedCredentialKeyAlias(server));
     }
 
     private String resolveCredentialKeyAlias(String server, KeyStore ks) {
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        String override = readCredentialKeystoreAliasOverride(prefs, server);
+        String override = readCommittedCredentialKeyAlias(server);
         try {
             if (override != null && ks.containsAlias(override)) {
                 return override;
@@ -446,14 +432,7 @@ public class AuthActivity extends AppCompatActivity {
             // Best effort
         }
         if (override != null) {
-            SharedPreferences.Editor editor = prefs.edit();
-            String fromNew = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
-            if (override.equals(fromNew)) {
-                editor.remove(credentialKeystoreAliasPrefsKey(server));
-            } else if (isCredentialKeystoreAliasPreferenceValue(override)) {
-                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
-            }
-            editor.apply();
+            AsymmetricSecureDataHelper.removeCredentialActiveAliasOverrides(this, server);
         }
         return SECURE_KEY_PREFIX + server;
     }
@@ -462,14 +441,7 @@ public class AuthActivity extends AppCompatActivity {
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            SharedPreferences prefs = context.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE);
-            String override = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
-            if (override == null) {
-                String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
-                if (isCredentialKeystoreAliasPreferenceValue(legacy)) {
-                    override = legacy;
-                }
-            }
+            String override = AsymmetricSecureDataHelper.readCredentialActiveAliasOverride(context, server);
             if (override != null && ks.containsAlias(override)) {
                 ks.deleteEntry(override);
             }
@@ -481,12 +453,7 @@ public class AuthActivity extends AppCompatActivity {
             if (ks.containsAlias(stagingAlias)) {
                 ks.deleteEntry(stagingAlias);
             }
-            SharedPreferences.Editor editor = prefs.edit().remove(credentialKeystoreAliasPrefsKey(server));
-            String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
-            if (isCredentialKeystoreAliasPreferenceValue(legacy)) {
-                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
-            }
-            editor.apply();
+            AsymmetricSecureDataHelper.removeCredentialActiveAliasOverrides(context, server);
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
@@ -498,6 +465,9 @@ public class AuthActivity extends AppCompatActivity {
         }
         String alias = pendingCredentialKeyAlias;
         try {
+            if (isCredentialAliasCommitted(server, alias)) {
+                return;
+            }
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
             if (ks.containsAlias(alias)) {
@@ -581,7 +551,7 @@ public class AuthActivity extends AppCompatActivity {
         String generationAlias = stagedRotation ? credentialStagingAlias(server, activeAlias) : activeAlias;
         if (stagedRotation) {
             pendingCredentialKeyAlias = generationAlias;
-            if (ks.containsAlias(generationAlias)) {
+            if (ks.containsAlias(generationAlias) && !isCredentialAliasCommitted(server, generationAlias)) {
                 ks.deleteEntry(generationAlias);
             }
         } else {
@@ -912,9 +882,10 @@ public class AuthActivity extends AppCompatActivity {
             int accessControl = getIntent().getIntExtra("accessControl", 2);
 
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            SharedPreferences aliasMetadataPrefs = AsymmetricSecureDataHelper.keystoreAliasMetadataPrefs(this);
             String snapCiphertext = prefs.getString("secure_" + server, null);
-            String snapAlias = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
-            boolean snapHadAlias = prefs.contains(credentialKeystoreAliasPrefsKey(server));
+            String snapAlias = aliasMetadataPrefs.getString(credentialKeystoreAliasPrefsKey(server), null);
+            boolean snapHadAlias = aliasMetadataPrefs.contains(credentialKeystoreAliasPrefsKey(server));
             int snapValidity = prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0);
             boolean snapHadValidity = prefs.contains("secure_" + server + SECURE_VALIDITY_SUFFIX);
             int snapAuthScheme = prefs.getInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0);
@@ -924,25 +895,30 @@ public class AuthActivity extends AppCompatActivity {
 
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
-            if (pendingCredentialKeyAlias != null) {
-                editor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
-            }
+            AsymmetricSecureDataHelper.removeLegacyMainPrefsCredentialAliasKeys(editor, server);
             editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
             editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
             if (accessControl > 0) {
                 editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
             }
-            if (!editor.commit()) {
+            SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
+            if (pendingCredentialKeyAlias != null) {
+                aliasEditor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
+            }
+            boolean aliasCommitted = pendingCredentialKeyAlias == null || aliasEditor.commit();
+            if (!editor.commit() || !aliasCommitted) {
+                SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
+                if (snapHadAlias && snapAlias != null) {
+                    aliasRollback.putString(credentialKeystoreAliasPrefsKey(server), snapAlias);
+                } else {
+                    aliasRollback.remove(credentialKeystoreAliasPrefsKey(server));
+                }
+                aliasRollback.commit();
                 SharedPreferences.Editor rollback = prefs.edit();
                 if (snapCiphertext != null) {
                     rollback.putString("secure_" + server, snapCiphertext);
                 } else {
                     rollback.remove("secure_" + server);
-                }
-                if (snapHadAlias && snapAlias != null) {
-                    rollback.putString(credentialKeystoreAliasPrefsKey(server), snapAlias);
-                } else {
-                    rollback.remove(credentialKeystoreAliasPrefsKey(server));
                 }
                 if (snapHadValidity) {
                     rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);

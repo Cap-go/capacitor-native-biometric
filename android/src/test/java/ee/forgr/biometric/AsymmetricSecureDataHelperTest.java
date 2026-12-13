@@ -29,9 +29,16 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
-    public void asymmetricActiveAliasPrefsKey_usesCollisionSafePrefix() {
+    public void asymmetricActiveAliasPrefsKey_usesDedicatedMetadataNamespace() {
         String storageKey = "key";
-        assertEquals("NativeBiometricAsymmetricAlias_key", AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+        assertEquals("asymmetric_key", AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+    }
+
+    @Test
+    public void asymmetricAliasMetadataKey_doesNotCollideWithUsernamePrefForAnotherServer() {
+        String storageKey = "data_foo-username";
+        String usernamePrefForOtherServer = "NativeBiometricAsymmetricAlias_data_foo" + "-username";
+        assertFalse(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey).equals(usernamePrefForOtherServer));
     }
 
     @Test

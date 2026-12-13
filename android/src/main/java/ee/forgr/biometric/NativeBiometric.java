@@ -690,21 +690,38 @@ public class NativeBiometric extends Plugin {
                     boolean snapHadAccessControl = prefs.contains("secure_" + storageKey + "_access_control");
                     int snapValidity = prefs.getInt("secure_" + storageKey + "_validity", 0);
                     boolean snapHadValidity = prefs.contains("secure_" + storageKey + "_validity");
-                    String snapActiveAlias = prefs.getString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), null);
-                    boolean snapHadActiveAlias = prefs.contains(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+                    SharedPreferences aliasMetadataPrefs = AsymmetricSecureDataHelper.keystoreAliasMetadataPrefs(getContext());
+                    String snapActiveAlias = aliasMetadataPrefs.getString(
+                        AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
+                        null
+                    );
+                    boolean snapHadActiveAlias = aliasMetadataPrefs.contains(
+                        AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey)
+                    );
 
                     SharedPreferences.Editor editor = prefs.edit();
                     editor.putString("secure_" + storageKey, encryptResult.encoded);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
+                    AsymmetricSecureDataHelper.removeLegacyMainPrefsAsymmetricAliasKeys(editor, storageKey);
+                    SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
                     if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
-                        editor.putString(
+                        aliasEditor.putString(
                             AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
                             encryptResult.rotationKeyAlias
                         );
                     }
-                    if (!editor.commit()) {
+                    boolean aliasCommitted =
+                        !(encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) || aliasEditor.commit();
+                    if (!editor.commit() || !aliasCommitted) {
+                        SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
+                        if (snapHadActiveAlias && snapActiveAlias != null) {
+                            aliasRollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), snapActiveAlias);
+                        } else {
+                            aliasRollback.remove(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+                        }
+                        aliasRollback.commit();
                         SharedPreferences.Editor rollback = prefs.edit();
                         if (snapCiphertext != null) {
                             rollback.putString("secure_" + storageKey, snapCiphertext);
@@ -725,11 +742,6 @@ public class NativeBiometric extends Plugin {
                             rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
                         } else {
                             rollback.remove("secure_" + storageKey + "_validity");
-                        }
-                        if (snapHadActiveAlias && snapActiveAlias != null) {
-                            rollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), snapActiveAlias);
-                        } else {
-                            rollback.remove(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
                         }
                         rollback.commit();
                         if (encryptResult.pendingKeyRotation) {
