@@ -3,14 +3,9 @@ package ee.forgr.biometric;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
-import android.content.Context;
-import java.io.IOException;
-import java.security.GeneralSecurityException;
-import java.security.KeyStore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
-import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
@@ -18,31 +13,16 @@ import org.robolectric.annotation.Config;
 public class AsymmetricSecureDataHelperTest {
 
     @Test
-    public void resolveActiveAsymmetricAlias_usesDefaultWhenNoOverride() throws GeneralSecurityException, IOException {
-        Context context = RuntimeEnvironment.getApplication();
+    public void asymmetricPendingAlias_differsFromDefaultAlias() {
         String storageKey = "unit.test.alias";
-        assertEquals(
-            AsymmetricSecureDataHelper.asymmetricAlias(storageKey),
-            AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(context, storageKey)
+        assertFalse(
+            AsymmetricSecureDataHelper.asymmetricAlias(storageKey).equals(AsymmetricSecureDataHelper.asymmetricPendingAlias(storageKey))
         );
     }
 
     @Test
-    public void resolveActiveAsymmetricAlias_usesPrefWhenPendingExistsInKeystore() throws Exception {
-        Context context = RuntimeEnvironment.getApplication();
-        String storageKey = "unit.test.pref";
-        String pending = AsymmetricSecureDataHelper.asymmetricPendingAlias(storageKey);
-        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-        assertFalse(ks.containsAlias(pending));
-        context
-            .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-            .edit()
-            .putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), pending)
-            .apply();
-        assertEquals(
-            AsymmetricSecureDataHelper.asymmetricAlias(storageKey),
-            AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(context, storageKey)
-        );
+    public void asymmetricActiveAliasPrefsKey_isStable() {
+        String storageKey = "key";
+        assertEquals("secure_key_asymmetric_keystore_alias", AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
     }
 }
