@@ -427,10 +427,6 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private boolean isSecureWriteMode() {
-        return "setSecureCredentials".equals(mode) || "setSecureData".equals(mode);
-    }
-
     private SecretKey getOrCreateCredentialKey(String server, int accessControl) throws GeneralSecurityException, IOException {
         return getOrCreateCredentialKey(server, accessControl, 0);
     }
