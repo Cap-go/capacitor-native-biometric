@@ -13,10 +13,10 @@ import org.robolectric.annotation.Config;
 public class AsymmetricSecureDataHelperTest {
 
     @Test
-    public void asymmetricPendingAlias_differsFromDefaultAlias() {
-        String storageKey = "unit.test.alias";
+    public void stagingKeystoreAlias_doesNotCollideWithUserKeySuffix() {
+        String userKey = "data_x__pending";
         assertFalse(
-            AsymmetricSecureDataHelper.asymmetricAlias(storageKey).equals(AsymmetricSecureDataHelper.asymmetricPendingAlias(storageKey))
+            AsymmetricSecureDataHelper.asymmetricAlias(userKey).equals(AsymmetricSecureDataHelper.asymmetricStagingKeystoreAlias("data_x"))
         );
     }
 
