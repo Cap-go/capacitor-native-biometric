@@ -10,6 +10,7 @@ import java.security.KeyStore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
@@ -18,7 +19,7 @@ public class AsymmetricSecureDataHelperTest {
 
     @Test
     public void resolveActiveAsymmetricAlias_usesDefaultWhenNoOverride() throws GeneralSecurityException, IOException {
-        Context context = ApplicationProvider.getApplicationContext();
+        Context context = RuntimeEnvironment.getApplication();
         String storageKey = "unit.test.alias";
         assertEquals(
             AsymmetricSecureDataHelper.asymmetricAlias(storageKey),
@@ -28,7 +29,7 @@ public class AsymmetricSecureDataHelperTest {
 
     @Test
     public void resolveActiveAsymmetricAlias_usesPrefWhenPendingExistsInKeystore() throws Exception {
-        Context context = ApplicationProvider.getApplicationContext();
+        Context context = RuntimeEnvironment.getApplication();
         String storageKey = "unit.test.pref";
         String pending = AsymmetricSecureDataHelper.asymmetricPendingAlias(storageKey);
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
