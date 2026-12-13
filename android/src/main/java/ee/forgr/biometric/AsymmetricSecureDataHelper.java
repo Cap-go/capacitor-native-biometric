@@ -125,9 +125,19 @@ final class AsymmetricSecureDataHelper {
         editor.apply();
     }
 
-    static void removeLegacyMainPrefsAsymmetricAliasKeys(SharedPreferences.Editor mainPrefsEditor, String storageKey) {
-        mainPrefsEditor.remove(legacyMainPrefsAsymmetricAliasKey(storageKey));
-        mainPrefsEditor.remove(legacyAsymmetricActiveAliasPrefsKey(storageKey));
+    static void removeLegacyMainPrefsAsymmetricAliasKeys(
+        SharedPreferences prefs,
+        SharedPreferences.Editor mainPrefsEditor,
+        String storageKey
+    ) {
+        String newNamespaceKey = legacyMainPrefsAsymmetricAliasKey(storageKey);
+        if (isAsymmetricKeystoreAliasPreferenceValue(prefs.getString(newNamespaceKey, null))) {
+            mainPrefsEditor.remove(newNamespaceKey);
+        }
+        String secureKeystoreKey = legacyAsymmetricActiveAliasPrefsKey(storageKey);
+        if (isAsymmetricKeystoreAliasPreferenceValue(prefs.getString(secureKeystoreKey, null))) {
+            mainPrefsEditor.remove(secureKeystoreKey);
+        }
     }
 
     static boolean hasLegacyMainPrefsAsymmetricAlias(Context context, String storageKey) {
@@ -178,9 +188,15 @@ final class AsymmetricSecureDataHelper {
         editor.apply();
     }
 
-    static void removeLegacyMainPrefsCredentialAliasKeys(SharedPreferences.Editor mainPrefsEditor, String server) {
-        mainPrefsEditor.remove(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server);
-        mainPrefsEditor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
+    static void removeLegacyMainPrefsCredentialAliasKeys(SharedPreferences prefs, SharedPreferences.Editor mainPrefsEditor, String server) {
+        String newNamespaceKey = LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server;
+        if (isCredentialKeystoreAliasPreferenceValue(prefs.getString(newNamespaceKey, null))) {
+            mainPrefsEditor.remove(newNamespaceKey);
+        }
+        String secureKeystoreKey = legacyCredentialKeystoreAliasPrefsKey(server);
+        if (isCredentialKeystoreAliasPreferenceValue(prefs.getString(secureKeystoreKey, null))) {
+            mainPrefsEditor.remove(secureKeystoreKey);
+        }
     }
 
     static boolean hasLegacyMainPrefsCredentialAlias(Context context, String server) {

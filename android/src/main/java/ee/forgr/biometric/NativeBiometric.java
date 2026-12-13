@@ -737,9 +737,6 @@ public class NativeBiometric extends Plugin {
                     boolean snapHadActiveAlias = aliasMetadataPrefs.contains(
                         AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey)
                     );
-                    AsymmetricSecureDataHelper.LegacyMainPrefsAliasSnap legacyAliasSnap =
-                        AsymmetricSecureDataHelper.snapshotLegacyMainPrefsAsymmetricAlias(prefs, storageKey);
-
                     String activeAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
                     String aliasToPersist = encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null
                         ? encryptResult.rotationKeyAlias
@@ -749,57 +746,58 @@ public class NativeBiometric extends Plugin {
                         !aliasToPersist.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey)) ||
                         AsymmetricSecureDataHelper.hasLegacyMainPrefsAsymmetricAlias(getContext(), storageKey);
 
-                    SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
-                    if (persistAliasMetadata) {
-                        aliasEditor.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), aliasToPersist);
-                    }
-                    boolean aliasCommitted = !persistAliasMetadata || aliasEditor.commit();
-
                     SharedPreferences.Editor editor = prefs.edit();
                     editor.putString("secure_" + storageKey, encryptResult.encoded);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
-                    AsymmetricSecureDataHelper.removeLegacyMainPrefsAsymmetricAliasKeys(editor, storageKey);
-                    if (!aliasCommitted || !editor.commit()) {
-                        SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
-                        if (snapHadActiveAlias && snapActiveAlias != null) {
-                            aliasRollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), snapActiveAlias);
-                        } else if (!activeAlias.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey))) {
-                            aliasRollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), activeAlias);
-                        } else {
-                            aliasRollback.remove(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
-                        }
-                        aliasRollback.commit();
-                        SharedPreferences.Editor rollback = prefs.edit();
-                        if (snapCiphertext != null) {
-                            rollback.putString("secure_" + storageKey, snapCiphertext);
-                        } else {
-                            rollback.remove("secure_" + storageKey);
-                        }
-                        AsymmetricSecureDataHelper.restoreLegacyMainPrefsAsymmetricAlias(rollback, storageKey, legacyAliasSnap);
-                        if (snapHadFormat) {
-                            rollback.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), snapFormat);
-                        } else {
-                            rollback.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
-                        }
-                        if (snapHadAccessControl) {
-                            rollback.putInt("secure_" + storageKey + "_access_control", snapAccessControl);
-                        } else {
-                            rollback.remove("secure_" + storageKey + "_access_control");
-                        }
-                        if (snapHadValidity) {
-                            rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
-                        } else {
-                            rollback.remove("secure_" + storageKey + "_validity");
-                        }
-                        rollback.commit();
+                    if (!editor.commit()) {
                         if (encryptResult.pendingKeyRotation) {
                             AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                         }
                         call.reject("Failed to save data");
                         return;
                     }
+
+                    if (persistAliasMetadata) {
+                        boolean aliasCommitted = aliasMetadataPrefs
+                            .edit()
+                            .putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), aliasToPersist)
+                            .commit();
+                        if (!aliasCommitted) {
+                            SharedPreferences.Editor rollback = prefs.edit();
+                            if (snapCiphertext != null) {
+                                rollback.putString("secure_" + storageKey, snapCiphertext);
+                            } else {
+                                rollback.remove("secure_" + storageKey);
+                            }
+                            if (snapHadFormat) {
+                                rollback.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), snapFormat);
+                            } else {
+                                rollback.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
+                            }
+                            if (snapHadAccessControl) {
+                                rollback.putInt("secure_" + storageKey + "_access_control", snapAccessControl);
+                            } else {
+                                rollback.remove("secure_" + storageKey + "_access_control");
+                            }
+                            if (snapHadValidity) {
+                                rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
+                            } else {
+                                rollback.remove("secure_" + storageKey + "_validity");
+                            }
+                            rollback.commit();
+                            if (encryptResult.pendingKeyRotation) {
+                                AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
+                            }
+                            call.reject("Failed to save data");
+                            return;
+                        }
+                    }
+
+                    SharedPreferences.Editor legacyEditor = prefs.edit();
+                    AsymmetricSecureDataHelper.removeLegacyMainPrefsAsymmetricAliasKeys(prefs, legacyEditor, storageKey);
+                    legacyEditor.commit();
                     if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
                         try {
                             AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(

@@ -892,20 +892,11 @@ public class AuthActivity extends AppCompatActivity {
             boolean snapHadAuthScheme = prefs.contains("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
             int snapAccessControl = prefs.getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
             boolean snapHadAccessControl = prefs.contains("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
-            AsymmetricSecureDataHelper.LegacyMainPrefsAliasSnap legacyAliasSnap =
-                AsymmetricSecureDataHelper.snapshotLegacyMainPrefsCredentialAlias(prefs, server);
-
             String aliasToPersist = pendingCredentialKeyAlias != null ? pendingCredentialKeyAlias : previousAlias;
             boolean persistAliasMetadata =
                 pendingCredentialKeyAlias != null ||
                 !aliasToPersist.equals(SECURE_KEY_PREFIX + server) ||
                 AsymmetricSecureDataHelper.hasLegacyMainPrefsCredentialAlias(this, server);
-
-            SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
-            if (persistAliasMetadata) {
-                aliasEditor.putString(credentialKeystoreAliasPrefsKey(server), aliasToPersist);
-            }
-            boolean aliasCommitted = !persistAliasMetadata || aliasEditor.commit();
 
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
@@ -914,44 +905,49 @@ public class AuthActivity extends AppCompatActivity {
             if (accessControl > 0) {
                 editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
             }
-            AsymmetricSecureDataHelper.removeLegacyMainPrefsCredentialAliasKeys(editor, server);
-            if (!aliasCommitted || !editor.commit()) {
-                SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
-                if (snapHadAlias && snapAlias != null) {
-                    aliasRollback.putString(credentialKeystoreAliasPrefsKey(server), snapAlias);
-                } else if (!previousAlias.equals(SECURE_KEY_PREFIX + server)) {
-                    aliasRollback.putString(credentialKeystoreAliasPrefsKey(server), previousAlias);
-                } else {
-                    aliasRollback.remove(credentialKeystoreAliasPrefsKey(server));
-                }
-                aliasRollback.commit();
-                SharedPreferences.Editor rollback = prefs.edit();
-                if (snapCiphertext != null) {
-                    rollback.putString("secure_" + server, snapCiphertext);
-                } else {
-                    rollback.remove("secure_" + server);
-                }
-                AsymmetricSecureDataHelper.restoreLegacyMainPrefsCredentialAlias(rollback, server, legacyAliasSnap);
-                if (snapHadValidity) {
-                    rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);
-                } else {
-                    rollback.remove("secure_" + server + SECURE_VALIDITY_SUFFIX);
-                }
-                if (snapHadAuthScheme) {
-                    rollback.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, snapAuthScheme);
-                } else {
-                    rollback.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
-                }
-                if (snapHadAccessControl) {
-                    rollback.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, snapAccessControl);
-                } else {
-                    rollback.remove("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
-                }
-                rollback.commit();
+            if (!editor.commit()) {
                 discardPendingCredentialKey(server);
                 finishActivity("error", 0, "Failed to persist encrypted credentials");
                 return;
             }
+
+            if (persistAliasMetadata) {
+                boolean aliasCommitted = aliasMetadataPrefs
+                    .edit()
+                    .putString(credentialKeystoreAliasPrefsKey(server), aliasToPersist)
+                    .commit();
+                if (!aliasCommitted) {
+                    SharedPreferences.Editor rollback = prefs.edit();
+                    if (snapCiphertext != null) {
+                        rollback.putString("secure_" + server, snapCiphertext);
+                    } else {
+                        rollback.remove("secure_" + server);
+                    }
+                    if (snapHadValidity) {
+                        rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);
+                    } else {
+                        rollback.remove("secure_" + server + SECURE_VALIDITY_SUFFIX);
+                    }
+                    if (snapHadAuthScheme) {
+                        rollback.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, snapAuthScheme);
+                    } else {
+                        rollback.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+                    }
+                    if (snapHadAccessControl) {
+                        rollback.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, snapAccessControl);
+                    } else {
+                        rollback.remove("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
+                    }
+                    rollback.commit();
+                    discardPendingCredentialKey(server);
+                    finishActivity("error", 0, "Failed to persist encrypted credentials");
+                    return;
+                }
+            }
+
+            SharedPreferences.Editor legacyEditor = prefs.edit();
+            AsymmetricSecureDataHelper.removeLegacyMainPrefsCredentialAliasKeys(prefs, legacyEditor, server);
+            legacyEditor.commit();
 
             if (pendingCredentialKeyAlias != null && !previousAlias.equals(pendingCredentialKeyAlias)) {
                 try {
