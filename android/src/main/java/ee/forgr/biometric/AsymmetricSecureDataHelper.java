@@ -146,7 +146,7 @@ final class AsymmetricSecureDataHelper {
             );
         } catch (GeneralSecurityException e) {
             if (resolution.pendingKeyRotation) {
-                discardPendingAsymmetricKey(context, storageKey);
+                discardAttemptedAsymmetricKeystoreAlias(resolution.generationAlias);
             }
             throw e;
         }
@@ -176,12 +176,16 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
-    static void discardPendingAsymmetricKey(Context context, String storageKey) {
+    static void discardAttemptedAsymmetricKeystoreAlias(String attemptedAlias) {
+        if (attemptedAlias == null) {
+            return;
+        }
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
-            ks.deleteEntry(asymmetricStagingKeystoreAlias(storageKey));
-            ks.deleteEntry(legacyAsymmetricPendingAlias(storageKey));
+            if (ks.containsAlias(attemptedAlias)) {
+                ks.deleteEntry(attemptedAlias);
+            }
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
@@ -330,14 +334,14 @@ final class AsymmetricSecureDataHelper {
                     generateKeyPair(generationAlias, false);
                     generated = true;
                 } catch (ProviderException retryError) {
-                    discardPendingAsymmetricKey(context, storageKey);
+                    discardAttemptedAsymmetricKeystoreAlias(generationAlias);
                     throw new GeneralSecurityException("Keystore key generation failed", retryError);
                 }
             }
         }
         if (!generated) {
             if (stagedRotation) {
-                discardPendingAsymmetricKey(context, storageKey);
+                discardAttemptedAsymmetricKeystoreAlias(generationAlias);
             }
             throw new GeneralSecurityException("Keystore key generation failed");
         }

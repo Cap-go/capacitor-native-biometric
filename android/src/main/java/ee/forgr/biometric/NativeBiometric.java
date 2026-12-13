@@ -698,19 +698,22 @@ public class NativeBiometric extends Plugin {
                     }
                     editor.apply();
                     if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
-                        AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
-                            getContext(),
-                            storageKey,
-                            previousActiveAlias,
-                            encryptResult.rotationKeyAlias
-                        );
+                        try {
+                            AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
+                                getContext(),
+                                storageKey,
+                                previousActiveAlias,
+                                encryptResult.rotationKeyAlias
+                            );
+                        } catch (GeneralSecurityException | IOException ignored) {
+                            // Best effort key retirement after successful persistence
+                        }
                     }
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
                     JSObject ret = new JSObject();
                     ret.put("keySecurityLevel", encryptResult.keySecurityLevel);
                     call.resolve(ret);
                 } catch (BiometricBindingUnavailableException e) {
-                    AsymmetricSecureDataHelper.discardPendingAsymmetricKey(getContext(), storageKey);
                     call.reject(e.getMessage(), String.valueOf(KeystoreKeySecurityHelper.PLUGIN_ERROR_BIOMETRIC_BINDING_UNAVAILABLE));
                 } catch (GeneralSecurityException | IOException e) {
                     call.reject("Failed to save data", e);

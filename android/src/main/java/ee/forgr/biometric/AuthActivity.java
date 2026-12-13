@@ -431,15 +431,15 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private void discardPendingCredentialKey(String server) {
+        if (pendingCredentialKeyAlias == null) {
+            return;
+        }
+        String alias = pendingCredentialKeyAlias;
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            String pending = pendingCredentialKeyAlias != null ? pendingCredentialKeyAlias : credentialStagingKeystoreAlias(server);
-            if (ks.containsAlias(legacyCredentialPendingAlias(server))) {
-                ks.deleteEntry(legacyCredentialPendingAlias(server));
-            }
-            if (ks.containsAlias(pending)) {
-                ks.deleteEntry(pending);
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias);
             }
         } catch (Exception ignored) {
             // Best effort
@@ -454,6 +454,9 @@ public class AuthActivity extends AppCompatActivity {
 
     private SecretKey getOrCreateCredentialKey(String server, int accessControl, int authValidityDuration)
         throws GeneralSecurityException, IOException {
+        if (accessControl == 1 && !allowBiometricBindingDowngrade && authValidityDuration > 0) {
+            throw new BiometricBindingUnavailableException();
+        }
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (pendingCredentialKeyAlias != null) {

@@ -13,4 +13,8 @@ final class BiometricBindingUnavailableException extends GeneralSecurityExceptio
     BiometricBindingUnavailableException(Throwable cause) {
         super(DEFAULT_MESSAGE, cause);
     }
+
+    BiometricBindingUnavailableException() {
+        super(DEFAULT_MESSAGE);
+    }
 }
