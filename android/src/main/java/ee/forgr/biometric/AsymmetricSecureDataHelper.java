@@ -191,6 +191,70 @@ final class AsymmetricSecureDataHelper {
         );
     }
 
+    static final class LegacyMainPrefsAliasSnap {
+
+        String credentialAliasNewNamespace;
+        boolean hadCredentialAliasNewNamespace;
+        String credentialAliasSecureKeystore;
+        boolean hadCredentialAliasSecureKeystore;
+        String asymmetricAliasNewNamespace;
+        boolean hadAsymmetricAliasNewNamespace;
+        String asymmetricAliasSecureKeystore;
+        boolean hadAsymmetricAliasSecureKeystore;
+    }
+
+    static LegacyMainPrefsAliasSnap snapshotLegacyMainPrefsCredentialAlias(SharedPreferences prefs, String server) {
+        LegacyMainPrefsAliasSnap snap = new LegacyMainPrefsAliasSnap();
+        snap.credentialAliasNewNamespace = prefs.getString(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server, null);
+        snap.hadCredentialAliasNewNamespace = prefs.contains(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server);
+        snap.credentialAliasSecureKeystore = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
+        snap.hadCredentialAliasSecureKeystore = prefs.contains(legacyCredentialKeystoreAliasPrefsKey(server));
+        return snap;
+    }
+
+    static void restoreLegacyMainPrefsCredentialAlias(SharedPreferences.Editor editor, String server, LegacyMainPrefsAliasSnap snap) {
+        if (snap.hadCredentialAliasNewNamespace) {
+            if (isCredentialKeystoreAliasPreferenceValue(snap.credentialAliasNewNamespace)) {
+                editor.putString(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server, snap.credentialAliasNewNamespace);
+            } else {
+                editor.remove(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server);
+            }
+        }
+        if (snap.hadCredentialAliasSecureKeystore) {
+            if (isCredentialKeystoreAliasPreferenceValue(snap.credentialAliasSecureKeystore)) {
+                editor.putString(legacyCredentialKeystoreAliasPrefsKey(server), snap.credentialAliasSecureKeystore);
+            } else {
+                editor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
+            }
+        }
+    }
+
+    static LegacyMainPrefsAliasSnap snapshotLegacyMainPrefsAsymmetricAlias(SharedPreferences prefs, String storageKey) {
+        LegacyMainPrefsAliasSnap snap = new LegacyMainPrefsAliasSnap();
+        snap.asymmetricAliasNewNamespace = prefs.getString(legacyMainPrefsAsymmetricAliasKey(storageKey), null);
+        snap.hadAsymmetricAliasNewNamespace = prefs.contains(legacyMainPrefsAsymmetricAliasKey(storageKey));
+        snap.asymmetricAliasSecureKeystore = prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null);
+        snap.hadAsymmetricAliasSecureKeystore = prefs.contains(legacyAsymmetricActiveAliasPrefsKey(storageKey));
+        return snap;
+    }
+
+    static void restoreLegacyMainPrefsAsymmetricAlias(SharedPreferences.Editor editor, String storageKey, LegacyMainPrefsAliasSnap snap) {
+        if (snap.hadAsymmetricAliasNewNamespace) {
+            if (isAsymmetricKeystoreAliasPreferenceValue(snap.asymmetricAliasNewNamespace)) {
+                editor.putString(legacyMainPrefsAsymmetricAliasKey(storageKey), snap.asymmetricAliasNewNamespace);
+            } else {
+                editor.remove(legacyMainPrefsAsymmetricAliasKey(storageKey));
+            }
+        }
+        if (snap.hadAsymmetricAliasSecureKeystore) {
+            if (isAsymmetricKeystoreAliasPreferenceValue(snap.asymmetricAliasSecureKeystore)) {
+                editor.putString(legacyAsymmetricActiveAliasPrefsKey(storageKey), snap.asymmetricAliasSecureKeystore);
+            } else {
+                editor.remove(legacyAsymmetricActiveAliasPrefsKey(storageKey));
+            }
+        }
+    }
+
     static String legacyAsymmetricActiveAliasPrefsKey(String storageKey) {
         return "secure_" + storageKey + "_asymmetric_keystore_alias";
     }

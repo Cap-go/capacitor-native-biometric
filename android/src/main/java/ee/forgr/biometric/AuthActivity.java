@@ -892,6 +892,8 @@ public class AuthActivity extends AppCompatActivity {
             boolean snapHadAuthScheme = prefs.contains("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
             int snapAccessControl = prefs.getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
             boolean snapHadAccessControl = prefs.contains("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
+            AsymmetricSecureDataHelper.LegacyMainPrefsAliasSnap legacyAliasSnap =
+                AsymmetricSecureDataHelper.snapshotLegacyMainPrefsCredentialAlias(prefs, server);
 
             String aliasToPersist = pendingCredentialKeyAlias != null ? pendingCredentialKeyAlias : previousAlias;
             boolean persistAliasMetadata =
@@ -917,6 +919,8 @@ public class AuthActivity extends AppCompatActivity {
                 SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
                 if (snapHadAlias && snapAlias != null) {
                     aliasRollback.putString(credentialKeystoreAliasPrefsKey(server), snapAlias);
+                } else if (!previousAlias.equals(SECURE_KEY_PREFIX + server)) {
+                    aliasRollback.putString(credentialKeystoreAliasPrefsKey(server), previousAlias);
                 } else {
                     aliasRollback.remove(credentialKeystoreAliasPrefsKey(server));
                 }
@@ -927,6 +931,7 @@ public class AuthActivity extends AppCompatActivity {
                 } else {
                     rollback.remove("secure_" + server);
                 }
+                AsymmetricSecureDataHelper.restoreLegacyMainPrefsCredentialAlias(rollback, server, legacyAliasSnap);
                 if (snapHadValidity) {
                     rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);
                 } else {

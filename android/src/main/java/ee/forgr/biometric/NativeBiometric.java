@@ -737,6 +737,8 @@ public class NativeBiometric extends Plugin {
                     boolean snapHadActiveAlias = aliasMetadataPrefs.contains(
                         AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey)
                     );
+                    AsymmetricSecureDataHelper.LegacyMainPrefsAliasSnap legacyAliasSnap =
+                        AsymmetricSecureDataHelper.snapshotLegacyMainPrefsAsymmetricAlias(prefs, storageKey);
 
                     String activeAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
                     String aliasToPersist = encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null
@@ -763,6 +765,8 @@ public class NativeBiometric extends Plugin {
                         SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
                         if (snapHadActiveAlias && snapActiveAlias != null) {
                             aliasRollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), snapActiveAlias);
+                        } else if (!activeAlias.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey))) {
+                            aliasRollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), activeAlias);
                         } else {
                             aliasRollback.remove(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
                         }
@@ -773,6 +777,7 @@ public class NativeBiometric extends Plugin {
                         } else {
                             rollback.remove("secure_" + storageKey);
                         }
+                        AsymmetricSecureDataHelper.restoreLegacyMainPrefsAsymmetricAlias(rollback, storageKey, legacyAliasSnap);
                         if (snapHadFormat) {
                             rollback.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), snapFormat);
                         } else {
