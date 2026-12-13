@@ -130,6 +130,14 @@ final class AsymmetricSecureDataHelper {
         mainPrefsEditor.remove(legacyAsymmetricActiveAliasPrefsKey(storageKey));
     }
 
+    static boolean hasLegacyMainPrefsAsymmetricAlias(Context context, String storageKey) {
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        return (
+            isAsymmetricKeystoreAliasPreferenceValue(prefs.getString(legacyMainPrefsAsymmetricAliasKey(storageKey), null)) ||
+            isAsymmetricKeystoreAliasPreferenceValue(prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null))
+        );
+    }
+
     static String readCredentialActiveAliasOverride(Context context, String server) {
         SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
         String override = metadata.getString(credentialActiveAliasPrefsKey(server), null);
@@ -173,6 +181,14 @@ final class AsymmetricSecureDataHelper {
     static void removeLegacyMainPrefsCredentialAliasKeys(SharedPreferences.Editor mainPrefsEditor, String server) {
         mainPrefsEditor.remove(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server);
         mainPrefsEditor.remove(legacyCredentialKeystoreAliasPrefsKey(server));
+    }
+
+    static boolean hasLegacyMainPrefsCredentialAlias(Context context, String server) {
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        return (
+            isCredentialKeystoreAliasPreferenceValue(prefs.getString(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server, null)) ||
+            isCredentialKeystoreAliasPreferenceValue(prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null))
+        );
     }
 
     static String legacyAsymmetricActiveAliasPrefsKey(String storageKey) {

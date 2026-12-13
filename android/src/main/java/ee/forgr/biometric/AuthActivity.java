@@ -893,20 +893,27 @@ public class AuthActivity extends AppCompatActivity {
             int snapAccessControl = prefs.getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
             boolean snapHadAccessControl = prefs.contains("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
 
+            String aliasToPersist = pendingCredentialKeyAlias != null ? pendingCredentialKeyAlias : previousAlias;
+            boolean persistAliasMetadata =
+                pendingCredentialKeyAlias != null ||
+                !aliasToPersist.equals(SECURE_KEY_PREFIX + server) ||
+                AsymmetricSecureDataHelper.hasLegacyMainPrefsCredentialAlias(this, server);
+
+            SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
+            if (persistAliasMetadata) {
+                aliasEditor.putString(credentialKeystoreAliasPrefsKey(server), aliasToPersist);
+            }
+            boolean aliasCommitted = !persistAliasMetadata || aliasEditor.commit();
+
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
-            AsymmetricSecureDataHelper.removeLegacyMainPrefsCredentialAliasKeys(editor, server);
             editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
             editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
             if (accessControl > 0) {
                 editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
             }
-            SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
-            if (pendingCredentialKeyAlias != null) {
-                aliasEditor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
-            }
-            boolean aliasCommitted = pendingCredentialKeyAlias == null || aliasEditor.commit();
-            if (!editor.commit() || !aliasCommitted) {
+            AsymmetricSecureDataHelper.removeLegacyMainPrefsCredentialAliasKeys(editor, server);
+            if (!aliasCommitted || !editor.commit()) {
                 SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
                 if (snapHadAlias && snapAlias != null) {
                     aliasRollback.putString(credentialKeystoreAliasPrefsKey(server), snapAlias);

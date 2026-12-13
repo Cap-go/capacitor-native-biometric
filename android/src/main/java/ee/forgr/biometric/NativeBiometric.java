@@ -42,8 +42,7 @@ import java.security.UnrecoverableEntryException;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
 import javax.crypto.CipherOutputStream;
@@ -56,10 +55,21 @@ import org.json.JSONException;
 @CapacitorPlugin(name = "NativeBiometric")
 public class NativeBiometric extends Plugin {
 
-    private static final Set<String> IN_FLIGHT_PROTECTED_CREDENTIAL_WRITES = ConcurrentHashMap.newKeySet();
-    private static final Set<String> IN_FLIGHT_PROTECTED_DATA_WRITES = ConcurrentHashMap.newKeySet();
+    private static final AtomicBoolean AUTH_ACTIVITY_IN_FLIGHT = new AtomicBoolean(false);
 
     private final String pluginVersion = "7.5.4";
+
+    private boolean beginAuthActivity(PluginCall call) {
+        if (!AUTH_ACTIVITY_IN_FLIGHT.compareAndSet(false, true)) {
+            call.reject("Another biometric activity is already in progress");
+            return false;
+        }
+        return true;
+    }
+
+    private static void endAuthActivity() {
+        AUTH_ACTIVITY_IN_FLIGHT.set(false);
+    }
 
     //protected final static int AUTH_CODE = 0102;
 
@@ -389,6 +399,9 @@ public class NativeBiometric extends Plugin {
         // The API constraint: setNegativeButtonText() and DEVICE_CREDENTIAL authenticator are mutually exclusive.
         // Since we need the negative button for user cancellation, fallback cannot be supported on Android.
 
+        if (!beginAuthActivity(call)) {
+            return;
+        }
         startActivityForResult(call, intent, "verifyResult");
     }
 
@@ -431,8 +444,7 @@ public class NativeBiometric extends Plugin {
             intent.putExtra("negativeButtonText", negativeButtonText);
             MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
-            if (!IN_FLIGHT_PROTECTED_CREDENTIAL_WRITES.add(KEY_ALIAS)) {
-                call.reject("Another protected write is already in progress for this server");
+            if (!beginAuthActivity(call)) {
                 return;
             }
             startActivityForResult(call, intent, "setSecureCredentialsResult");
@@ -479,6 +491,9 @@ public class NativeBiometric extends Plugin {
         if (negativeText != null) intent.putExtra("negativeButtonText", negativeText);
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
+        if (!beginAuthActivity(call)) {
+            return;
+        }
         startActivityForResult(call, intent, "getSecureCredentialsResult");
     }
 
@@ -511,31 +526,34 @@ public class NativeBiometric extends Plugin {
 
     @ActivityCallback
     private void verifyResult(PluginCall call, ActivityResult result) {
-        if (result.getResultCode() == Activity.RESULT_OK) {
-            Intent data = result.getData();
-            if (data != null && data.hasExtra("result")) {
-                switch (Objects.requireNonNull(data.getStringExtra("result"))) {
-                    case "success":
-                        call.resolve();
-                        break;
-                    case "failed":
-                    case "error":
-                        call.reject(data.getStringExtra("errorDetails"), data.getStringExtra("errorCode"));
-                        break;
-                    default:
-                        // Should not get to here unless AuthActivity starts returning different Activity Results.
-                        call.reject("Something went wrong.");
-                        break;
+        try {
+            if (result.getResultCode() == Activity.RESULT_OK) {
+                Intent data = result.getData();
+                if (data != null && data.hasExtra("result")) {
+                    switch (Objects.requireNonNull(data.getStringExtra("result"))) {
+                        case "success":
+                            call.resolve();
+                            break;
+                        case "failed":
+                        case "error":
+                            call.reject(data.getStringExtra("errorDetails"), data.getStringExtra("errorCode"));
+                            break;
+                        default:
+                            // Should not get to here unless AuthActivity starts returning different Activity Results.
+                            call.reject("Something went wrong.");
+                            break;
+                    }
                 }
+            } else {
+                call.reject("Something went wrong.");
             }
-        } else {
-            call.reject("Something went wrong.");
+        } finally {
+            endAuthActivity();
         }
     }
 
     @ActivityCallback
     private void setSecureCredentialsResult(PluginCall call, ActivityResult result) {
-        String server = call.getString("server", null);
         try {
             if (result.getResultCode() == Activity.RESULT_OK) {
                 Intent data = result.getData();
@@ -554,28 +572,30 @@ public class NativeBiometric extends Plugin {
                 call.reject("Failed to store credentials");
             }
         } finally {
-            if (server != null) {
-                IN_FLIGHT_PROTECTED_CREDENTIAL_WRITES.remove(server);
-            }
+            endAuthActivity();
         }
     }
 
     @ActivityCallback
     private void getSecureCredentialsResult(PluginCall call, ActivityResult result) {
-        if (result.getResultCode() == Activity.RESULT_OK) {
-            Intent data = result.getData();
-            if (data != null && "success".equals(data.getStringExtra("result"))) {
-                JSObject jsObject = new JSObject();
-                jsObject.put("username", data.getStringExtra("username"));
-                jsObject.put("password", data.getStringExtra("password"));
-                call.resolve(jsObject);
+        try {
+            if (result.getResultCode() == Activity.RESULT_OK) {
+                Intent data = result.getData();
+                if (data != null && "success".equals(data.getStringExtra("result"))) {
+                    JSObject jsObject = new JSObject();
+                    jsObject.put("username", data.getStringExtra("username"));
+                    jsObject.put("password", data.getStringExtra("password"));
+                    call.resolve(jsObject);
+                } else {
+                    String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
+                    String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Authentication failed";
+                    call.reject(errorDetails, errorCode);
+                }
             } else {
-                String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
-                String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Authentication failed";
-                call.reject(errorDetails, errorCode);
+                call.reject("Authentication failed");
             }
-        } else {
-            call.reject("Authentication failed");
+        } finally {
+            endAuthActivity();
         }
     }
 
@@ -680,8 +700,7 @@ public class NativeBiometric extends Plugin {
                 intent.putExtra("negativeButtonText", negativeButtonText);
                 MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
-                if (!IN_FLIGHT_PROTECTED_DATA_WRITES.add(storageKey)) {
-                    call.reject("Another protected write is already in progress for this key");
+                if (!beginAuthActivity(call)) {
                     return;
                 }
                 startActivityForResult(call, intent, "setSecureDataResult");
@@ -719,22 +738,28 @@ public class NativeBiometric extends Plugin {
                         AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey)
                     );
 
+                    String activeAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
+                    String aliasToPersist = encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null
+                        ? encryptResult.rotationKeyAlias
+                        : activeAlias;
+                    boolean persistAliasMetadata =
+                        (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) ||
+                        !aliasToPersist.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey)) ||
+                        AsymmetricSecureDataHelper.hasLegacyMainPrefsAsymmetricAlias(getContext(), storageKey);
+
+                    SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
+                    if (persistAliasMetadata) {
+                        aliasEditor.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), aliasToPersist);
+                    }
+                    boolean aliasCommitted = !persistAliasMetadata || aliasEditor.commit();
+
                     SharedPreferences.Editor editor = prefs.edit();
                     editor.putString("secure_" + storageKey, encryptResult.encoded);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
                     AsymmetricSecureDataHelper.removeLegacyMainPrefsAsymmetricAliasKeys(editor, storageKey);
-                    SharedPreferences.Editor aliasEditor = aliasMetadataPrefs.edit();
-                    if (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) {
-                        aliasEditor.putString(
-                            AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
-                            encryptResult.rotationKeyAlias
-                        );
-                    }
-                    boolean aliasCommitted =
-                        !(encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) || aliasEditor.commit();
-                    if (!editor.commit() || !aliasCommitted) {
+                    if (!aliasCommitted || !editor.commit()) {
                         SharedPreferences.Editor aliasRollback = aliasMetadataPrefs.edit();
                         if (snapHadActiveAlias && snapActiveAlias != null) {
                             aliasRollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), snapActiveAlias);
@@ -861,6 +886,9 @@ public class NativeBiometric extends Plugin {
         if (negativeText != null) intent.putExtra("negativeButtonText", negativeText);
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
+        if (!beginAuthActivity(call)) {
+            return;
+        }
         startActivityForResult(call, intent, "getSecureDataResult");
     }
 
@@ -921,8 +949,6 @@ public class NativeBiometric extends Plugin {
 
     @ActivityCallback
     private void setSecureDataResult(PluginCall call, ActivityResult result) {
-        String key = call.getString("key", null);
-        String storageKey = key != null ? dataStorageKey(key) : null;
         try {
             if (result.getResultCode() == Activity.RESULT_OK) {
                 Intent data = result.getData();
@@ -941,27 +967,29 @@ public class NativeBiometric extends Plugin {
                 call.reject("Failed to store data");
             }
         } finally {
-            if (storageKey != null) {
-                IN_FLIGHT_PROTECTED_DATA_WRITES.remove(storageKey);
-            }
+            endAuthActivity();
         }
     }
 
     @ActivityCallback
     private void getSecureDataResult(PluginCall call, ActivityResult result) {
-        if (result.getResultCode() == Activity.RESULT_OK) {
-            Intent data = result.getData();
-            if (data != null && "success".equals(data.getStringExtra("result"))) {
-                JSObject jsObject = new JSObject();
-                jsObject.put("value", data.getStringExtra("value"));
-                call.resolve(jsObject);
+        try {
+            if (result.getResultCode() == Activity.RESULT_OK) {
+                Intent data = result.getData();
+                if (data != null && "success".equals(data.getStringExtra("result"))) {
+                    JSObject jsObject = new JSObject();
+                    jsObject.put("value", data.getStringExtra("value"));
+                    call.resolve(jsObject);
+                } else {
+                    String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
+                    String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Authentication failed";
+                    call.reject(errorDetails, errorCode);
+                }
             } else {
-                String errorCode = data != null ? data.getStringExtra("errorCode") : "0";
-                String errorDetails = data != null ? data.getStringExtra("errorDetails") : "Authentication failed";
-                call.reject(errorDetails, errorCode);
+                call.reject("Authentication failed");
             }
-        } else {
-            call.reject("Authentication failed");
+        } finally {
+            endAuthActivity();
         }
     }
 
