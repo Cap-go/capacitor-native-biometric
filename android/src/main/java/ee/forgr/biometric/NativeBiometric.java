@@ -679,9 +679,21 @@ public class NativeBiometric extends Plugin {
                     if (encryptResult.pendingKeyRotation) {
                         previousActiveAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
                     }
-                    SharedPreferences.Editor editor = getContext()
-                        .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                        .edit();
+                    SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                    String snapCiphertext = prefs.getString("secure_" + storageKey, null);
+                    int snapFormat = prefs.getInt(
+                        AsymmetricSecureDataHelper.secureFormatKey(storageKey),
+                        AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC
+                    );
+                    boolean snapHadFormat = prefs.contains(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
+                    int snapAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
+                    boolean snapHadAccessControl = prefs.contains("secure_" + storageKey + "_access_control");
+                    int snapValidity = prefs.getInt("secure_" + storageKey + "_validity", 0);
+                    boolean snapHadValidity = prefs.contains("secure_" + storageKey + "_validity");
+                    String snapActiveAlias = prefs.getString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), null);
+                    boolean snapHadActiveAlias = prefs.contains(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+
+                    SharedPreferences.Editor editor = prefs.edit();
                     editor.putString("secure_" + storageKey, encryptResult.encoded);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
@@ -693,6 +705,33 @@ public class NativeBiometric extends Plugin {
                         );
                     }
                     if (!editor.commit()) {
+                        SharedPreferences.Editor rollback = prefs.edit();
+                        if (snapCiphertext != null) {
+                            rollback.putString("secure_" + storageKey, snapCiphertext);
+                        } else {
+                            rollback.remove("secure_" + storageKey);
+                        }
+                        if (snapHadFormat) {
+                            rollback.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), snapFormat);
+                        } else {
+                            rollback.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
+                        }
+                        if (snapHadAccessControl) {
+                            rollback.putInt("secure_" + storageKey + "_access_control", snapAccessControl);
+                        } else {
+                            rollback.remove("secure_" + storageKey + "_access_control");
+                        }
+                        if (snapHadValidity) {
+                            rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
+                        } else {
+                            rollback.remove("secure_" + storageKey + "_validity");
+                        }
+                        if (snapHadActiveAlias && snapActiveAlias != null) {
+                            rollback.putString(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey), snapActiveAlias);
+                        } else {
+                            rollback.remove(AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey));
+                        }
+                        rollback.commit();
                         if (encryptResult.pendingKeyRotation) {
                             AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                         }

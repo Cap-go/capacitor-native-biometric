@@ -1,5 +1,6 @@
 package ee.forgr.biometric;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -457,7 +458,7 @@ public class AuthActivity extends AppCompatActivity {
         return SECURE_KEY_PREFIX + server;
     }
 
-    static void purgeCredentialKeystoreAliases(android.content.Context context, String server) {
+    static void purgeCredentialKeystoreAliases(Context context, String server) {
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
@@ -910,7 +911,18 @@ public class AuthActivity extends AppCompatActivity {
 
             int accessControl = getIntent().getIntExtra("accessControl", 2);
 
-            SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
+            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            String snapCiphertext = prefs.getString("secure_" + server, null);
+            String snapAlias = prefs.getString(credentialKeystoreAliasPrefsKey(server), null);
+            boolean snapHadAlias = prefs.contains(credentialKeystoreAliasPrefsKey(server));
+            int snapValidity = prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0);
+            boolean snapHadValidity = prefs.contains("secure_" + server + SECURE_VALIDITY_SUFFIX);
+            int snapAuthScheme = prefs.getInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0);
+            boolean snapHadAuthScheme = prefs.contains("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+            int snapAccessControl = prefs.getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
+            boolean snapHadAccessControl = prefs.contains("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
+
+            SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
             if (pendingCredentialKeyAlias != null) {
                 editor.putString(credentialKeystoreAliasPrefsKey(server), pendingCredentialKeyAlias);
@@ -921,6 +933,33 @@ public class AuthActivity extends AppCompatActivity {
                 editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
             }
             if (!editor.commit()) {
+                SharedPreferences.Editor rollback = prefs.edit();
+                if (snapCiphertext != null) {
+                    rollback.putString("secure_" + server, snapCiphertext);
+                } else {
+                    rollback.remove("secure_" + server);
+                }
+                if (snapHadAlias && snapAlias != null) {
+                    rollback.putString(credentialKeystoreAliasPrefsKey(server), snapAlias);
+                } else {
+                    rollback.remove(credentialKeystoreAliasPrefsKey(server));
+                }
+                if (snapHadValidity) {
+                    rollback.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, snapValidity);
+                } else {
+                    rollback.remove("secure_" + server + SECURE_VALIDITY_SUFFIX);
+                }
+                if (snapHadAuthScheme) {
+                    rollback.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, snapAuthScheme);
+                } else {
+                    rollback.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+                }
+                if (snapHadAccessControl) {
+                    rollback.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, snapAccessControl);
+                } else {
+                    rollback.remove("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
+                }
+                rollback.commit();
                 discardPendingCredentialKey(server);
                 finishActivity("error", 0, "Failed to persist encrypted credentials");
                 return;
