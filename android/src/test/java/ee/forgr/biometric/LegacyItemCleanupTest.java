@@ -264,4 +264,90 @@ public class LegacyItemCleanupTest {
 
         assertEquals("credential-ciphertext", prefs.getString("secure_data_token", null));
     }
+
+    @Test
+    public void ownerMarker_usesOwnNamespaceAndNeverCollidesWithPayloads() {
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_token", "token-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+
+        String marker = LegacyItemCleanup.ownerKey("data_token");
+        assertFalse(marker.startsWith("secure_"));
+        assertFalse(marker.startsWith("data_"));
+        assertFalse(marker.endsWith("-username"));
+        assertFalse(marker.endsWith("-password"));
+        assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(marker, 0));
+    }
+
+    @Test
+    public void payloadNamedLikeOldMarker_isNotOverwrittenByMarker() {
+        // Key "data_token_owner" has its payload at secure_data_token_owner, the name the old marker used.
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_token_owner", "other-key-ciphertext");
+        editor.putString("secure_data_token", "token-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+
+        assertEquals("other-key-ciphertext", prefs.getString("secure_data_token_owner", null));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token_owner", LegacyItemCleanup.OWNER_DATA));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+    }
+
+    @Test
+    public void removingProtected_dropsOwnMarkerButKeepsOtherKeysPayload() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token", "token-ciphertext");
+        seed.putString("secure_data_token_owner", "other-key-ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+
+        assertNull(prefs.getString("secure_data_token", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token")));
+        assertEquals("other-key-ciphertext", prefs.getString("secure_data_token_owner", null));
+    }
+
+    @Test
+    public void removeOwner_removesOnlyMarker() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token_owner", "other-key-ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeOwner(editor, "data_token");
+        editor.commit();
+
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token")));
+        assertEquals("other-key-ciphertext", prefs.getString("secure_data_token_owner", null));
+    }
+
+    @Test
+    public void protectedOwnedByOther_isDetectedOnlyForRecordedOtherOwner() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token", "credential-ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS));
+        // No payload, or a payload without a marker, never blocks key deletion.
+        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_missing", LegacyItemCleanup.OWNER_DATA));
+        prefs.edit().putString("secure_data_legacy", "ciphertext").commit();
+        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_legacy", LegacyItemCleanup.OWNER_DATA));
+    }
+
+    @Test
+    public void protectedOwnedByOther_isFalseForOwnProtectedEntry() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token", "data-ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+
+        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+    }
 }

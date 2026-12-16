@@ -17,8 +17,14 @@ final class LegacyItemCleanup {
     private static final String SECURE_PREFIX = "secure_";
     private static final String USERNAME_SUFFIX = "-username";
     private static final String PASSWORD_SUFFIX = "-password";
-    private static final String OWNER_SUFFIX = "_owner";
-    private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format", OWNER_SUFFIX };
+    /**
+     * Owner markers live under their own names, `owner_<key>_marker`. No other entry can have such a name:
+     * payloads and their metadata start with `secure_`, plain data starts with `data_`, and plain credentials
+     * end in `-username` or `-password`. A payload stored under any key can therefore never overwrite a marker.
+     */
+    private static final String OWNER_PREFIX = "owner_";
+    private static final String OWNER_SUFFIX = "_marker";
+    private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format" };
 
     /** Owner recorded next to each protected entry, because credentials and data share the `secure_` names. */
     static final int OWNER_CREDENTIALS = 1;
@@ -89,6 +95,7 @@ final class LegacyItemCleanup {
         }
         java.util.Map<String, ?> all = prefs.getAll();
         editor.remove("secure_" + key);
+        removeOwner(editor, key);
         for (String suffix : PROTECTED_METADATA_SUFFIXES) {
             String name = "secure_" + key + suffix;
             Object value = all.get(name);
@@ -108,19 +115,37 @@ final class LegacyItemCleanup {
         if (!(all.get(name) instanceof String) || hasCredentialSibling(prefs, name)) {
             return false;
         }
-        Object recorded = all.get(name + OWNER_SUFFIX);
+        Object recorded = all.get(ownerKey(key));
         // Entries written before the owner was recorded belong to whoever reads them.
         return !(recorded instanceof Integer) || (Integer) recorded == owner;
     }
 
+    /**
+     * True when a protected payload for `key` exists and was recorded for the other kind of entry. Its
+     * Keystore keys are still needed to decrypt it, so a plain write of `owner` must not delete them.
+     */
+    static boolean isProtectedOwnedByOther(SharedPreferences prefs, String key, int owner) {
+        java.util.Map<String, ?> all = prefs.getAll();
+        String name = SECURE_PREFIX + key;
+        if (!(all.get(name) instanceof String) || hasCredentialSibling(prefs, name)) {
+            return false;
+        }
+        Object recorded = all.get(ownerKey(key));
+        return recorded instanceof Integer && (Integer) recorded != owner;
+    }
+
+    static String ownerKey(String key) {
+        return OWNER_PREFIX + key + OWNER_SUFFIX;
+    }
+
     /** Queues the owner marker on an editor that writes the protected entry. */
     static void markOwner(SharedPreferences.Editor editor, String key, int owner) {
-        editor.putInt(SECURE_PREFIX + key + OWNER_SUFFIX, owner);
+        editor.putInt(ownerKey(key), owner);
     }
 
     /** Queues removal of the owner marker, for delete paths. */
     static void removeOwner(SharedPreferences.Editor editor, String key) {
-        editor.remove(SECURE_PREFIX + key + OWNER_SUFFIX);
+        editor.remove(ownerKey(key));
     }
 
     /**

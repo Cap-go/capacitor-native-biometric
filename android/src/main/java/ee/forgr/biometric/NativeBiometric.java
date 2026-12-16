@@ -430,11 +430,13 @@ public class NativeBiometric extends Plugin {
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
                 boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(KEY_ALIAS);
+                boolean keepKeys =
+                    !replaceProtected || LegacyItemCleanup.isProtectedOwnedByOther(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
                 if (replaceProtected) {
                     LegacyItemCleanup.removeProtected(prefs, editor, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
                 }
                 editor.apply();
-                if (replaceProtected) {
+                if (!keepKeys) {
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), KEY_ALIAS);
                 }
                 call.resolve();
@@ -701,10 +703,13 @@ public class NativeBiometric extends Plugin {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
+                boolean keepKeys = LegacyItemCleanup.isProtectedOwnedByOther(prefs, storageKey, LegacyItemCleanup.OWNER_DATA);
                 LegacyItemCleanup.removeProtected(prefs, editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                 editor.apply();
-                AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
-                AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
+                if (!keepKeys) {
+                    AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                    AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
+                }
                 call.resolve();
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save data", e);
