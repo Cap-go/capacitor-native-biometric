@@ -206,4 +206,24 @@ public class LegacyItemCleanupTest {
         assertTrue(LegacyItemCleanup.isCredentialServerAmbiguous("data_token"));
         assertFalse(LegacyItemCleanup.isCredentialServerAmbiguous("example.com"));
     }
+
+    @Test
+    public void read_ignoresPlainCredentialsOfSecurePrefixedServer() {
+        prefs
+            .edit()
+            .putString("example.com-username-username", "u1")
+            .putString("example.com-username-password", "p1")
+            .putString("secure_example.com-username", "u2")
+            .putString("secure_example.com-password", "p2")
+            .commit();
+
+        assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com-username"));
+        assertEquals("u1", prefs.getString("example.com-username-username", null));
+        assertEquals("p1", prefs.getString("example.com-username-password", null));
+    }
+
+    @Test
+    public void securePrefixedCredentialServer_isAmbiguous() {
+        assertTrue(LegacyItemCleanup.isCredentialServerAmbiguous("secure_example.com"));
+    }
 }

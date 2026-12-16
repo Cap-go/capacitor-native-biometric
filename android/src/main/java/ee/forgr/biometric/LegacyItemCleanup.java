@@ -14,6 +14,7 @@ import android.content.SharedPreferences;
 final class LegacyItemCleanup {
 
     private static final String DATA_KEY_PREFIX = "data_";
+    private static final String SECURE_PREFIX = "secure_";
     private static final String USERNAME_SUFFIX = "-username";
     private static final String PASSWORD_SUFFIX = "-password";
     private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format" };
@@ -28,9 +29,23 @@ final class LegacyItemCleanup {
         return server + PASSWORD_SUFFIX;
     }
 
-    /** Credential servers starting with `data_` can collide with data entries, so they are left alone. */
+    /**
+     * Credential servers starting with `data_` can collide with data entries, and servers starting with
+     * `secure_` can collide with protected entries, so they are left alone.
+     */
     static boolean isCredentialServerAmbiguous(String server) {
-        return server.startsWith(DATA_KEY_PREFIX);
+        return server.startsWith(DATA_KEY_PREFIX) || server.startsWith(SECURE_PREFIX);
+    }
+
+    /** True when `name` ends in `-username` or `-password` and the matching sibling entry exists. */
+    static boolean hasCredentialSibling(SharedPreferences prefs, String name) {
+        if (name.endsWith(USERNAME_SUFFIX)) {
+            return prefs.contains(credentialPasswordKey(name.substring(0, name.length() - USERNAME_SUFFIX.length())));
+        }
+        if (name.endsWith(PASSWORD_SUFFIX)) {
+            return prefs.contains(credentialUsernameKey(name.substring(0, name.length() - PASSWORD_SUFFIX.length())));
+        }
+        return false;
     }
 
     /**
@@ -38,15 +53,7 @@ final class LegacyItemCleanup {
      * `data_accounts` when its `-password` sibling exists. In that case the entry is left alone.
      */
     static boolean isDataKeyAmbiguous(SharedPreferences prefs, String storageKey) {
-        if (storageKey.endsWith(USERNAME_SUFFIX)) {
-            String server = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length());
-            return prefs.contains(credentialPasswordKey(server));
-        }
-        if (storageKey.endsWith(PASSWORD_SUFFIX)) {
-            String server = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length());
-            return prefs.contains(credentialUsernameKey(server));
-        }
-        return false;
+        return hasCredentialSibling(prefs, storageKey);
     }
 
     /** Queues removal of the plain credential entries on an editor that also writes the protected entry. */
@@ -73,7 +80,7 @@ final class LegacyItemCleanup {
      */
     static void removeProtected(SharedPreferences prefs, SharedPreferences.Editor editor, String key) {
         java.util.Map<String, ?> all = prefs.getAll();
-        if (all.get("secure_" + key) instanceof String) {
+        if (hasProtected(prefs, key)) {
             editor.remove("secure_" + key);
         }
         for (String suffix : PROTECTED_METADATA_SUFFIXES) {
@@ -85,8 +92,13 @@ final class LegacyItemCleanup {
         }
     }
 
+    /**
+     * True when `secure_<key>` holds a protected payload. A string there that is one half of a plain
+     * credential pair (for example `secure_example.com-username` of server `secure_example.com`) is not counted.
+     */
     static boolean hasProtected(SharedPreferences prefs, String key) {
-        return prefs.getAll().get("secure_" + key) instanceof String;
+        String name = SECURE_PREFIX + key;
+        return prefs.getAll().get(name) instanceof String && !hasCredentialSibling(prefs, name);
     }
 
     /**
