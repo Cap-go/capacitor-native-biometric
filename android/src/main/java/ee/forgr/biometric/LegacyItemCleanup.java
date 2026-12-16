@@ -17,7 +17,12 @@ final class LegacyItemCleanup {
     private static final String SECURE_PREFIX = "secure_";
     private static final String USERNAME_SUFFIX = "-username";
     private static final String PASSWORD_SUFFIX = "-password";
-    private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format" };
+    private static final String OWNER_SUFFIX = "_owner";
+    private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format", OWNER_SUFFIX };
+
+    /** Owner recorded next to each protected entry, because credentials and data share the `secure_` names. */
+    static final int OWNER_CREDENTIALS = 1;
+    static final int OWNER_DATA = 2;
 
     private LegacyItemCleanup() {}
 
@@ -78,11 +83,12 @@ final class LegacyItemCleanup {
      * The payload is a string and its metadata entries are numbers, so a string stored under a
      * metadata-like name (another key's payload, such as `secure_<key>_validity`) is kept.
      */
-    static void removeProtected(SharedPreferences prefs, SharedPreferences.Editor editor, String key) {
-        java.util.Map<String, ?> all = prefs.getAll();
-        if (hasProtected(prefs, key)) {
-            editor.remove("secure_" + key);
+    static void removeProtected(SharedPreferences prefs, SharedPreferences.Editor editor, String key, int owner) {
+        if (!hasProtected(prefs, key, owner)) {
+            return;
         }
+        java.util.Map<String, ?> all = prefs.getAll();
+        editor.remove("secure_" + key);
         for (String suffix : PROTECTED_METADATA_SUFFIXES) {
             String name = "secure_" + key + suffix;
             Object value = all.get(name);
@@ -96,9 +102,25 @@ final class LegacyItemCleanup {
      * True when `secure_<key>` holds a protected payload. A string there that is one half of a plain
      * credential pair (for example `secure_example.com-username` of server `secure_example.com`) is not counted.
      */
-    static boolean hasProtected(SharedPreferences prefs, String key) {
+    static boolean hasProtected(SharedPreferences prefs, String key, int owner) {
         String name = SECURE_PREFIX + key;
-        return prefs.getAll().get(name) instanceof String && !hasCredentialSibling(prefs, name);
+        java.util.Map<String, ?> all = prefs.getAll();
+        if (!(all.get(name) instanceof String) || hasCredentialSibling(prefs, name)) {
+            return false;
+        }
+        Object recorded = all.get(name + OWNER_SUFFIX);
+        // Entries written before the owner was recorded belong to whoever reads them.
+        return !(recorded instanceof Integer) || (Integer) recorded == owner;
+    }
+
+    /** Queues the owner marker on an editor that writes the protected entry. */
+    static void markOwner(SharedPreferences.Editor editor, String key, int owner) {
+        editor.putInt(SECURE_PREFIX + key + OWNER_SUFFIX, owner);
+    }
+
+    /** Queues removal of the owner marker, for delete paths. */
+    static void removeOwner(SharedPreferences.Editor editor, String key) {
+        editor.remove(SECURE_PREFIX + key + OWNER_SUFFIX);
     }
 
     /**
@@ -107,7 +129,7 @@ final class LegacyItemCleanup {
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropCredentialsIfProtected(SharedPreferences prefs, String server) {
-        if (isCredentialServerAmbiguous(server) || !hasProtected(prefs, server)) {
+        if (isCredentialServerAmbiguous(server) || !hasProtected(prefs, server, OWNER_CREDENTIALS)) {
             return false;
         }
         SharedPreferences.Editor editor = prefs.edit();
@@ -122,7 +144,7 @@ final class LegacyItemCleanup {
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropDataIfProtected(SharedPreferences prefs, String storageKey) {
-        if (isDataKeyAmbiguous(prefs, storageKey) || !hasProtected(prefs, storageKey)) {
+        if (isDataKeyAmbiguous(prefs, storageKey) || !hasProtected(prefs, storageKey, OWNER_DATA)) {
             return false;
         }
         SharedPreferences.Editor editor = prefs.edit();

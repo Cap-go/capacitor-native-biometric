@@ -696,8 +696,10 @@ public class AuthActivity extends AppCompatActivity {
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
             if ("setSecureData".equals(mode)) {
+                LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_DATA);
                 LegacyItemCleanup.removeData(prefs, editor, server);
             } else {
+                LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
                 LegacyItemCleanup.removeCredentials(editor, server);
             }
             editor.apply();

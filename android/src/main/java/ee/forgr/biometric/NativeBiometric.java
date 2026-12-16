@@ -431,7 +431,7 @@ public class NativeBiometric extends Plugin {
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
                 boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(KEY_ALIAS);
                 if (replaceProtected) {
-                    LegacyItemCleanup.removeProtected(prefs, editor, KEY_ALIAS);
+                    LegacyItemCleanup.removeProtected(prefs, editor, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
                 }
                 editor.apply();
                 if (replaceProtected) {
@@ -581,6 +581,7 @@ public class NativeBiometric extends Plugin {
                 editor.remove("secure_" + KEY_ALIAS + "_validity");
                 editor.remove("secure_" + KEY_ALIAS + "_auth_scheme");
                 editor.remove("secure_" + KEY_ALIAS + "_access_control");
+                LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
                 editor.apply();
 
                 try {
@@ -679,6 +680,7 @@ public class NativeBiometric extends Plugin {
                         .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
                         .edit();
                     editor.putString("secure_" + storageKey, encoded);
+                    LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
@@ -699,7 +701,7 @@ public class NativeBiometric extends Plugin {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
-                LegacyItemCleanup.removeProtected(prefs, editor, storageKey);
+                LegacyItemCleanup.removeProtected(prefs, editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                 editor.apply();
                 AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
                 AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
@@ -793,6 +795,7 @@ public class NativeBiometric extends Plugin {
             editor.remove("secure_" + storageKey + "_validity");
             editor.remove("secure_" + storageKey + "_auth_scheme");
             editor.remove("secure_" + storageKey + "_access_control");
+            LegacyItemCleanup.removeOwner(editor, storageKey);
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
             editor.apply();
 

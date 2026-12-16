@@ -58,7 +58,7 @@ public class LegacyItemCleanupTest {
         prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
 
         // The protected write failed, so the editor is never committed and cleanup is never queued.
-        assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com"));
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS));
         assertNotNull(prefs.getString("example.com-username", null));
         assertNull(prefs.getString("secure_example.com", null));
     }
@@ -132,7 +132,7 @@ public class LegacyItemCleanupTest {
 
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("example.com-username", "u2");
-        LegacyItemCleanup.removeProtected(prefs, editor, "example.com");
+        LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
         editor.commit();
 
         assertEquals("u2", prefs.getString("example.com-username", null));
@@ -193,7 +193,7 @@ public class LegacyItemCleanupTest {
             .commit();
 
         SharedPreferences.Editor editor = prefs.edit();
-        LegacyItemCleanup.removeProtected(prefs, editor, "data_token");
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
         editor.commit();
 
         assertNull(prefs.getString("secure_data_token", null));
@@ -225,5 +225,43 @@ public class LegacyItemCleanupTest {
     @Test
     public void securePrefixedCredentialServer_isAmbiguous() {
         assertTrue(LegacyItemCleanup.isCredentialServerAmbiguous("secure_example.com"));
+    }
+
+    @Test
+    public void dataRead_keepsPlainDataWhenProtectedEntryBelongsToCredentials() {
+        prefs.edit().putString("data_token", "plain").commit();
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_token", "credential-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+        assertEquals("plain", prefs.getString("data_token", null));
+    }
+
+    @Test
+    public void dataRead_removesPlainDataWhenProtectedEntryBelongsToData() {
+        prefs.edit().putString("data_token", "plain").commit();
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+        assertNull(prefs.getString("data_token", null));
+    }
+
+    @Test
+    public void plainWrite_keepsProtectedEntryOwnedByOtherKind() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token", "credential-ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+
+        assertEquals("credential-ciphertext", prefs.getString("secure_data_token", null));
     }
 }
