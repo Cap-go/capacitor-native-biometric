@@ -410,7 +410,7 @@ public class LegacyItemCleanupTest {
 
         assertTrue(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, "NativeBiometricSecure_example.com"));
         assertFalse(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, "NativeBiometricSecure_other.com"));
-        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, "NativeBiometricSecure_example.com"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, "example.com", "NativeBiometricSecure_example.com"));
     }
 
     @Test
@@ -418,7 +418,7 @@ public class LegacyItemCleanupTest {
         prefs.edit().putString("NativeBiometricAsymmetric_data_token-password", "p").commit();
 
         assertTrue(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, "NativeBiometricAsymmetric_data_token"));
-        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, "NativeBiometricAsymmetric_data_token"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, "data_token", "NativeBiometricAsymmetric_data_token"));
     }
 
     @Test
@@ -429,7 +429,7 @@ public class LegacyItemCleanupTest {
         boolean owned = LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
 
         assertFalse(owned);
-        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_example.com"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "example.com", "NativeBiometricSecure_example.com"));
     }
 
     @Test
@@ -442,7 +442,7 @@ public class LegacyItemCleanupTest {
         boolean owned = LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA);
 
         assertTrue(owned);
-        assertTrue(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_data_token"));
+        assertTrue(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "data_token", "NativeBiometricSecure_data_token"));
     }
 
     @Test
@@ -457,7 +457,9 @@ public class LegacyItemCleanupTest {
         boolean owned = LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA);
 
         assertFalse(owned);
-        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_data_token-username"));
+        assertFalse(
+            LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "data_token-username", "NativeBiometricSecure_data_token-username")
+        );
     }
 
     @Test
@@ -467,7 +469,76 @@ public class LegacyItemCleanupTest {
         boolean owned = LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA);
 
         assertFalse(owned);
-        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_data_token"));
-        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricAsymmetric_data_token"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "data_token", "NativeBiometricSecure_data_token"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "data_token", "NativeBiometricAsymmetric_data_token"));
+    }
+
+    @Test
+    public void pendingProtectedWrite_blocksAliasDeletionUntilItEnds() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_example.com", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+        boolean owned = LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        LegacyItemCleanup.beginProtectedWrite("example.com");
+        LegacyItemCleanup.beginProtectedWrite("example.com");
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "example.com", "NativeBiometricSecure_example.com"));
+        LegacyItemCleanup.endProtectedWrite("example.com");
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "example.com", "NativeBiometricSecure_example.com"));
+        LegacyItemCleanup.endProtectedWrite("example.com");
+
+        assertTrue(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "example.com", "NativeBiometricSecure_example.com"));
+    }
+
+    @Test
+    public void pendingProtectedWrite_isPerKey() {
+        LegacyItemCleanup.beginProtectedWrite("example.com");
+        try {
+            assertTrue(LegacyItemCleanup.isProtectedWritePending("example.com"));
+            assertFalse(LegacyItemCleanup.isProtectedWritePending("other.com"));
+            assertFalse(LegacyItemCleanup.isProtectedWritePending(null));
+        } finally {
+            LegacyItemCleanup.endProtectedWrite("example.com");
+        }
+        assertFalse(LegacyItemCleanup.isProtectedWritePending("example.com"));
+    }
+
+    @Test
+    public void plainCredentialOverwritingProtectedPayloadName_dropsTheStaleOwnerMarker() {
+        // 1. Protected write for server example.com-username records a marker for key example.com-username.
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_example.com-username", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "example.com-username", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        // 2. A plain write for server secure_example.com overwrites that payload name with its username.
+        SharedPreferences.Editor plain = prefs.edit();
+        plain.putString("secure_example.com-username", "plain-username-of-other-server");
+        LegacyItemCleanup.invalidateDisplacedOwner(plain, "secure_example.com-username");
+        plain.putString("secure_example.com-password", "plain-password-of-other-server");
+        LegacyItemCleanup.invalidateDisplacedOwner(plain, "secure_example.com-password");
+        plain.commit();
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("example.com-username")));
+
+        // 3. A plain write for server example.com-username must not remove the other server's username.
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "example.com-username", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+
+        assertEquals("plain-username-of-other-server", prefs.getString("secure_example.com-username", null));
+    }
+
+    @Test
+    public void invalidateDisplacedOwner_ignoresNamesWithoutSecurePrefix() {
+        SharedPreferences.Editor seed = prefs.edit();
+        LegacyItemCleanup.markOwner(seed, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.invalidateDisplacedOwner(editor, "example.com-username");
+        editor.commit();
+
+        assertTrue(prefs.contains(LegacyItemCleanup.ownerKey("example.com")));
     }
 }

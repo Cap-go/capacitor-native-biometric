@@ -297,7 +297,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         do {
             try deleteCredentialsFromKeychain(server)
-            try deleteProtectedCredentials(server)
+            // An explicit delete for this server also removes untagged protected items of older versions.
+            try deleteProtectedCredentials(server, includeAmbiguous: true)
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -682,7 +683,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         var obj = JSObject()
-        obj["isSaved"] = checkCredentialsExist(server) || checkProtectedCredentialsExist(server)
+        obj["isSaved"] = checkCredentialsExist(server) || checkProtectedCredentialsExist(server, includeAmbiguous: true)
         call.resolve(obj)
     }
 
@@ -695,17 +696,18 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return status == errSecSuccess
     }
 
-    func checkProtectedCredentialsExist(_ server: String) -> Bool {
+    func checkProtectedCredentialsExist(_ server: String, includeAmbiguous: Bool = false) -> Bool {
         // Under a data service name only protected credential items count, not data.
         if isReservedKeychainService(server) {
-            return !protectedCredentialAccounts(server).isEmpty
+            return !protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous).isEmpty
         }
         return KeychainExistenceCheck.protectedItemExists(service: server)
     }
 
-    /// Accounts of the protected credential items stored under a data service name. That is the items tagged as
-    /// credentials and the untagged protected items that older versions wrote. Data items are never included.
-    func protectedCredentialAccounts(_ service: String) -> [String] {
+    /// Accounts of the protected credential items stored under a service. Under a data service name that is the items
+    /// tagged as credentials, plus the untagged protected items of older versions when includeAmbiguous is set. Those
+    /// can be credentials or data, so implicit cleanup never includes them. Data tagged items are never included.
+    func protectedCredentialAccounts(_ service: String, includeAmbiguous: Bool = false) -> [String] {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
@@ -718,8 +720,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let items = result as? [[String: Any]] else { return [] }
+        let reserved = isReservedKeychainService(service)
         return items
-            .filter { KeychainItemOwner.isProtectedCredentialItem(attributes: $0) }
+            .filter { !reserved || KeychainItemOwner.isProtectedCredentialItem(attributes: $0, includeAmbiguous: includeAmbiguous) }
             .compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
@@ -754,12 +757,38 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
 
+    /// Writes protected credentials so that they are the only protected credentials of the server. When an item already
+    /// sits at this exact server and account, it is replaced, unless it is tagged as data: then the write fails with
+    /// duplicateItem and the data stays. Untagged items of older versions at that exact slot are replaced because the
+    /// caller targets that server and account explicitly. Other accounts of the server are removed after the add, so
+    /// the lookup by server finds the new credentials, and an add that fails leaves the old ones in place.
     func storeProtectedCredentialsReplacingExisting(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
         do {
             try storeProtectedCredentials(credentials, server, accessControl)
         } catch KeychainError.duplicateItem {
-            try deleteProtectedCredentials(server)
+            let slotHoldsData = KeychainExistenceCheck.protectedItemExists(
+                service: server,
+                account: credentials.username,
+                generic: KeychainItemOwner.dataTag
+            )
+            guard !slotHoldsData else { throw KeychainError.duplicateItem }
+            try deleteProtectedCredentialItem(service: server, account: credentials.username)
             try storeProtectedCredentials(credentials, server, accessControl)
+        }
+        for account in protectedCredentialAccounts(server) where account != credentials.username {
+            try deleteProtectedCredentialItem(service: server, account: account)
+        }
+    }
+
+    private func deleteProtectedCredentialItem(service: String, account: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.unhandledError(status: status)
         }
     }
 
@@ -781,19 +810,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try deleteProtectedCredentials(server)
     }
 
-    func deleteProtectedCredentials(_ server: String) throws {
+    /// Implicit cleanups call this without includeAmbiguous, so under a data service name they only remove items tagged
+    /// as credentials. An explicit deleteCredentials passes includeAmbiguous to also remove untagged protected items of
+    /// older versions, as the previous release did for everything under the service. Data tagged items are never removed.
+    func deleteProtectedCredentials(_ server: String, includeAmbiguous: Bool = false) throws {
         // Under a data service name only protected credential items are removed, one account at a time.
         if isReservedKeychainService(server) {
-            for account in protectedCredentialAccounts(server) {
-                let accountQuery: [String: Any] = [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: server,
-                    kSecAttrAccount as String: account
-                ]
-                let accountStatus = SecItemDelete(accountQuery as CFDictionary)
-                guard accountStatus == errSecSuccess || accountStatus == errSecItemNotFound else {
-                    throw KeychainError.unhandledError(status: accountStatus)
-                }
+            for account in protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous) {
+                try deleteProtectedCredentialItem(service: server, account: account)
             }
             return
         }

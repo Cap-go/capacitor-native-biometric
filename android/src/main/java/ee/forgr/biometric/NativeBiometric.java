@@ -428,7 +428,9 @@ public class NativeBiometric extends Plugin {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
+                LegacyItemCleanup.invalidateDisplacedOwner(editor, KEY_ALIAS + "-username");
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
+                LegacyItemCleanup.invalidateDisplacedOwner(editor, KEY_ALIAS + "-password");
                 boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(KEY_ALIAS);
                 boolean ownedProtected =
                     replaceProtected && LegacyItemCleanup.hasProtected(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
@@ -440,6 +442,7 @@ public class NativeBiometric extends Plugin {
                     LegacyItemCleanup.shouldDeleteKeystoreAlias(
                         prefs,
                         ownedProtected,
+                        KEY_ALIAS,
                         AsymmetricSecureDataHelper.symmetricLegacyAlias(KEY_ALIAS)
                     )
                 ) {
@@ -715,6 +718,7 @@ public class NativeBiometric extends Plugin {
                     LegacyItemCleanup.shouldDeleteKeystoreAlias(
                         prefs,
                         ownedProtected,
+                        storageKey,
                         AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey)
                     )
                 ) {
@@ -724,6 +728,7 @@ public class NativeBiometric extends Plugin {
                     LegacyItemCleanup.shouldDeleteKeystoreAlias(
                         prefs,
                         ownedProtected,
+                        storageKey,
                         AsymmetricSecureDataHelper.asymmetricAlias(storageKey)
                     )
                 ) {

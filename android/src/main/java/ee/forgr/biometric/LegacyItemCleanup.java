@@ -138,8 +138,30 @@ final class LegacyItemCleanup {
      * Whether a Keystore alias of a replaced protected entry may be deleted. It needs proof that the protected entry
      * belonged to the caller (checked before the edit is applied), and no plain credentials may use the same alias.
      */
-    static boolean shouldDeleteKeystoreAlias(SharedPreferences prefs, boolean ownedProtectedEntry, String alias) {
-        return ownedProtectedEntry && !isAliasUsedByPlainCredentials(prefs, alias);
+    static boolean shouldDeleteKeystoreAlias(SharedPreferences prefs, boolean ownedProtectedEntry, String key, String alias) {
+        return ownedProtectedEntry && !isProtectedWritePending(key) && !isAliasUsedByPlainCredentials(prefs, alias);
+    }
+
+    private static final java.util.Map<String, Integer> PENDING_PROTECTED_WRITES = new java.util.HashMap<>();
+
+    /** Marks a protected write for the key as in progress, so plain writes keep the key it is about to use. */
+    static synchronized void beginProtectedWrite(String key) {
+        Integer count = PENDING_PROTECTED_WRITES.get(key);
+        PENDING_PROTECTED_WRITES.put(key, count == null ? 1 : count + 1);
+    }
+
+    /** Marks a protected write for the key as finished, whether it committed or not. */
+    static synchronized void endProtectedWrite(String key) {
+        Integer count = PENDING_PROTECTED_WRITES.get(key);
+        if (count == null || count <= 1) {
+            PENDING_PROTECTED_WRITES.remove(key);
+        } else {
+            PENDING_PROTECTED_WRITES.put(key, count - 1);
+        }
+    }
+
+    static synchronized boolean isProtectedWritePending(String key) {
+        return key != null && PENDING_PROTECTED_WRITES.containsKey(key);
     }
 
     static String ownerKey(String key) {
@@ -149,6 +171,17 @@ final class LegacyItemCleanup {
     /** Queues the owner marker on an editor that writes the protected entry. */
     static void markOwner(SharedPreferences.Editor editor, String key, int owner) {
         editor.putInt(ownerKey(key), owner);
+    }
+
+    /**
+     * Queues removal of the owner marker of the key whose protected payload a plain credential entry replaces.
+     * A plain credential field such as secure_example.com-username has the same name as that payload, so the old
+     * marker would make a later cleanup treat the plain value as the protected payload.
+     */
+    static void invalidateDisplacedOwner(SharedPreferences.Editor editor, String plainName) {
+        if (plainName.startsWith(SECURE_PREFIX)) {
+            editor.remove(ownerKey(plainName.substring(SECURE_PREFIX.length())));
+        }
     }
 
     /** Queues removal of the owner marker, for delete paths. */

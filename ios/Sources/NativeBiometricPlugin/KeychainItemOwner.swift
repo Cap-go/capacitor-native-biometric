@@ -44,11 +44,19 @@ enum KeychainItemOwner {
     }
 
     /// Whether the keychain item that the attributes describe is a protected credential stored under a data service name.
-    /// Items tagged as credentials are. Items tagged as data are not. Untagged items come from older versions: protected
-    /// items are always stored as kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, plain data uses the default.
-    static func isProtectedCredentialItem(attributes: [String: Any]) -> Bool {
+    /// Items tagged as credentials are. Items tagged as data are not. Untagged protected items come from older versions
+    /// and are ambiguous: protected credentials and protected data both used the same accessibility, so accessibility
+    /// does not prove the kind. They only count when the caller opts in with includeAmbiguous, which explicit deletes do.
+    static func isProtectedCredentialItem(attributes: [String: Any], includeAmbiguous: Bool = false) -> Bool {
         if isTagged(attributes: attributes, tag: credentialsTag) { return true }
         if isTagged(attributes: attributes, tag: dataTag) { return false }
+        guard includeAmbiguous else { return false }
+        return isUntaggedProtectedItem(attributes: attributes)
+    }
+
+    /// An item without an owner tag that is stored like protected items of older versions.
+    static func isUntaggedProtectedItem(attributes: [String: Any]) -> Bool {
+        if isTagged(attributes: attributes, tag: credentialsTag) || isTagged(attributes: attributes, tag: dataTag) { return false }
         let accessible = attributes[kSecAttrAccessible as String] as? String
         return accessible == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
     }

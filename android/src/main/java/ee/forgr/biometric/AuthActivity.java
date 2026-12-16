@@ -78,6 +78,17 @@ public class AuthActivity extends AppCompatActivity {
         return "getSecureCredentials".equals(mode) || "getSecureData".equals(mode);
     }
 
+    private String pendingProtectedWriteKey;
+
+    @Override
+    protected void onDestroy() {
+        if (pendingProtectedWriteKey != null) {
+            LegacyItemCleanup.endProtectedWrite(pendingProtectedWriteKey);
+            pendingProtectedWriteKey = null;
+        }
+        super.onDestroy();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -90,6 +101,10 @@ public class AuthActivity extends AppCompatActivity {
         maxAttempts = Math.max(1, Math.min(5, rawMaxAttempts));
 
         String server = getIntent().getStringExtra("server");
+        if (server != null && ("setSecureCredentials".equals(mode) || "setSecureData".equals(mode))) {
+            pendingProtectedWriteKey = server;
+            LegacyItemCleanup.beginProtectedWrite(server);
+        }
         if ("setSecureCredentials".equals(mode) || "setSecureData".equals(mode)) {
             // Not yet persisted — this call establishes the mode for the alias.
             authValidityDuration = Math.max(0, getIntent().getIntExtra("authValidityDuration", 0));
