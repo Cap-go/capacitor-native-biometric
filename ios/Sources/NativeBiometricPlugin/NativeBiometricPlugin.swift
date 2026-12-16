@@ -516,8 +516,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Removes the plain data item, but only when it is data. Items tagged as credentials are left alone, and so are
-    /// untagged items that need authentication to read: those are protected credentials of a server named like the
-    /// data service written by an older version, while plain data of older versions reads without a prompt.
+    /// untagged items stored with the accessibility of protected items: those are protected credentials of a server
+    /// named like the data service written by an older version. Plain data of older versions uses the default.
     func deleteDataFromKeychain(_ key: String) throws {
         let credentialsTagged = KeychainExistenceCheck.protectedItemExists(
             service: dataService,
@@ -529,11 +529,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             account: dataAccount(key),
             generic: KeychainItemOwner.dataTag
         )
-        let readStatus = (credentialsTagged || dataTagged) ? errSecSuccess : plainReadStatus(service: dataService, account: dataAccount(key))
+        var lookup: (status: OSStatus, accessible: String?) = (errSecItemNotFound, nil)
+        if !credentialsTagged && !dataTagged {
+            lookup = itemAccessibility(service: dataService, account: dataAccount(key))
+        }
         guard KeychainItemOwner.shouldDeletePlainData(
             credentialsTagged: credentialsTagged,
             dataTagged: dataTagged,
-            readStatus: readStatus
+            lookupStatus: lookup.status,
+            accessible: lookup.accessible
         ) else { return }
 
         let query: [String: Any] = [
@@ -548,8 +552,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Status of reading the item without showing any prompt. Items with access control cannot be read this way.
-    private func plainReadStatus(service: String, account: String) -> OSStatus {
+    /// Looks up the accessibility attribute of an item without reading its value, so no prompt is shown.
+    private func itemAccessibility(service: String, account: String) -> (status: OSStatus, accessible: String?) {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
@@ -557,10 +561,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnData as String: true,
+            kSecReturnAttributes as String: true,
             kSecUseAuthenticationContext as String: context
         ]
-        return SecItemCopyMatching(query as CFDictionary, nil)
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let accessible = (item as? [String: Any])?[kSecAttrAccessible as String] as? String
+        return (status, accessible)
     }
 
     func storeProtectedData(_ value: String, _ key: String, _ accessControl: Int) throws {

@@ -32,12 +32,14 @@ enum KeychainItemOwner {
     /// Whether cleanup may delete the plain item stored under a data service name.
     /// - credentialsTagged: the item was written as protected credentials, so it is never data.
     /// - dataTagged: the item was written as data.
-    /// - readStatus: result of reading an untagged item without a prompt. Plain data from older versions reads fine
-    ///   (errSecSuccess). Access-controlled items, such as protected credentials from older versions, do not, and
-    ///   an absent item has nothing to delete. Anything else is ambiguous and is kept.
-    static func shouldDeletePlainData(credentialsTagged: Bool, dataTagged: Bool, readStatus: OSStatus) -> Bool {
+    /// - lookupStatus and accessible: attribute lookup of an untagged item. Plain data is stored with the default
+    ///   accessibility, while protected items (credentials of a server named like the data service, from older
+    ///   versions) are always stored as kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, so those are kept. An absent
+    ///   item has nothing to delete, and a failed lookup is ambiguous, so it is kept too.
+    static func shouldDeletePlainData(credentialsTagged: Bool, dataTagged: Bool, lookupStatus: OSStatus, accessible: String?) -> Bool {
         if credentialsTagged { return false }
         if dataTagged { return true }
-        return readStatus == errSecSuccess
+        guard lookupStatus == errSecSuccess, let accessible = accessible else { return false }
+        return accessible != (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
     }
 }

@@ -46,29 +46,32 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertNil(untagged[kSecAttrGeneric as String])
     }
 
+    private let defaultAccessible = kSecAttrAccessibleWhenUnlocked as String
+    private let protectedAccessible = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String
+
     func testPlainDataCleanupKeepsCredentialsTaggedItems() {
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: false, readStatus: errSecSuccess))
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: true, readStatus: errSecSuccess))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: false, lookupStatus: errSecSuccess, accessible: defaultAccessible))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: true, lookupStatus: errSecSuccess, accessible: defaultAccessible))
     }
 
     func testPlainDataCleanupRemovesDataTaggedItems() {
-        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: true, readStatus: errSecSuccess))
+        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: true, lookupStatus: errSecItemNotFound, accessible: nil))
     }
 
-    func testPlainDataCleanupRemovesUntaggedItemsThatReadWithoutPrompt() {
+    func testPlainDataCleanupRemovesUntaggedItemsWithDefaultAccessibility() {
         // Plain data written by an older version.
-        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecSuccess))
+        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: defaultAccessible))
     }
 
-    func testPlainDataCleanupKeepsUntaggedItemsThatNeedAuthentication() {
+    func testPlainDataCleanupKeepsUntaggedItemsStoredLikeProtectedItems() {
         // Protected credentials of a server named like the data service, written by an older version.
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecInteractionNotAllowed))
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecAuthFailed))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: protectedAccessible))
     }
 
-    func testPlainDataCleanupHasNothingToDeleteWhenAbsentOrUnreadable() {
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecItemNotFound))
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecMissingEntitlement))
+    func testPlainDataCleanupKeepsItemsWhoseLookupFails() {
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecItemNotFound, accessible: nil))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecInteractionNotAllowed, accessible: nil))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: nil))
     }
 
     func testReservedCredentialServersAreNotMatchedAsData() {
@@ -188,6 +191,35 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.deleteDataFromKeychain(key)
 
         XCTAssertTrue(exists(service: plainService, tag: KeychainItemOwner.credentialsTag))
+    }
+
+    func testPlainDataCleanupKeepsUntaggedProtectedCredentialsFromOlderVersions() throws {
+        // Same shape as protected credentials of a server named CapgoNativeBiometricData written by an older version:
+        // untagged, biometric access control, accessible only when a passcode is set.
+        guard let access = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+            .biometryAny,
+            nil
+        ) else {
+            return XCTFail("Could not create access control")
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: plainService,
+            kSecAttrAccount as String: key,
+            kSecValueData as String: Data("secret".utf8),
+            kSecAttrAccessControl as String: access
+        ]
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecAuthFailed || status == errSecNotAvailable {
+            throw XCTSkip("This host cannot store items that require a passcode (status \(status))")
+        }
+        XCTAssertEqual(status, errSecSuccess)
+
+        try plugin.deleteDataFromKeychain(key)
+
+        XCTAssertTrue(exists(service: plainService))
     }
 
     func testPlainDataCleanupRemovesDataWrittenByOlderVersions() throws {
