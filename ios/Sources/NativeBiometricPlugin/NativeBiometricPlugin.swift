@@ -216,10 +216,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             do {
                 try storeCredentialsInKeychain(credentials, server)
+                try removeProtectedCredentialsReplacedByPlainWrite(server)
                 call.resolve()
             } catch KeychainError.duplicateItem {
                 do {
                     try updateCredentialsInKeychain(credentials, server)
+                    try removeProtectedCredentialsReplacedByPlainWrite(server)
                     call.resolve()
                 } catch {
                     call.reject(error.localizedDescription)
@@ -331,10 +333,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             do {
                 try storeDataInKeychain(value, key)
+                try deleteProtectedData(key)
                 call.resolve()
             } catch KeychainError.duplicateItem {
                 do {
                     try updateDataInKeychain(value, key)
+                    try deleteProtectedData(key)
                     call.resolve()
                 } catch {
                     call.reject(error.localizedDescription)
@@ -662,9 +666,20 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     func removeLegacyCredentialsIfProtected(_ server: String) -> Bool {
-        guard checkProtectedCredentialsExist(server) else { return false }
+        guard !isReservedKeychainService(server), checkProtectedCredentialsExist(server) else { return false }
         try? deleteCredentialsFromKeychain(server)
         return true
+    }
+
+    /// Service names that hold data items. A credential server with one of these names must never match or delete them.
+    func isReservedKeychainService(_ service: String) -> Bool {
+        return service == dataService || service == secureDataService
+    }
+
+    /// A plain write replaces any earlier protected item for the same server, so the latest write is the one that is read.
+    func removeProtectedCredentialsReplacedByPlainWrite(_ server: String) throws {
+        guard !isReservedKeychainService(server) else { return }
+        try deleteProtectedCredentials(server)
     }
 
     func deleteProtectedCredentials(_ server: String) throws {

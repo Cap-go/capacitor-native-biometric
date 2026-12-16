@@ -120,4 +120,40 @@ public class LegacyItemCleanupTest {
         assertEquals("u2", prefs.getString("other.com-username", null));
         assertEquals("p2", prefs.getString("other.com-password", null));
     }
+
+    @Test
+    public void plainWrite_removesProtectedEntriesInOneCommit() {
+        prefs
+            .edit()
+            .putString("secure_example.com", "ciphertext")
+            .putInt("secure_example.com_validity", 5)
+            .putInt("secure_example.com_access_control", 2)
+            .commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("example.com-username", "u2");
+        LegacyItemCleanup.removeProtected(editor, "example.com");
+        editor.commit();
+
+        assertEquals("u2", prefs.getString("example.com-username", null));
+        assertNull(prefs.getString("secure_example.com", null));
+        assertFalse(prefs.contains("secure_example.com_validity"));
+        assertFalse(prefs.contains("secure_example.com_access_control"));
+    }
+
+    @Test
+    public void read_ignoresNonStringMetadataEntries() {
+        prefs.edit().putInt("secure_data_token_access_control", 2).putString("data_token_access_control", "plain").commit();
+
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token_access_control"));
+        assertEquals("plain", prefs.getString("data_token_access_control", null));
+    }
+
+    @Test
+    public void ambiguousCredentialServers_areNotCleaned() {
+        prefs.edit().putString("data_accounts-username", "plain").putString("secure_data_accounts", "ciphertext").commit();
+
+        assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "data_accounts"));
+        assertEquals("plain", prefs.getString("data_accounts-username", null));
+    }
 }

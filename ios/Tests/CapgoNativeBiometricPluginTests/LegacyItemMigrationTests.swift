@@ -104,6 +104,25 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(plugin.checkProtectedCredentialsExist(server))
     }
 
+    func testCredentialsReadIgnoresDataItemsWithTheSameServiceName() throws {
+        let reserved = "CapgoNativeBiometricData"
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "pw"), reserved)
+        defer { try? plugin.deleteCredentialsFromKeychain(reserved) }
+        try plugin.storeDataInKeychain("value", dataKey)
+
+        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected(reserved))
+        XCTAssertTrue(plugin.checkCredentialsExist(reserved))
+        XCTAssertTrue(plugin.checkDataExist(dataKey))
+    }
+
+    func testPlainWriteRemovesProtectedItem() throws {
+        addStandInProtectedItem(service: "CapgoNativeBiometricSecureData", account: dataKey)
+
+        try plugin.deleteProtectedData(dataKey)
+
+        XCTAssertFalse(plugin.checkProtectedDataExist(dataKey))
+    }
+
     func testDataReadKeepsPlainItemWhenNoProtectedItemExists() throws {
         try plugin.storeDataInKeychain("value", dataKey)
 

@@ -430,7 +430,9 @@ public class NativeBiometric extends Plugin {
                     .edit();
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
+                LegacyItemCleanup.removeProtected(editor, KEY_ALIAS);
                 editor.apply();
+                AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), KEY_ALIAS);
                 call.resolve();
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save credentials", e);
@@ -690,7 +692,10 @@ public class NativeBiometric extends Plugin {
                     .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
                     .edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
+                LegacyItemCleanup.removeProtected(editor, storageKey);
                 editor.apply();
+                AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
                 call.resolve();
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save data", e);
