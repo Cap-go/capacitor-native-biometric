@@ -50,29 +50,105 @@ final class KeychainItemOwnerTests: XCTestCase {
     private let defaultAccessible = kSecAttrAccessibleWhenUnlocked as String
     private let protectedAccessible = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String
 
+    private func attributes(tag: Data? = nil, accessible: String?) -> [String: Any] {
+        var item: [String: Any] = [kSecAttrAccount as String: "token"]
+        if let tag = tag { item[kSecAttrGeneric as String] = tag }
+        if let accessible = accessible { item[kSecAttrAccessible as String] = accessible }
+        return item
+    }
+
+    private func plainSlot(_ status: OSStatus, _ item: [String: Any]?) -> KeychainItemOwner.SlotKind {
+        return KeychainItemOwner.classifyPlainDataSlot(lookupStatus: status, attributes: item)
+    }
+
     func testPlainDataCleanupKeepsCredentialsTaggedItems() {
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: false, lookupStatus: errSecSuccess, accessible: defaultAccessible))
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: true, lookupStatus: errSecSuccess, accessible: defaultAccessible))
+        XCTAssertEqual(plainSlot(errSecSuccess, attributes(tag: KeychainItemOwner.credentialsTag, accessible: defaultAccessible)), .kept)
     }
 
     func testPlainDataCleanupRemovesDataTaggedItems() {
-        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: true, lookupStatus: errSecItemNotFound, accessible: nil))
+        XCTAssertEqual(plainSlot(errSecSuccess, attributes(tag: KeychainItemOwner.dataTag, accessible: defaultAccessible)), .removable)
     }
 
     func testPlainDataCleanupRemovesUntaggedItemsWithDefaultAccessibility() {
         // Plain data written by an older version.
-        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: defaultAccessible))
+        XCTAssertEqual(plainSlot(errSecSuccess, attributes(accessible: defaultAccessible)), .removable)
     }
 
     func testPlainDataCleanupKeepsUntaggedItemsStoredLikeProtectedItems() {
         // Protected credentials of a server named like the data service, written by an older version.
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: protectedAccessible))
+        XCTAssertEqual(plainSlot(errSecSuccess, attributes(accessible: protectedAccessible)), .kept)
     }
 
-    func testPlainDataCleanupKeepsItemsWhoseLookupFails() {
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecItemNotFound, accessible: nil))
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecInteractionNotAllowed, accessible: nil))
-        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: nil))
+    func testPlainDataSlotIsAbsentOnlyWhenNothingIsFound() {
+        XCTAssertEqual(plainSlot(errSecItemNotFound, nil), .absent)
+    }
+
+    func testPlainDataSlotIsUnknownWhenTheLookupFails() {
+        // A locked device returns errSecInteractionNotAllowed for plain data too, so it proves nothing.
+        XCTAssertEqual(plainSlot(errSecInteractionNotAllowed, nil), .unknown(errSecInteractionNotAllowed))
+        XCTAssertEqual(plainSlot(errSecNotAvailable, nil), .unknown(errSecNotAvailable))
+        XCTAssertEqual(plainSlot(errSecSuccess, attributes(accessible: nil)), .unknown(errSecSuccess))
+    }
+
+    func testProtectedDataSlotKeepsOnlyCredentials() {
+        func slot(_ status: OSStatus, _ item: [String: Any]?) -> KeychainItemOwner.SlotKind {
+            return KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: status, attributes: item)
+        }
+        XCTAssertEqual(slot(errSecSuccess, attributes(tag: KeychainItemOwner.credentialsTag, accessible: protectedAccessible)), .kept)
+        XCTAssertEqual(slot(errSecSuccess, attributes(tag: KeychainItemOwner.dataTag, accessible: protectedAccessible)), .removable)
+        XCTAssertEqual(slot(errSecSuccess, attributes(accessible: protectedAccessible)), .removable)
+        XCTAssertEqual(slot(errSecItemNotFound, nil), .absent)
+        XCTAssertEqual(slot(errSecInteractionNotAllowed, nil), .unknown(errSecInteractionNotAllowed))
+    }
+
+    func testStagedAccountRoundTrips() {
+        let staged = KeychainItemOwner.stagedAccount("bob")
+        XCTAssertTrue(KeychainItemOwner.isStaged(staged))
+        XCTAssertFalse(KeychainItemOwner.isStaged("bob"))
+        XCTAssertEqual(KeychainItemOwner.publicAccount(staged), "bob")
+        XCTAssertEqual(KeychainItemOwner.publicAccount("bob"), "bob")
+    }
+
+    // Secure credential reads under a data service name never return data items.
+
+    private func item(_ account: String, tag: Data? = nil, accessible: String? = nil) -> [String: Any] {
+        var item: [String: Any] = [kSecAttrAccount as String: account]
+        if let tag = tag { item[kSecAttrGeneric as String] = tag }
+        if let accessible = accessible { item[kSecAttrAccessible as String] = accessible }
+        return item
+    }
+
+    func testCredentialReadUnderReservedServicePrefersTaggedCredentials() {
+        let items = [
+            item("data", tag: KeychainItemOwner.dataTag, accessible: defaultAccessible),
+            item("legacy", accessible: protectedAccessible),
+            item("plain", accessible: defaultAccessible),
+            item("user", tag: KeychainItemOwner.credentialsTag, accessible: protectedAccessible)
+        ]
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: items, reserved: true), "user")
+    }
+
+    func testCredentialReadUnderReservedServiceFallsBackToLegacyProtectedItems() {
+        let items = [
+            item("data", tag: KeychainItemOwner.dataTag, accessible: protectedAccessible),
+            item("plain", accessible: defaultAccessible),
+            item("legacy", accessible: protectedAccessible)
+        ]
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: items, reserved: true), "legacy")
+    }
+
+    func testCredentialReadUnderReservedServiceNeverReturnsData() {
+        let items = [
+            item("data", tag: KeychainItemOwner.dataTag, accessible: protectedAccessible),
+            item("plain", accessible: defaultAccessible)
+        ]
+        XCTAssertNil(KeychainItemOwner.preferredCredentialAccount(items: items, reserved: true))
+    }
+
+    func testCredentialReadPrefersTheStagedCopy() {
+        let staged = KeychainItemOwner.stagedAccount("user")
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user"), item(staged)], reserved: false), staged)
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user")], reserved: false), "user")
     }
 
     func testProtectedCredentialItemNeedsATagUnlessAmbiguousIsIncluded() {
@@ -141,27 +217,6 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertEqual(try KeychainItemOwner.protectedCredentialAccounts(
             lookupStatus: errSecSuccess, items: [credentialItem, dataItem], reserved: false, includeAmbiguous: false
         ), ["user", "token"])
-    }
-
-    // Plain data cleanup during a protected write: a failed lookup must not count as removed.
-
-    func testPlainDataLookupFailureIsReportedForUntaggedItems() {
-        XCTAssertTrue(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecNotAvailable))
-        XCTAssertTrue(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecDecode))
-    }
-
-    func testPlainDataLookupIsNotAFailureWhenFoundAbsentOrProtected() {
-        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess))
-        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecItemNotFound))
-        // Items that need user interaction are protected items, kept on purpose, and must not block the write.
-        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(
-            credentialsTagged: false, dataTagged: false, lookupStatus: errSecInteractionNotAllowed
-        ))
-    }
-
-    func testPlainDataLookupIsNotAFailureForTaggedItems() {
-        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: true, dataTagged: false, lookupStatus: errSecNotAvailable))
-        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: true, lookupStatus: errSecNotAvailable))
     }
 }
 
@@ -461,8 +516,15 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
     }
 
     func testCredentialsReadKeepsPlainCredentialsWhenOnlyAmbiguousLegacyItemExists() throws {
-        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "pw"), secureService)
-        defer { try? plugin.deleteCredentialsFromKeychain(secureService) }
+        let username = "user-\(key)"
+        defer {
+            SecItemDelete([
+                kSecClass as String: kSecClassInternetPassword,
+                kSecAttrServer as String: secureService,
+                kSecAttrAccount as String: username
+            ] as CFDictionary)
+        }
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: username, password: "pw"), secureService)
         try addLegacyProtectedCredential(service: secureService, account: key)
 
         XCTAssertFalse(try plugin.removeLegacyCredentialsIfProtected(secureService))
@@ -614,11 +676,11 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
 
     func testStrictPlainDataCleanupRemovesPlainDataAndKeepsProtectedItem() throws {
         try plugin.storeDataInKeychain("plain", key)
-        try plugin.deleteDataFromKeychain(key, failOnLookupError: true)
+        try plugin.deleteDataFromKeychain(key)
         XCTAssertFalse(plugin.checkDataExist(key))
 
         try addLegacyProtectedCredential(service: plainService, account: key)
-        XCTAssertNoThrow(try plugin.deleteDataFromKeychain(key, failOnLookupError: true))
+        XCTAssertNoThrow(try plugin.deleteDataFromKeychain(key))
         XCTAssertTrue(exists(service: plainService))
     }
 
@@ -629,7 +691,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
             "new",
             key,
             2,
-            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.key, failOnLookupError: true) }
+            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.key) }
         )
 
         XCTAssertFalse(plugin.checkDataExist(key))
@@ -639,5 +701,67 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
     func testCredentialAccountLookupUnderReservedServiceFindsStoredCredentials() throws {
         add(service: secureService, tag: KeychainItemOwner.credentialsTag)
         XCTAssertEqual(try plugin.protectedCredentialAccounts(secureService).contains(key), true)
+    }
+
+    // A plain setData never overwrites or retags a protected credential stored at the same slot.
+
+    private func generic(service: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return (item as? [String: Any])?[kSecAttrGeneric as String] as? Data
+    }
+
+    func testPlainDataUpdateRejectsTaggedCredentialAtSameSlot() throws {
+        add(service: plainService, tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertThrowsError(try plugin.updateDataInKeychain("new", key)) { error in
+            guard case NativeBiometricPlugin.KeychainError.duplicateItem = error else {
+                return XCTFail("Expected duplicateItem, got \(error)")
+            }
+        }
+
+        XCTAssertEqual(generic(service: plainService), KeychainItemOwner.credentialsTag)
+    }
+
+    func testPlainDataUpdateRejectsLegacyUntaggedProtectedCredentialAtSameSlot() throws {
+        try addLegacyProtectedCredential(service: plainService, account: key)
+
+        XCTAssertThrowsError(try plugin.updateDataInKeychain("new", key))
+
+        XCTAssertTrue(exists(service: plainService))
+        XCTAssertNil(generic(service: plainService))
+    }
+
+    func testPlainDataUpdateStillOverwritesPlainData() throws {
+        try plugin.storeDataInKeychain("old", key)
+
+        try plugin.updateDataInKeychain("new", key)
+
+        XCTAssertEqual(try plugin.getDataFromKeychain(key), "new")
+    }
+
+    func testSecureCredentialReadUnderReservedServiceSkipsDataItems() throws {
+        let other = key + "-data"
+        defer { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: plainService, kSecAttrAccount as String: other] as CFDictionary) }
+        XCTAssertEqual(SecItemAdd([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: plainService,
+            kSecAttrAccount as String: other,
+            kSecAttrGeneric as String: KeychainItemOwner.dataTag,
+            kSecValueData as String: Data("data".utf8)
+        ] as CFDictionary, nil), errSecSuccess)
+        add(service: plainService, tag: KeychainItemOwner.credentialsTag)
+
+        let selection = plugin.preferredProtectedCredentialAccount(plainService)
+
+        XCTAssertEqual(selection.status, errSecSuccess)
+        XCTAssertEqual(selection.account, key)
     }
 }

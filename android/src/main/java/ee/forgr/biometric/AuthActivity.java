@@ -708,6 +708,7 @@ public class AuthActivity extends AppCompatActivity {
             String encoded = Base64.encodeToString(combined, Base64.DEFAULT);
 
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
             SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
             if ("setSecureData".equals(mode)) {
@@ -717,7 +718,8 @@ public class AuthActivity extends AppCompatActivity {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
                 LegacyItemCleanup.removeCredentials(editor, server);
             }
-            editor.apply();
+            // The migration reports success only once the protected entry and the plain removal are on disk.
+            LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
             finishActivity();
         } catch (Exception e) {

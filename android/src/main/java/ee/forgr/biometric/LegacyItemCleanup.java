@@ -129,40 +129,34 @@ final class LegacyItemCleanup {
         return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(key);
     }
 
-    /** Copies the protected entry of a key (payload, owner marker and numeric metadata), so a failed commit can put it back. */
-    static java.util.Map<String, Object> snapshotProtected(SharedPreferences prefs, String key) {
-        java.util.Map<String, ?> all = prefs.getAll();
-        java.util.Map<String, Object> snapshot = new java.util.HashMap<>();
-        String payload = SECURE_PREFIX + key;
-        if (all.get(payload) != null) {
-            snapshot.put(payload, all.get(payload));
-        }
-        if (all.get(ownerKey(key)) != null) {
-            snapshot.put(ownerKey(key), all.get(ownerKey(key)));
-        }
-        for (String suffix : PROTECTED_METADATA_SUFFIXES) {
-            Object value = all.get(payload + suffix);
-            if (value != null && !(value instanceof String)) {
-                snapshot.put(payload + suffix, value);
-            }
-        }
-        return snapshot;
+    /** Copies the preferences before an edit, so a failed commit can put back what the edit changed in memory. */
+    static java.util.Map<String, ?> snapshot(SharedPreferences prefs) {
+        return new java.util.HashMap<>(prefs.getAll());
     }
 
     /**
-     * Commits a plain write that replaces a protected entry. Keystore keys of the replaced entry may only be deleted
-     * after this returns. commit() updates the in-memory preferences even when the disk write fails, so on failure the
-     * protected entry is put back in memory and an IOException is thrown: the call is rejected and the old secret stays
-     * readable with its key.
+     * Commits an edit and reports success only once it is on disk. Callers delete Keystore keys and report success
+     * only after this returns. commit() updates the in-memory preferences even when the disk write fails, so on
+     * failure every entry that differs from the snapshot is put back in memory (or removed when it was absent) and an
+     * IOException is thrown: the call is rejected and the stored values stay as they were before it.
      */
-    static void commitReplacement(SharedPreferences prefs, SharedPreferences.Editor editor, java.util.Map<String, Object> snapshot)
+    static void commitOrRestore(SharedPreferences prefs, SharedPreferences.Editor editor, java.util.Map<String, ?> before)
         throws java.io.IOException {
         if (editor.commit()) {
             return;
         }
+        java.util.Map<String, ?> after = prefs.getAll();
         SharedPreferences.Editor restore = prefs.edit();
-        for (java.util.Map.Entry<String, Object> entry : snapshot.entrySet()) {
+        for (String name : after.keySet()) {
+            if (!before.containsKey(name)) {
+                restore.remove(name);
+            }
+        }
+        for (java.util.Map.Entry<String, ?> entry : before.entrySet()) {
             Object value = entry.getValue();
+            if (value == null || value.equals(after.get(entry.getKey()))) {
+                continue;
+            }
             if (value instanceof String) {
                 restore.putString(entry.getKey(), (String) value);
             } else if (value instanceof Integer) {
@@ -173,10 +167,14 @@ final class LegacyItemCleanup {
                 restore.putBoolean(entry.getKey(), (Boolean) value);
             } else if (value instanceof Float) {
                 restore.putFloat(entry.getKey(), (Float) value);
+            } else if (value instanceof java.util.Set) {
+                @SuppressWarnings("unchecked")
+                java.util.Set<String> set = (java.util.Set<String>) value;
+                restore.putStringSet(entry.getKey(), set);
             }
         }
         restore.apply();
-        throw new java.io.IOException("Failed to persist the plain write");
+        throw new java.io.IOException("Failed to persist the change");
     }
 
     /** True when plain credentials of a server named exactly like the alias exist. They use the server name as their Keystore alias. */

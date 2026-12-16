@@ -768,12 +768,12 @@ public class LegacyItemCleanupTest {
     @Test
     public void plainCredentialWrite_commitsBeforeKeysMayBeDeleted() throws Exception {
         storeProtectedCredentials();
-        java.util.Map<String, Object> replaced = LegacyItemCleanup.snapshotProtected(prefs, "example.com");
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
 
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("example.com-username", "u").putString("example.com-password", "p");
         LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
-        LegacyItemCleanup.commitReplacement(prefs, editor, replaced);
+        LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
         assertNull(prefs.getString("secure_example.com", null));
         assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS));
@@ -783,24 +783,24 @@ public class LegacyItemCleanupTest {
     @Test(expected = java.io.IOException.class)
     public void plainCredentialWrite_failedCommitThrows() throws Exception {
         storeProtectedCredentials();
-        java.util.Map<String, Object> replaced = LegacyItemCleanup.snapshotProtected(prefs, "example.com");
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
         SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
         LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
 
-        LegacyItemCleanup.commitReplacement(prefs, editor, replaced);
+        LegacyItemCleanup.commitOrRestore(prefs, editor, before);
     }
 
     @Test
     public void plainCredentialWrite_failedCommitKeepsProtectedEntryReadable() {
         storeProtectedCredentials();
-        java.util.Map<String, Object> replaced = LegacyItemCleanup.snapshotProtected(prefs, "example.com");
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
         SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("example.com-username", "u").putString("example.com-password", "p");
         LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
 
         boolean threw = false;
         try {
-            LegacyItemCleanup.commitReplacement(prefs, editor, replaced);
+            LegacyItemCleanup.commitOrRestore(prefs, editor, before);
         } catch (java.io.IOException expected) {
             threw = true;
         }
@@ -823,14 +823,14 @@ public class LegacyItemCleanupTest {
             .putInt("secure_data_token_format", 2)
             .putInt("secure_data_token_access_control", 1)
             .commit();
-        java.util.Map<String, Object> replaced = LegacyItemCleanup.snapshotProtected(prefs, "data_token");
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
         SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("data_token", "plain");
         LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
 
         boolean threw = false;
         try {
-            LegacyItemCleanup.commitReplacement(prefs, editor, replaced);
+            LegacyItemCleanup.commitOrRestore(prefs, editor, before);
         } catch (java.io.IOException expected) {
             threw = true;
         }
@@ -843,12 +843,45 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void snapshot_keepsStringPayloadOfAnotherKeyOutOfMetadata() {
-        prefs.edit().putString("secure_data_token", "ciphertext").putString("secure_data_token_validity", "other-payload").commit();
+    public void failedCommit_restoresPlainEntriesAndRemovesNewOnes() {
+        prefs.edit().putString("data_token", "old-plain").putString("unrelated", "kept").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        // Protected write: payload, marker and metadata added, plain entry removed in the same edit.
+        editor.putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.putInt("secure_data_token_access_control", 2);
+        LegacyItemCleanup.removeData(prefs, editor, "data_token");
 
-        java.util.Map<String, Object> snapshot = LegacyItemCleanup.snapshotProtected(prefs, "data_token");
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitOrRestore(prefs, editor, before);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
 
-        assertEquals("ciphertext", snapshot.get("secure_data_token"));
-        assertFalse(snapshot.containsKey("secure_data_token_validity"));
+        assertTrue(threw);
+        assertEquals("old-plain", prefs.getString("data_token", null));
+        assertNull(prefs.getString("secure_data_token", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token")));
+        assertFalse(prefs.contains("secure_data_token_access_control"));
+        assertEquals("kept", prefs.getString("unrelated", null));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+    }
+
+    @Test
+    public void successfulCommit_keepsTheProtectedWrite() throws Exception {
+        prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_example.com", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.removeCredentials(editor, "example.com");
+
+        LegacyItemCleanup.commitOrRestore(prefs, editor, before);
+
+        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+        assertNull(prefs.getString("example.com-username", null));
+        assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
     }
 }

@@ -426,6 +426,7 @@ public class NativeBiometric extends Plugin {
         } else {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
                 LegacyItemCleanup.invalidateDisplacedOwner(editor, KEY_ALIAS + "-username");
@@ -434,14 +435,11 @@ public class NativeBiometric extends Plugin {
                 boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(KEY_ALIAS);
                 boolean ownedProtected =
                     replaceProtected && LegacyItemCleanup.hasProtected(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
-                java.util.Map<String, Object> replaced = replaceProtected
-                    ? LegacyItemCleanup.snapshotProtected(prefs, KEY_ALIAS)
-                    : new java.util.HashMap<>();
                 if (replaceProtected) {
                     LegacyItemCleanup.removeProtected(prefs, editor, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
                 }
                 // Keystore keys of the replaced entry are deleted only once the write is on disk.
-                LegacyItemCleanup.commitReplacement(prefs, editor, replaced);
+                LegacyItemCleanup.commitOrRestore(prefs, editor, before);
                 if (
                     LegacyItemCleanup.shouldDeleteKeystoreAlias(
                         prefs,
@@ -597,7 +595,9 @@ public class NativeBiometric extends Plugin {
                 editor.remove("secure_" + KEY_ALIAS + "_auth_scheme");
                 editor.remove("secure_" + KEY_ALIAS + "_access_control");
                 LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
-                editor.apply();
+                if (!editor.commit()) {
+                    throw new IOException("Failed to persist the delete");
+                }
 
                 try {
                     getKeyStore().deleteEntry("NativeBiometricSecure_" + KEY_ALIAS);
@@ -692,6 +692,7 @@ public class NativeBiometric extends Plugin {
                         accessControl
                     );
                     SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                    java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
                     SharedPreferences.Editor editor = prefs.edit();
                     editor.putString("secure_" + storageKey, encoded);
                     LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
@@ -699,7 +700,8 @@ public class NativeBiometric extends Plugin {
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
                     LegacyItemCleanup.removeData(prefs, editor, storageKey);
-                    editor.apply();
+                    // Success is reported, and the old Keystore key deleted, only once the write is on disk.
+                    LegacyItemCleanup.commitOrRestore(prefs, editor, before);
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
                     ) {
@@ -713,13 +715,13 @@ public class NativeBiometric extends Plugin {
         } else {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
                 boolean ownedProtected = LegacyItemCleanup.hasProtected(prefs, storageKey, LegacyItemCleanup.OWNER_DATA);
-                java.util.Map<String, Object> replaced = LegacyItemCleanup.snapshotProtected(prefs, storageKey);
                 LegacyItemCleanup.removeProtected(prefs, editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                 // Keystore keys of the replaced entry are deleted only once the write is on disk.
-                LegacyItemCleanup.commitReplacement(prefs, editor, replaced);
+                LegacyItemCleanup.commitOrRestore(prefs, editor, before);
                 if (
                     LegacyItemCleanup.shouldDeleteKeystoreAlias(
                         prefs,
@@ -832,7 +834,9 @@ public class NativeBiometric extends Plugin {
             editor.remove("secure_" + storageKey + "_access_control");
             LegacyItemCleanup.removeOwner(editor, storageKey);
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
-            editor.apply();
+            if (!editor.commit()) {
+                throw new IOException("Failed to persist the delete");
+            }
 
             try {
                 getKeyStore().deleteEntry("NativeBiometricSecure_" + storageKey);

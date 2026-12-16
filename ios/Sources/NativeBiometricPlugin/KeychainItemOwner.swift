@@ -29,27 +29,80 @@ enum KeychainItemOwner {
         return (attributes[kSecAttrGeneric as String] as? Data) == tag
     }
 
-    /// Whether cleanup may delete the plain item stored under a data service name.
-    /// - credentialsTagged: the item was written as protected credentials, so it is never data.
-    /// - dataTagged: the item was written as data.
-    /// - lookupStatus and accessible: attribute lookup of an untagged item. Plain data is stored with the default
-    ///   accessibility, while protected items (credentials of a server named like the data service, from older
-    ///   versions) are always stored as kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, so those are kept. An absent
-    ///   item has nothing to delete, and a failed lookup is ambiguous, so it is kept too.
-    static func shouldDeletePlainData(credentialsTagged: Bool, dataTagged: Bool, lookupStatus: OSStatus, accessible: String?) -> Bool {
-        if credentialsTagged { return false }
-        if dataTagged { return true }
-        guard lookupStatus == errSecSuccess, let accessible = accessible else { return false }
-        return accessible != (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
+    /// What a lookup found at one service and account.
+    enum SlotKind: Equatable {
+        /// Nothing is stored there.
+        case absent
+        /// An item this call may remove or overwrite.
+        case removable
+        /// An item that must stay: a protected credential, tagged or from an older version.
+        case kept
+        /// The lookup failed, so it is unknown what is stored. Callers fail instead of reporting success.
+        case unknown(OSStatus)
     }
 
-    /// Whether the attribute lookup of an untagged item under a data service name failed, so it is unknown whether a
-    /// plain copy is still there. errSecItemNotFound means nothing is there. errSecInteractionNotAllowed means the item
-    /// needs user interaction, which plain data never does, so it is a protected item that is kept on purpose. Any other
-    /// failure counts, and a protected write then fails instead of resolving while a plain copy may remain.
-    static func isPlainDataLookupFailure(credentialsTagged: Bool, dataTagged: Bool, lookupStatus: OSStatus) -> Bool {
-        if credentialsTagged || dataTagged { return false }
-        return lookupStatus != errSecSuccess && lookupStatus != errSecItemNotFound && lookupStatus != errSecInteractionNotAllowed
+    /// Classifies the item at a plain data slot (CapgoNativeBiometricData) from one attribute lookup. Data tagged
+    /// items and untagged items with the default accessibility are plain data. Credentials tagged items and untagged
+    /// items stored like protected items (credentials of a server named like the data service, from older versions)
+    /// are kept. Any failed lookup, errSecInteractionNotAllowed included (a locked device returns it for plain data
+    /// too), is unknown, and so is an untagged item whose accessibility is missing.
+    static func classifyPlainDataSlot(lookupStatus: OSStatus, attributes: [String: Any]?) -> SlotKind {
+        if lookupStatus == errSecItemNotFound { return .absent }
+        guard lookupStatus == errSecSuccess, let attributes = attributes else { return .unknown(lookupStatus) }
+        if isTagged(attributes: attributes, tag: credentialsTag) { return .kept }
+        if isTagged(attributes: attributes, tag: dataTag) { return .removable }
+        guard let accessible = attributes[kSecAttrAccessible as String] as? String else { return .unknown(lookupStatus) }
+        return accessible == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String) ? .kept : .removable
+    }
+
+    /// Classifies the item at a protected data slot (CapgoNativeBiometricSecureData) for an explicit write or delete
+    /// of that key. Only credentials tagged items are kept. Untagged items of older versions are data written for this
+    /// key, so the explicit call may replace them, as before.
+    static func classifyProtectedDataSlot(lookupStatus: OSStatus, attributes: [String: Any]?) -> SlotKind {
+        if lookupStatus == errSecItemNotFound { return .absent }
+        guard lookupStatus == errSecSuccess, let attributes = attributes else { return .unknown(lookupStatus) }
+        return isTagged(attributes: attributes, tag: credentialsTag) ? .kept : .removable
+    }
+
+    /// Suffix of the account of a staged copy. A protected item at an occupied slot can only be replaced by deleting
+    /// it, and its value cannot be read back to restore it. The new value is therefore first stored under the staged
+    /// account, so a protected copy exists at every step. The unit separator cannot appear in usernames or keys an
+    /// app passes in practice.
+    static let stagedSuffix = "\u{1F}capgo-staged"
+
+    static func stagedAccount(_ account: String) -> String {
+        return account + stagedSuffix
+    }
+
+    static func isStaged(_ account: String) -> Bool {
+        return account.hasSuffix(stagedSuffix)
+    }
+
+    /// The account to report to the app: a staged copy reports the account it stands for.
+    static func publicAccount(_ account: String) -> String {
+        return isStaged(account) ? String(account.dropLast(stagedSuffix.count)) : account
+    }
+
+    /// The account a protected credential read should use among the items stored under a service.
+    /// Under a data service name, data tagged items and untagged plain data are never returned. Credentials tagged
+    /// items come first, then untagged protected items of older versions, which can be credentials or data, as the
+    /// previous release read them. A staged copy holds the newest value, so it comes before the item it replaces.
+    static func preferredCredentialAccount(items: [[String: Any]], reserved: Bool) -> String? {
+        var best: (rank: Int, account: String)?
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String else { continue }
+            var rank: Int
+            if !reserved || isTagged(attributes: item, tag: credentialsTag) {
+                rank = 0
+            } else if isUntaggedProtectedItem(attributes: item) {
+                rank = 2
+            } else {
+                continue
+            }
+            if !isStaged(account) { rank += 1 }
+            if best == nil || rank < best!.rank { best = (rank, account) }
+        }
+        return best?.account
     }
 
     /// Accounts of the protected credential items in a lookup of all items under a service. Only errSecItemNotFound
