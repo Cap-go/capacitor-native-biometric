@@ -179,6 +179,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         do {
+            if removeLegacyCredentialsIfProtected(server) {
+                throw KeychainError.noPassword
+            }
             let credentials = try getCredentialsFromKeychain(server)
             var obj = JSObject()
             obj["username"] = credentials.username
@@ -201,16 +204,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if accessControl > 0 {
             do {
-                try storeProtectedCredentials(credentials, server, accessControl)
+                try LegacyItemMigration.replaceLegacy(
+                    storeProtected: { try self.storeProtectedCredentialsReplacingExisting(credentials, server, accessControl) },
+                    deleteProtected: { try self.deleteProtectedCredentials(server) },
+                    deleteLegacy: { try self.deleteCredentialsFromKeychain(server) }
+                )
                 call.resolve()
-            } catch KeychainError.duplicateItem {
-                do {
-                    try deleteProtectedCredentials(server)
-                    try storeProtectedCredentials(credentials, server, accessControl)
-                    call.resolve()
-                } catch {
-                    call.reject(error.localizedDescription)
-                }
             } catch {
                 call.reject(error.localizedDescription)
             }
@@ -320,16 +319,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if accessControl > 0 {
             do {
-                try storeProtectedData(value, key, accessControl)
+                try LegacyItemMigration.replaceLegacy(
+                    storeProtected: { try self.storeProtectedDataReplacingExisting(value, key, accessControl) },
+                    deleteProtected: { try self.deleteProtectedData(key) },
+                    deleteLegacy: { try self.deleteDataFromKeychain(key) }
+                )
                 call.resolve()
-            } catch KeychainError.duplicateItem {
-                do {
-                    try deleteProtectedData(key)
-                    try storeProtectedData(value, key, accessControl)
-                    call.resolve()
-                } catch {
-                    call.reject(error.localizedDescription)
-                }
             } catch {
                 call.reject(error.localizedDescription)
             }
@@ -357,6 +352,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         do {
+            if removeLegacyDataIfProtected(key) {
+                throw KeychainError.noPassword
+            }
             let value = try getDataFromKeychain(key)
             var obj = JSObject()
             obj["value"] = value
@@ -550,6 +548,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
 
+    func storeProtectedDataReplacingExisting(_ value: String, _ key: String, _ accessControl: Int) throws {
+        do {
+            try storeProtectedData(value, key, accessControl)
+        } catch KeychainError.duplicateItem {
+            try deleteProtectedData(key)
+            try storeProtectedData(value, key, accessControl)
+        }
+    }
+
+    /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
+    func removeLegacyDataIfProtected(_ key: String) -> Bool {
+        guard checkProtectedDataExist(key) else { return false }
+        try? deleteDataFromKeychain(key)
+        return true
+    }
+
     func deleteProtectedData(_ key: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -635,6 +649,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status != errSecDuplicateItem else { throw KeychainError.duplicateItem }
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+    }
+
+    func storeProtectedCredentialsReplacingExisting(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
+        do {
+            try storeProtectedCredentials(credentials, server, accessControl)
+        } catch KeychainError.duplicateItem {
+            try deleteProtectedCredentials(server)
+            try storeProtectedCredentials(credentials, server, accessControl)
+        }
+    }
+
+    /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
+    func removeLegacyCredentialsIfProtected(_ server: String) -> Bool {
+        guard checkProtectedCredentialsExist(server) else { return false }
+        try? deleteCredentialsFromKeychain(server)
+        return true
     }
 
     func deleteProtectedCredentials(_ server: String) throws {

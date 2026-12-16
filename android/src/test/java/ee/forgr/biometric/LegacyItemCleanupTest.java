@@ -1,0 +1,123 @@
+package ee.forgr.biometric;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+
+@RunWith(RobolectricTestRunner.class)
+public class LegacyItemCleanupTest {
+
+    private SharedPreferences prefs;
+
+    @Before
+    public void setUp() {
+        Context context = RuntimeEnvironment.getApplication();
+        prefs = context.getSharedPreferences("LegacyItemCleanupTest", Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+    }
+
+    @Test
+    public void migrationWrite_replacesPlainCredentialsInOneCommit() {
+        prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_example.com", "ciphertext");
+        LegacyItemCleanup.removeCredentials(editor, "example.com");
+        editor.commit();
+
+        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+        assertNull(prefs.getString("example.com-username", null));
+        assertNull(prefs.getString("example.com-password", null));
+    }
+
+    @Test
+    public void migrationWrite_replacesPlainDataInOneCommit() {
+        prefs.edit().putString("data_token", "plain").commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.removeData(editor, "data_token");
+        editor.commit();
+
+        assertEquals("ciphertext", prefs.getString("secure_data_token", null));
+        assertNull(prefs.getString("data_token", null));
+    }
+
+    @Test
+    public void failedProtectedWrite_leavesSingleCopy() {
+        prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
+
+        // The protected write failed, so the editor is never committed and cleanup is never queued.
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com"));
+        assertNotNull(prefs.getString("example.com-username", null));
+        assertNull(prefs.getString("secure_example.com", null));
+    }
+
+    @Test
+    public void read_removesPlainCredentialsWhenProtectedCopyExists() {
+        prefs
+            .edit()
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .putString("secure_example.com", "ciphertext")
+            .commit();
+
+        assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+
+        assertNull(prefs.getString("example.com-username", null));
+        assertNull(prefs.getString("example.com-password", null));
+        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+    }
+
+    @Test
+    public void read_removesPlainDataWhenProtectedCopyExists() {
+        prefs.edit().putString("data_token", "plain").putString("secure_data_token", "ciphertext").commit();
+
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+
+        assertNull(prefs.getString("data_token", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_token", null));
+    }
+
+    @Test
+    public void read_keepsPlainItemsWhenNoProtectedCopy() {
+        prefs
+            .edit()
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .putString("data_token", "plain")
+            .commit();
+
+        assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+
+        assertEquals("u", prefs.getString("example.com-username", null));
+        assertEquals("p", prefs.getString("example.com-password", null));
+        assertEquals("plain", prefs.getString("data_token", null));
+    }
+
+    @Test
+    public void cleanup_doesNotTouchOtherServers() {
+        prefs
+            .edit()
+            .putString("other.com-username", "u2")
+            .putString("other.com-password", "p2")
+            .putString("secure_example.com", "c")
+            .commit();
+
+        LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com");
+
+        assertEquals("u2", prefs.getString("other.com-username", null));
+        assertEquals("p2", prefs.getString("other.com-password", null));
+    }
+}

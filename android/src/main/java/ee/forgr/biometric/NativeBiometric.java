@@ -474,6 +474,10 @@ public class NativeBiometric extends Plugin {
         String KEY_ALIAS = call.getString("server", null);
 
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        if (KEY_ALIAS != null && LegacyItemCleanup.dropCredentialsIfProtected(sharedPreferences, KEY_ALIAS)) {
+            call.reject("No credentials found");
+            return;
+        }
         String username = sharedPreferences.getString(KEY_ALIAS + "-username", null);
         String password = sharedPreferences.getString(KEY_ALIAS + "-password", null);
         if (KEY_ALIAS != null) {
@@ -672,6 +676,7 @@ public class NativeBiometric extends Plugin {
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
+                    LegacyItemCleanup.removeData(editor, storageKey);
                     editor.apply();
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
                     call.resolve();
@@ -703,6 +708,10 @@ public class NativeBiometric extends Plugin {
 
         String storageKey = dataStorageKey(key);
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        if (LegacyItemCleanup.dropDataIfProtected(sharedPreferences, storageKey)) {
+            call.reject("No data found");
+            return;
+        }
         String encryptedValue = sharedPreferences.getString(storageKey, null);
 
         if (encryptedValue == null) {
