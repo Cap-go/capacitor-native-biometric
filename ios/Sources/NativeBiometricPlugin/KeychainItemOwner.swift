@@ -28,4 +28,16 @@ enum KeychainItemOwner {
     static func isTagged(attributes: [String: Any], tag: Data) -> Bool {
         return (attributes[kSecAttrGeneric as String] as? Data) == tag
     }
+
+    /// Whether cleanup may delete the plain item stored under a data service name.
+    /// - credentialsTagged: the item was written as protected credentials, so it is never data.
+    /// - dataTagged: the item was written as data.
+    /// - readStatus: result of reading an untagged item without a prompt. Plain data from older versions reads fine
+    ///   (errSecSuccess). Access-controlled items, such as protected credentials from older versions, do not, and
+    ///   an absent item has nothing to delete. Anything else is ambiguous and is kept.
+    static func shouldDeletePlainData(credentialsTagged: Bool, dataTagged: Bool, readStatus: OSStatus) -> Bool {
+        if credentialsTagged { return false }
+        if dataTagged { return true }
+        return readStatus == errSecSuccess
+    }
 }

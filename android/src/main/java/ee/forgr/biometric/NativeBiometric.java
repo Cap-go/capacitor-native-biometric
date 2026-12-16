@@ -430,13 +430,19 @@ public class NativeBiometric extends Plugin {
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
                 boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(KEY_ALIAS);
-                boolean keepKeys =
-                    !replaceProtected || LegacyItemCleanup.isProtectedOwnedByOther(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
+                boolean ownedProtected =
+                    replaceProtected && LegacyItemCleanup.hasProtected(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
                 if (replaceProtected) {
                     LegacyItemCleanup.removeProtected(prefs, editor, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
                 }
                 editor.apply();
-                if (!keepKeys) {
+                if (
+                    LegacyItemCleanup.shouldDeleteKeystoreAlias(
+                        prefs,
+                        ownedProtected,
+                        AsymmetricSecureDataHelper.symmetricLegacyAlias(KEY_ALIAS)
+                    )
+                ) {
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), KEY_ALIAS);
                 }
                 call.resolve();
@@ -678,21 +684,20 @@ public class NativeBiometric extends Plugin {
                         value.getBytes(StandardCharsets.UTF_8),
                         accessControl
                     );
-                    SharedPreferences.Editor editor = getContext()
-                        .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                        .edit();
+                    SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                    SharedPreferences.Editor editor = prefs.edit();
                     editor.putString("secure_" + storageKey, encoded);
                     LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
-                    LegacyItemCleanup.removeData(
-                        getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE),
-                        editor,
-                        storageKey
-                    );
+                    LegacyItemCleanup.removeData(prefs, editor, storageKey);
                     editor.apply();
-                    AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                    if (
+                        !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
+                    ) {
+                        AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                    }
                     call.resolve();
                 } catch (GeneralSecurityException | IOException e) {
                     call.reject("Failed to save data", e);
@@ -703,11 +708,25 @@ public class NativeBiometric extends Plugin {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
-                boolean keepKeys = LegacyItemCleanup.isProtectedOwnedByOther(prefs, storageKey, LegacyItemCleanup.OWNER_DATA);
+                boolean ownedProtected = LegacyItemCleanup.hasProtected(prefs, storageKey, LegacyItemCleanup.OWNER_DATA);
                 LegacyItemCleanup.removeProtected(prefs, editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                 editor.apply();
-                if (!keepKeys) {
+                if (
+                    LegacyItemCleanup.shouldDeleteKeystoreAlias(
+                        prefs,
+                        ownedProtected,
+                        AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey)
+                    )
+                ) {
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                }
+                if (
+                    LegacyItemCleanup.shouldDeleteKeystoreAlias(
+                        prefs,
+                        ownedProtected,
+                        AsymmetricSecureDataHelper.asymmetricAlias(storageKey)
+                    )
+                ) {
                     AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
                 }
                 call.resolve();

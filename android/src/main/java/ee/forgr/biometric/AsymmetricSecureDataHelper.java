@@ -121,11 +121,15 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
+    static String symmetricLegacyAlias(String storageKey) {
+        return "NativeBiometricSecure_" + storageKey;
+    }
+
     static void deleteSymmetricLegacyKey(Context context, String storageKey) {
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
-            ks.deleteEntry("NativeBiometricSecure_" + storageKey);
+            ks.deleteEntry(symmetricLegacyAlias(storageKey));
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }

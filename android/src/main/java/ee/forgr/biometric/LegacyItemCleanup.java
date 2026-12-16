@@ -129,23 +129,17 @@ final class LegacyItemCleanup {
         return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(key);
     }
 
+    /** True when plain credentials of a server named exactly like the alias exist. They use the server name as their Keystore alias. */
+    static boolean isAliasUsedByPlainCredentials(SharedPreferences prefs, String alias) {
+        return prefs.contains(credentialUsernameKey(alias)) || prefs.contains(credentialPasswordKey(alias));
+    }
+
     /**
-     * True when a protected payload for `key` exists and was recorded for the other kind of entry. Its
-     * Keystore keys are still needed to decrypt it, so a plain write of `owner` must not delete them.
+     * Whether a Keystore alias of a replaced protected entry may be deleted. It needs proof that the protected entry
+     * belonged to the caller (checked before the edit is applied), and no plain credentials may use the same alias.
      */
-    static boolean isProtectedOwnedByOther(SharedPreferences prefs, String key, int owner) {
-        java.util.Map<String, ?> all = prefs.getAll();
-        String name = SECURE_PREFIX + key;
-        if (!(all.get(name) instanceof String)) {
-            return false;
-        }
-        Object recorded = all.get(ownerKey(key));
-        if (recorded instanceof Integer) {
-            return (Integer) recorded != owner;
-        }
-        // Unmarked payload: only a regular credential server proves ownership. Anything else that data would
-        // touch is ambiguous, so its Keystore keys are kept.
-        return owner == OWNER_DATA && !hasCredentialSibling(prefs, name);
+    static boolean shouldDeleteKeystoreAlias(SharedPreferences prefs, boolean ownedProtectedEntry, String alias) {
+        return ownedProtectedEntry && !isAliasUsedByPlainCredentials(prefs, alias);
     }
 
     static String ownerKey(String key) {

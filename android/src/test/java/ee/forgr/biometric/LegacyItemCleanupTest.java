@@ -337,31 +337,6 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void protectedOwnedByOther_isDetectedOnlyForRecordedOtherOwner() {
-        SharedPreferences.Editor seed = prefs.edit();
-        seed.putString("secure_data_token", "credential-ciphertext");
-        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
-        seed.commit();
-
-        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
-        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS));
-        // No payload never blocks key deletion. An unmarked data payload is ambiguous, so it keeps the keys.
-        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_missing", LegacyItemCleanup.OWNER_DATA));
-        prefs.edit().putString("secure_data_legacy", "ciphertext").commit();
-        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_legacy", LegacyItemCleanup.OWNER_DATA));
-    }
-
-    @Test
-    public void protectedOwnedByOther_isFalseForOwnProtectedEntry() {
-        SharedPreferences.Editor seed = prefs.edit();
-        seed.putString("secure_data_token", "data-ciphertext");
-        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
-        seed.commit();
-
-        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
-    }
-
-    @Test
     public void unmarkedProtectedEntryUnderDataName_isNotTreatedAsData() {
         // Written by the previous release: credentials of server data_token, no owner marker.
         prefs.edit().putString("data_token", "plain-data").putString("secure_data_token", "credential-ciphertext").commit();
@@ -375,13 +350,6 @@ public class LegacyItemCleanupTest {
         LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
         editor.commit();
         assertEquals("credential-ciphertext", prefs.getString("secure_data_token", null));
-    }
-
-    @Test
-    public void unmarkedProtectedEntryUnderDataName_keepsKeystoreKeysOnPlainDataWrite() {
-        prefs.edit().putString("secure_data_token", "credential-ciphertext").commit();
-
-        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
     }
 
     @Test
@@ -408,7 +376,6 @@ public class LegacyItemCleanupTest {
         LegacyItemCleanup.markOwner(seed, "data_token-password", LegacyItemCleanup.OWNER_CREDENTIALS);
         seed.commit();
 
-        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
         assertFalse(LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
         assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_CREDENTIALS));
     }
@@ -422,7 +389,6 @@ public class LegacyItemCleanupTest {
         seed.commit();
 
         assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
-        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
     }
 
     @Test
@@ -431,5 +397,77 @@ public class LegacyItemCleanupTest {
 
         assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com-username", LegacyItemCleanup.OWNER_CREDENTIALS));
         assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com-username", LegacyItemCleanup.OWNER_DATA));
+    }
+
+    @Test
+    public void plainCredentialsOfAliasNamedServer_blockAliasDeletion() {
+        // Plain credentials for server NativeBiometricSecure_example.com use that name as their Keystore alias.
+        prefs
+            .edit()
+            .putString("NativeBiometricSecure_example.com-username", "u")
+            .putString("NativeBiometricSecure_example.com-password", "p")
+            .commit();
+
+        assertTrue(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, "NativeBiometricSecure_example.com"));
+        assertFalse(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, "NativeBiometricSecure_other.com"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, "NativeBiometricSecure_example.com"));
+    }
+
+    @Test
+    public void aliasUsedByPasswordEntryOnly_isStillInUse() {
+        prefs.edit().putString("NativeBiometricAsymmetric_data_token-password", "p").commit();
+
+        assertTrue(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, "NativeBiometricAsymmetric_data_token"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, "NativeBiometricAsymmetric_data_token"));
+    }
+
+    @Test
+    public void noProtectedEntry_neverDeletesAnAlias() {
+        // Only plain credentials exist for example.com, so a plain write has no protected entry to replace.
+        prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
+
+        boolean owned = LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        assertFalse(owned);
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_example.com"));
+    }
+
+    @Test
+    public void ownedProtectedEntry_allowsDeletingAnUnusedAlias() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+
+        boolean owned = LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA);
+
+        assertTrue(owned);
+        assertTrue(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_data_token"));
+    }
+
+    @Test
+    public void ownerlessSiblingPayloads_areNotOwnedByDataSoTheirKeysStay() {
+        // Protected credentials of servers data_token-username and data_token-password from the previous release.
+        prefs
+            .edit()
+            .putString("secure_data_token-username", "ciphertext-a")
+            .putString("secure_data_token-password", "ciphertext-b")
+            .commit();
+
+        boolean owned = LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA);
+
+        assertFalse(owned);
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_data_token-username"));
+    }
+
+    @Test
+    public void ownerlessDataNamedPayload_isNotOwnedByDataSoItsKeysStay() {
+        prefs.edit().putString("secure_data_token", "credential-ciphertext").commit();
+
+        boolean owned = LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA);
+
+        assertFalse(owned);
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricSecure_data_token"));
+        assertFalse(LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, owned, "NativeBiometricAsymmetric_data_token"));
     }
 }

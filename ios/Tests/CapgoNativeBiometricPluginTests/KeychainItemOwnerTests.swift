@@ -46,6 +46,31 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertNil(untagged[kSecAttrGeneric as String])
     }
 
+    func testPlainDataCleanupKeepsCredentialsTaggedItems() {
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: false, readStatus: errSecSuccess))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: true, dataTagged: true, readStatus: errSecSuccess))
+    }
+
+    func testPlainDataCleanupRemovesDataTaggedItems() {
+        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: true, readStatus: errSecSuccess))
+    }
+
+    func testPlainDataCleanupRemovesUntaggedItemsThatReadWithoutPrompt() {
+        // Plain data written by an older version.
+        XCTAssertTrue(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecSuccess))
+    }
+
+    func testPlainDataCleanupKeepsUntaggedItemsThatNeedAuthentication() {
+        // Protected credentials of a server named like the data service, written by an older version.
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecInteractionNotAllowed))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecAuthFailed))
+    }
+
+    func testPlainDataCleanupHasNothingToDeleteWhenAbsentOrUnreadable() {
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecItemNotFound))
+        XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, readStatus: errSecMissingEntitlement))
+    }
+
     func testReservedCredentialServersAreNotMatchedAsData() {
         let plugin = NativeBiometricPlugin()
         // Nothing is stored, so neither lookup may report an item, whatever the keychain access of the host.

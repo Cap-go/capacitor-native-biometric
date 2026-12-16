@@ -116,13 +116,16 @@ final class LegacyItemKeychainTests: XCTestCase {
         SecItemDelete(probe as CFDictionary)
     }
 
-    private func addStandInProtectedItem(service: String, account: String) {
-        let query: [String: Any] = [
+    private func addStandInProtectedItem(service: String, account: String, tag: Data? = nil) {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecValueData as String: Data("secret".utf8)
         ]
+        if let tag = tag {
+            query[kSecAttrGeneric as String] = tag
+        }
         XCTAssertEqual(SecItemAdd(query as CFDictionary, nil), errSecSuccess)
     }
 
@@ -154,7 +157,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testPlainWriteRemovesProtectedItem() throws {
-        addStandInProtectedItem(service: "CapgoNativeBiometricSecureData", account: dataKey)
+        addStandInProtectedItem(service: "CapgoNativeBiometricSecureData", account: dataKey, tag: KeychainItemOwner.dataTag)
 
         try plugin.deleteProtectedData(dataKey)
 
@@ -170,7 +173,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testDataReadRemovesPlainItemWhenProtectedItemExists() throws {
         try plugin.storeDataInKeychain("value", dataKey)
-        addStandInProtectedItem(service: "CapgoNativeBiometricSecureData", account: dataKey)
+        addStandInProtectedItem(service: "CapgoNativeBiometricSecureData", account: dataKey, tag: KeychainItemOwner.dataTag)
 
         XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertFalse(plugin.checkDataExist(dataKey))

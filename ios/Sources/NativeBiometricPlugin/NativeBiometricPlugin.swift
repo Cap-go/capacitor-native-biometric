@@ -515,13 +515,25 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return value
     }
 
-    /// Removes the plain data item. An item positively written as protected credentials (a server named like the
-    /// data service) is not data and is left alone. Items from older versions have no tag and are data.
+    /// Removes the plain data item, but only when it is data. Items tagged as credentials are left alone, and so are
+    /// untagged items that need authentication to read: those are protected credentials of a server named like the
+    /// data service written by an older version, while plain data of older versions reads without a prompt.
     func deleteDataFromKeychain(_ key: String) throws {
-        guard !KeychainExistenceCheck.protectedItemExists(
+        let credentialsTagged = KeychainExistenceCheck.protectedItemExists(
             service: dataService,
             account: dataAccount(key),
             generic: KeychainItemOwner.credentialsTag
+        )
+        let dataTagged = KeychainExistenceCheck.protectedItemExists(
+            service: dataService,
+            account: dataAccount(key),
+            generic: KeychainItemOwner.dataTag
+        )
+        let readStatus = (credentialsTagged || dataTagged) ? errSecSuccess : plainReadStatus(service: dataService, account: dataAccount(key))
+        guard KeychainItemOwner.shouldDeletePlainData(
+            credentialsTagged: credentialsTagged,
+            dataTagged: dataTagged,
+            readStatus: readStatus
         ) else { return }
 
         let query: [String: Any] = [
@@ -534,6 +546,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unhandledError(status: status)
         }
+    }
+
+    /// Status of reading the item without showing any prompt. Items with access control cannot be read this way.
+    private func plainReadStatus(service: String, account: String) -> OSStatus {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil)
     }
 
     func storeProtectedData(_ value: String, _ key: String, _ accessControl: Int) throws {
