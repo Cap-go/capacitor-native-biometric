@@ -9,6 +9,7 @@ enum KeychainExistenceCheck {
     static func protectedItemExistenceQuery(
         service: String,
         account: String? = nil,
+        generic: Data? = nil,
         returnAttributes: Bool = false
     ) -> [String: Any] {
         let context = LAContext()
@@ -25,6 +26,10 @@ enum KeychainExistenceCheck {
             query[kSecAttrAccount as String] = account
         }
 
+        if let generic = generic {
+            query[kSecAttrGeneric as String] = generic
+        }
+
         if returnAttributes {
             query[kSecReturnAttributes as String] = true
         }
@@ -35,11 +40,13 @@ enum KeychainExistenceCheck {
     static func protectedItemExists(
         service: String,
         account: String? = nil,
+        generic: Data? = nil,
         returnAttributes: Bool = false
     ) -> Bool {
         let query = protectedItemExistenceQuery(
             service: service,
             account: account,
+            generic: generic,
             returnAttributes: returnAttributes
         )
 

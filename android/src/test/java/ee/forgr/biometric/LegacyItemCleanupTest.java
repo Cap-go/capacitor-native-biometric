@@ -81,7 +81,10 @@ public class LegacyItemCleanupTest {
 
     @Test
     public void read_removesPlainDataWhenProtectedCopyExists() {
-        prefs.edit().putString("data_token", "plain").putString("secure_data_token", "ciphertext").commit();
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("data_token", "plain").putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
 
         assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
 
@@ -177,7 +180,10 @@ public class LegacyItemCleanupTest {
 
     @Test
     public void dataCleanup_removesDashSuffixedKeyWithoutCredentialSibling() {
-        prefs.edit().putString("data_user-password", "plain").putString("secure_data_user-password", "ciphertext").commit();
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("data_user-password", "plain").putString("secure_data_user-password", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_user-password", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
 
         assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_user-password"));
         assertNull(prefs.getString("data_user-password", null));
@@ -191,6 +197,9 @@ public class LegacyItemCleanupTest {
             .putInt("secure_data_token_access_control", 2)
             .putString("secure_data_token_validity", "other-payload")
             .commit();
+        SharedPreferences.Editor mark = prefs.edit();
+        LegacyItemCleanup.markOwner(mark, "data_token", LegacyItemCleanup.OWNER_DATA);
+        mark.commit();
 
         SharedPreferences.Editor editor = prefs.edit();
         LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
@@ -287,6 +296,7 @@ public class LegacyItemCleanupTest {
         editor.putString("secure_data_token_owner", "other-key-ciphertext");
         editor.putString("secure_data_token", "token-ciphertext");
         LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        LegacyItemCleanup.markOwner(editor, "data_token_owner", LegacyItemCleanup.OWNER_DATA);
         editor.commit();
 
         assertEquals("other-key-ciphertext", prefs.getString("secure_data_token_owner", null));
@@ -335,10 +345,10 @@ public class LegacyItemCleanupTest {
 
         assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
         assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS));
-        // No payload, or a payload without a marker, never blocks key deletion.
+        // No payload never blocks key deletion. An unmarked data payload is ambiguous, so it keeps the keys.
         assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_missing", LegacyItemCleanup.OWNER_DATA));
         prefs.edit().putString("secure_data_legacy", "ciphertext").commit();
-        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_legacy", LegacyItemCleanup.OWNER_DATA));
+        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_legacy", LegacyItemCleanup.OWNER_DATA));
     }
 
     @Test
@@ -349,5 +359,77 @@ public class LegacyItemCleanupTest {
         seed.commit();
 
         assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+    }
+
+    @Test
+    public void unmarkedProtectedEntryUnderDataName_isNotTreatedAsData() {
+        // Written by the previous release: credentials of server data_token, no owner marker.
+        prefs.edit().putString("data_token", "plain-data").putString("secure_data_token", "credential-ciphertext").commit();
+
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+        assertEquals("plain-data", prefs.getString("data_token", null));
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("data_token", "plain-data-2");
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+        assertEquals("credential-ciphertext", prefs.getString("secure_data_token", null));
+    }
+
+    @Test
+    public void unmarkedProtectedEntryUnderDataName_keepsKeystoreKeysOnPlainDataWrite() {
+        prefs.edit().putString("secure_data_token", "credential-ciphertext").commit();
+
+        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+    }
+
+    @Test
+    public void unmarkedProtectedEntryOfRegularServer_isStillOwnedByCredentials() {
+        prefs
+            .edit()
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .putString("secure_example.com", "ciphertext")
+            .commit();
+
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS));
+        assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+        assertNull(prefs.getString("example.com-username", null));
+    }
+
+    @Test
+    public void recordedOwner_winsOverSiblingHeuristic() {
+        // Protected credentials for servers data_token-username and data_token-password look like a pair.
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token-username", "ciphertext-a");
+        seed.putString("secure_data_token-password", "ciphertext-b");
+        LegacyItemCleanup.markOwner(seed, "data_token-username", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.markOwner(seed, "data_token-password", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        assertTrue(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_CREDENTIALS));
+    }
+
+    @Test
+    public void recordedDataOwner_winsOverSiblingHeuristic() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_token-username", "ciphertext-a");
+        seed.putString("secure_data_token-password", "ciphertext-b");
+        LegacyItemCleanup.markOwner(seed, "data_token-username", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
+        assertFalse(LegacyItemCleanup.isProtectedOwnedByOther(prefs, "data_token-username", LegacyItemCleanup.OWNER_DATA));
+    }
+
+    @Test
+    public void unmarkedSiblingPair_isStillIgnoredAsPayload() {
+        prefs.edit().putString("secure_example.com-username", "u").putString("secure_example.com-password", "p").commit();
+
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com-username", LegacyItemCleanup.OWNER_CREDENTIALS));
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "example.com-username", LegacyItemCleanup.OWNER_DATA));
     }
 }

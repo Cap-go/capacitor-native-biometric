@@ -435,7 +435,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         do {
             try deleteDataFromKeychain(key)
-            try deleteProtectedData(key)
+            try deleteProtectedData(key, includingUntagged: true)
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -462,6 +462,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: dataService,
             kSecAttrAccount as String: dataAccount(key),
+            kSecAttrGeneric as String: KeychainItemOwner.dataTag,
             kSecValueData as String: valueData
         ]
 
@@ -481,7 +482,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecAttrAccount as String: dataAccount(key)
         ]
 
-        let attributes: [String: Any] = [kSecValueData as String: valueData]
+        let attributes: [String: Any] = [
+            kSecValueData as String: valueData,
+            kSecAttrGeneric as String: KeychainItemOwner.dataTag
+        ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
@@ -511,7 +515,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return value
     }
 
+    /// Removes the plain data item. An item positively written as protected credentials (a server named like the
+    /// data service) is not data and is left alone. Items from older versions have no tag and are data.
     func deleteDataFromKeychain(_ key: String) throws {
+        guard !KeychainExistenceCheck.protectedItemExists(
+            service: dataService,
+            account: dataAccount(key),
+            generic: KeychainItemOwner.credentialsTag
+        ) else { return }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: dataService,
@@ -543,6 +555,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: secureDataService,
             kSecAttrAccount as String: dataAccount(key),
+            kSecAttrGeneric as String: KeychainItemOwner.dataTag,
             kSecValueData as String: valueData,
             kSecAttrAccessControl as String: access
         ]
@@ -556,7 +569,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             try storeProtectedData(value, key, accessControl)
         } catch KeychainError.duplicateItem {
-            try deleteProtectedData(key)
+            // An explicit write replaces data items of any age, but never credentials stored under this slot.
+            try deleteProtectedData(key, includingUntagged: true)
             try storeProtectedData(value, key, accessControl)
         }
     }
@@ -564,17 +578,29 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     func removeLegacyDataIfProtected(_ key: String) -> Bool {
         return LegacyItemMigration.removeLegacyIfProtected(
-            protectedExists: { self.checkProtectedDataExist(key) },
+            protectedExists: { self.checkOwnedProtectedDataExist(key) },
             deleteLegacy: { try self.deleteDataFromKeychain(key) }
         )
     }
 
-    func deleteProtectedData(_ key: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: secureDataService,
-            kSecAttrAccount as String: dataAccount(key)
-        ]
+    /// Removes the protected data item of a key. Only items positively written as data are removed, because the
+    /// same service and account can hold protected credentials of a server named like the data service.
+    /// Protected data from older versions has no tag, so only an explicit delete or overwrite
+    /// (includingUntagged) removes it, and never when it is tagged as credentials.
+    func deleteProtectedData(_ key: String, includingUntagged: Bool = false) throws {
+        var query = KeychainItemOwner.query(service: secureDataService, account: dataAccount(key), tag: KeychainItemOwner.dataTag)
+        if includingUntagged {
+            guard !KeychainExistenceCheck.protectedItemExists(
+                service: secureDataService,
+                account: dataAccount(key),
+                generic: KeychainItemOwner.credentialsTag
+            ) else { return }
+            query = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: secureDataService,
+                kSecAttrAccount as String: dataAccount(key)
+            ]
+        }
 
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -604,6 +630,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         )
     }
 
+    /// True only for protected data positively written as data. Credentials stored under the same service and
+    /// account, and protected data from older versions, do not count, so cleanup never acts on them.
+    func checkOwnedProtectedDataExist(_ key: String) -> Bool {
+        return KeychainExistenceCheck.protectedItemExists(
+            service: secureDataService,
+            account: dataAccount(key),
+            generic: KeychainItemOwner.dataTag,
+            returnAttributes: true
+        )
+    }
+
     @objc func isCredentialsSaved(_ call: CAPPluginCall) {
         guard let server = call.getString("server") else {
             call.reject("No server name was provided")
@@ -625,7 +662,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func checkProtectedCredentialsExist(_ server: String) -> Bool {
-        return KeychainExistenceCheck.protectedItemExists(service: server)
+        // Under a data service name the item must be positively tagged as credentials, not data.
+        return KeychainExistenceCheck.protectedItemExists(
+            service: server,
+            generic: isReservedKeychainService(server) ? KeychainItemOwner.credentialsTag : nil
+        )
     }
 
     func storeProtectedCredentials(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
@@ -643,13 +684,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw KeychainError.unhandledError(status: errSecParam)
         }
 
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: server,
             kSecAttrAccount as String: credentials.username,
             kSecValueData as String: passwordData,
             kSecAttrAccessControl as String: access
         ]
+        if isReservedKeychainService(server) {
+            query[kSecAttrGeneric as String] = KeychainItemOwner.credentialsTag
+        }
 
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status != errSecDuplicateItem else { throw KeychainError.duplicateItem }
@@ -667,7 +711,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     func removeLegacyCredentialsIfProtected(_ server: String) -> Bool {
-        guard !isReservedKeychainService(server) else { return false }
         return LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { self.checkProtectedCredentialsExist(server) },
             deleteLegacy: { try self.deleteCredentialsFromKeychain(server) }
@@ -681,13 +724,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// A plain write replaces any earlier protected item for the same server, so the latest write is the one that is read.
     func removeProtectedCredentialsReplacedByPlainWrite(_ server: String) throws {
-        guard !isReservedKeychainService(server) else { return }
         try deleteProtectedCredentials(server)
     }
 
     func deleteProtectedCredentials(_ server: String) throws {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+        // Under a data service name only items positively written as credentials are removed.
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: server]
+        if isReservedKeychainService(server) {
+            query[kSecAttrGeneric as String] = KeychainItemOwner.credentialsTag
+        }
 
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {

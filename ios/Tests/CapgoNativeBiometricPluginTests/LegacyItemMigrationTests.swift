@@ -74,7 +74,6 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricSecureData"))
         XCTAssertFalse(plugin.isReservedKeychainService("example.com"))
         XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected("CapgoNativeBiometricData"))
-        XCTAssertNoThrow(try plugin.removeProtectedCredentialsReplacedByPlainWrite("CapgoNativeBiometricSecureData"))
     }
 }
 

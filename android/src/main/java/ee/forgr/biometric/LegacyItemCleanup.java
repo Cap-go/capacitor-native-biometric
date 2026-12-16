@@ -112,12 +112,21 @@ final class LegacyItemCleanup {
     static boolean hasProtected(SharedPreferences prefs, String key, int owner) {
         String name = SECURE_PREFIX + key;
         java.util.Map<String, ?> all = prefs.getAll();
-        if (!(all.get(name) instanceof String) || hasCredentialSibling(prefs, name)) {
+        if (!(all.get(name) instanceof String)) {
             return false;
         }
+        // A recorded owner is proof, so it is checked before any naming heuristic.
         Object recorded = all.get(ownerKey(key));
-        // Entries written before the owner was recorded belong to whoever reads them.
-        return !(recorded instanceof Integer) || (Integer) recorded == owner;
+        if (recorded instanceof Integer) {
+            return (Integer) recorded == owner;
+        }
+        if (hasCredentialSibling(prefs, name)) {
+            return false;
+        }
+        // Entries written before the owner was recorded. Credential servers cannot start with data_ or secure_
+        // (those are skipped), so an unmarked entry of a regular server is a credential entry. An unmarked entry
+        // under a data_ name may belong to a credential server of that name, so it is never treated as data.
+        return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(key);
     }
 
     /**
@@ -127,11 +136,16 @@ final class LegacyItemCleanup {
     static boolean isProtectedOwnedByOther(SharedPreferences prefs, String key, int owner) {
         java.util.Map<String, ?> all = prefs.getAll();
         String name = SECURE_PREFIX + key;
-        if (!(all.get(name) instanceof String) || hasCredentialSibling(prefs, name)) {
+        if (!(all.get(name) instanceof String)) {
             return false;
         }
         Object recorded = all.get(ownerKey(key));
-        return recorded instanceof Integer && (Integer) recorded != owner;
+        if (recorded instanceof Integer) {
+            return (Integer) recorded != owner;
+        }
+        // Unmarked payload: only a regular credential server proves ownership. Anything else that data would
+        // touch is ambiguous, so its Keystore keys are kept.
+        return owner == OWNER_DATA && !hasCredentialSibling(prefs, name);
     }
 
     static String ownerKey(String key) {
