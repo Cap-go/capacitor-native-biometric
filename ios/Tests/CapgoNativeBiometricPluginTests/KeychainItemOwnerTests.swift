@@ -96,11 +96,72 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertFalse(KeychainItemOwner.isUntaggedProtectedItem(attributes: data))
     }
 
-    func testReservedCredentialServersAreNotMatchedAsData() {
+    func testReservedCredentialServersAreNotMatchedAsData() throws {
         let plugin = NativeBiometricPlugin()
         // Nothing is stored, so neither lookup may report an item, whatever the keychain access of the host.
         XCTAssertFalse(plugin.checkOwnedProtectedDataExist("token-\(UUID().uuidString)"))
-        XCTAssertFalse(plugin.checkProtectedCredentialsExist("CapgoNativeBiometricSecureData"))
+        // Without keychain access (Swift package test host) the lookup fails and must throw instead of reporting none.
+        do {
+            let found = try plugin.checkProtectedCredentialsExist("CapgoNativeBiometricSecureData")
+            XCTAssertFalse(found)
+        } catch NativeBiometricPlugin.KeychainError.unhandledError(let status) {
+            XCTAssertEqual(status, errSecMissingEntitlement)
+        }
+    }
+
+    // Credential account lookup: only errSecItemNotFound means there are none.
+
+    private let credentialItem: [String: Any] = [
+        kSecAttrAccount as String: "user",
+        kSecAttrGeneric as String: KeychainItemOwner.credentialsTag
+    ]
+    private let dataItem: [String: Any] = [
+        kSecAttrAccount as String: "token",
+        kSecAttrGeneric as String: KeychainItemOwner.dataTag
+    ]
+
+    func testCredentialAccountLookupReturnsNoneOnlyWhenNothingIsFound() throws {
+        XCTAssertEqual(try KeychainItemOwner.protectedCredentialAccounts(
+            lookupStatus: errSecItemNotFound, items: nil, reserved: true, includeAmbiguous: false
+        ), [])
+    }
+
+    func testCredentialAccountLookupThrowsOnOtherFailures() {
+        for status in [errSecInteractionNotAllowed, errSecNotAvailable, errSecMissingEntitlement, errSecDecode] {
+            XCTAssertThrowsError(try KeychainItemOwner.protectedCredentialAccounts(
+                lookupStatus: status, items: nil, reserved: true, includeAmbiguous: false
+            ))
+        }
+    }
+
+    func testCredentialAccountLookupKeepsOnlyCredentialItemsUnderReservedService() throws {
+        XCTAssertEqual(try KeychainItemOwner.protectedCredentialAccounts(
+            lookupStatus: errSecSuccess, items: [credentialItem, dataItem], reserved: true, includeAmbiguous: false
+        ), ["user"])
+        XCTAssertEqual(try KeychainItemOwner.protectedCredentialAccounts(
+            lookupStatus: errSecSuccess, items: [credentialItem, dataItem], reserved: false, includeAmbiguous: false
+        ), ["user", "token"])
+    }
+
+    // Plain data cleanup during a protected write: a failed lookup must not count as removed.
+
+    func testPlainDataLookupFailureIsReportedForUntaggedItems() {
+        XCTAssertTrue(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecNotAvailable))
+        XCTAssertTrue(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecDecode))
+    }
+
+    func testPlainDataLookupIsNotAFailureWhenFoundAbsentOrProtected() {
+        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess))
+        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: false, lookupStatus: errSecItemNotFound))
+        // Items that need user interaction are protected items, kept on purpose, and must not block the write.
+        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(
+            credentialsTagged: false, dataTagged: false, lookupStatus: errSecInteractionNotAllowed
+        ))
+    }
+
+    func testPlainDataLookupIsNotAFailureForTaggedItems() {
+        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: true, dataTagged: false, lookupStatus: errSecNotAvailable))
+        XCTAssertFalse(KeychainItemOwner.isPlainDataLookupFailure(credentialsTagged: false, dataTagged: true, lookupStatus: errSecNotAvailable))
     }
 }
 
@@ -271,8 +332,8 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
     func testCredentialsReadIgnoresDataStoredUnderSameServiceAndAccount() throws {
         add(service: secureService, tag: KeychainItemOwner.dataTag)
 
-        XCTAssertFalse(plugin.checkProtectedCredentialsExist(secureService))
-        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected(secureService))
+        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(secureService))
+        XCTAssertFalse(try plugin.removeLegacyCredentialsIfProtected(secureService))
     }
 
     func testCredentialsUnderDataServiceNameAreRemovedByCredentialDelete() throws {
@@ -324,7 +385,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
 
     func testDeleteCredentialsRemovesLegacyUntaggedProtectedCredentialUnderDataService() throws {
         try addLegacyProtectedCredential(service: plainService, account: key)
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(plainService, includeAmbiguous: true))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(plainService, includeAmbiguous: true))
 
         try plugin.deleteProtectedCredentials(plainService, includeAmbiguous: true)
 
@@ -333,7 +394,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
 
     func testDeleteCredentialsRemovesLegacyUntaggedProtectedCredentialUnderSecureDataService() throws {
         try addLegacyProtectedCredential(service: secureService, account: key)
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(secureService, includeAmbiguous: true))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(secureService, includeAmbiguous: true))
 
         try plugin.deleteProtectedCredentials(secureService, includeAmbiguous: true)
 
@@ -346,7 +407,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.deleteProtectedCredentials(plainService, includeAmbiguous: true)
 
         XCTAssertEqual(readStatus(service: plainService), errSecItemNotFound)
-        XCTAssertFalse(plugin.checkProtectedCredentialsExist(plainService, includeAmbiguous: true))
+        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(plainService, includeAmbiguous: true))
     }
 
     func testSameUsernameReplacementSucceedsOverLegacyUntaggedProtectedCredential() throws {
@@ -359,7 +420,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         )
 
         XCTAssertTrue(exists(service: plainService, tag: KeychainItemOwner.credentialsTag))
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(plainService))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(plainService))
     }
 
     func testPlainDataUnderDataServiceSurvivesCredentialDelete() throws {
@@ -404,7 +465,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         defer { try? plugin.deleteCredentialsFromKeychain(secureService) }
         try addLegacyProtectedCredential(service: secureService, account: key)
 
-        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected(secureService))
+        XCTAssertFalse(try plugin.removeLegacyCredentialsIfProtected(secureService))
         XCTAssertTrue(plugin.checkCredentialsExist(secureService))
         XCTAssertTrue(exists(service: secureService))
     }
@@ -424,8 +485,8 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
     func testIsCredentialsSavedCountsAmbiguousLegacyItem() throws {
         try addLegacyProtectedCredential(service: plainService, account: key)
 
-        XCTAssertFalse(plugin.checkProtectedCredentialsExist(plainService))
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(plainService, includeAmbiguous: true))
+        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(plainService))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(plainService, includeAmbiguous: true))
     }
 
     func testExplicitDeleteRemovesAmbiguousItemButNotDataTaggedItem() throws {
@@ -498,15 +559,15 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
             kSecValueData as String: Data("data".utf8)
         ] as CFDictionary, nil), errSecSuccess)
 
-        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
         XCTAssertFalse(plugin.checkCredentialsExist(server))
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(server))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
 
-        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
-        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
 
         XCTAssertFalse(plugin.checkCredentialsExist(server))
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(server))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
         XCTAssertTrue(plugin.checkCredentialsExist(other))
         XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(service: secureService, account: bystanderAccount))
         XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(service: plainService, account: bystanderAccount, generic: KeychainItemOwner.dataTag))
@@ -549,5 +610,34 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
 
         XCTAssertTrue(plugin.checkDataExist(key))
         XCTAssertTrue(exists(service: secureService))
+    }
+
+    func testStrictPlainDataCleanupRemovesPlainDataAndKeepsProtectedItem() throws {
+        try plugin.storeDataInKeychain("plain", key)
+        try plugin.deleteDataFromKeychain(key, failOnLookupError: true)
+        XCTAssertFalse(plugin.checkDataExist(key))
+
+        try addLegacyProtectedCredential(service: plainService, account: key)
+        XCTAssertNoThrow(try plugin.deleteDataFromKeychain(key, failOnLookupError: true))
+        XCTAssertTrue(exists(service: plainService))
+    }
+
+    func testProtectedDataWriteRemovesPlainCopyThroughStrictCleanup() throws {
+        try plugin.storeDataInKeychain("plain", key)
+
+        try plugin.storeProtectedDataReplacingExisting(
+            "new",
+            key,
+            2,
+            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.key, failOnLookupError: true) }
+        )
+
+        XCTAssertFalse(plugin.checkDataExist(key))
+        XCTAssertTrue(plugin.checkOwnedProtectedDataExist(key))
+    }
+
+    func testCredentialAccountLookupUnderReservedServiceFindsStoredCredentials() throws {
+        add(service: secureService, tag: KeychainItemOwner.credentialsTag)
+        XCTAssertEqual(try plugin.protectedCredentialAccounts(secureService).contains(key), true)
     }
 }

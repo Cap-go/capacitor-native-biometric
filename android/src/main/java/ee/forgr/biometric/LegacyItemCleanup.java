@@ -129,6 +129,56 @@ final class LegacyItemCleanup {
         return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(key);
     }
 
+    /** Copies the protected entry of a key (payload, owner marker and numeric metadata), so a failed commit can put it back. */
+    static java.util.Map<String, Object> snapshotProtected(SharedPreferences prefs, String key) {
+        java.util.Map<String, ?> all = prefs.getAll();
+        java.util.Map<String, Object> snapshot = new java.util.HashMap<>();
+        String payload = SECURE_PREFIX + key;
+        if (all.get(payload) != null) {
+            snapshot.put(payload, all.get(payload));
+        }
+        if (all.get(ownerKey(key)) != null) {
+            snapshot.put(ownerKey(key), all.get(ownerKey(key)));
+        }
+        for (String suffix : PROTECTED_METADATA_SUFFIXES) {
+            Object value = all.get(payload + suffix);
+            if (value != null && !(value instanceof String)) {
+                snapshot.put(payload + suffix, value);
+            }
+        }
+        return snapshot;
+    }
+
+    /**
+     * Commits a plain write that replaces a protected entry. Keystore keys of the replaced entry may only be deleted
+     * after this returns. commit() updates the in-memory preferences even when the disk write fails, so on failure the
+     * protected entry is put back in memory and an IOException is thrown: the call is rejected and the old secret stays
+     * readable with its key.
+     */
+    static void commitReplacement(SharedPreferences prefs, SharedPreferences.Editor editor, java.util.Map<String, Object> snapshot)
+        throws java.io.IOException {
+        if (editor.commit()) {
+            return;
+        }
+        SharedPreferences.Editor restore = prefs.edit();
+        for (java.util.Map.Entry<String, Object> entry : snapshot.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof String) {
+                restore.putString(entry.getKey(), (String) value);
+            } else if (value instanceof Integer) {
+                restore.putInt(entry.getKey(), (Integer) value);
+            } else if (value instanceof Long) {
+                restore.putLong(entry.getKey(), (Long) value);
+            } else if (value instanceof Boolean) {
+                restore.putBoolean(entry.getKey(), (Boolean) value);
+            } else if (value instanceof Float) {
+                restore.putFloat(entry.getKey(), (Float) value);
+            }
+        }
+        restore.apply();
+        throw new java.io.IOException("Failed to persist the plain write");
+    }
+
     /** True when plain credentials of a server named exactly like the alias exist. They use the server name as their Keystore alias. */
     static boolean isAliasUsedByPlainCredentials(SharedPreferences prefs, String alias) {
         return prefs.contains(credentialUsernameKey(alias)) || prefs.contains(credentialPasswordKey(alias));

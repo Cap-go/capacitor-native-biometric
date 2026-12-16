@@ -92,8 +92,8 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertFalse(deleted)
     }
 
-    func testReadStillFailsWhenPlainRemovalFails() {
-        let mustFail = LegacyItemMigration.removeLegacyIfProtected(
+    func testReadStillFailsWhenPlainRemovalFails() throws {
+        let mustFail = try LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { true },
             deleteLegacy: { throw StepError() }
         )
@@ -105,7 +105,22 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricData"))
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricSecureData"))
         XCTAssertFalse(plugin.isReservedKeychainService("example.com"))
-        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected("CapgoNativeBiometricData"))
+        // Without keychain access (Swift package test host) the lookup fails and must throw instead of reporting none.
+        do {
+            let found = try plugin.removeLegacyCredentialsIfProtected("CapgoNativeBiometricData")
+            XCTAssertFalse(found)
+        } catch NativeBiometricPlugin.KeychainError.unhandledError(let status) {
+            XCTAssertEqual(status, errSecMissingEntitlement)
+        }
+    }
+
+    func testFailedExistenceCheckKeepsPlainCopyAndRethrows() {
+        var deleted = false
+        XCTAssertThrowsError(try LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { throw StepError() },
+            deleteLegacy: { deleted = true }
+        ))
+        XCTAssertFalse(deleted)
     }
 }
 
@@ -164,7 +179,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     func testCredentialsReadKeepsPlainItemWhenNoProtectedItemExists() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "pw"), server)
 
-        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertFalse(try plugin.removeLegacyCredentialsIfProtected(server))
         XCTAssertTrue(plugin.checkCredentialsExist(server))
     }
 
@@ -172,9 +187,9 @@ final class LegacyItemKeychainTests: XCTestCase {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "pw"), server)
         addStandInProtectedItem(service: server, account: "user")
 
-        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
         XCTAssertFalse(plugin.checkCredentialsExist(server))
-        XCTAssertTrue(plugin.checkProtectedCredentialsExist(server))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
     }
 
     func testCredentialsReadIgnoresDataItemsWithTheSameServiceName() throws {
@@ -183,7 +198,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         defer { try? plugin.deleteCredentialsFromKeychain(reserved) }
         try plugin.storeDataInKeychain("value", dataKey)
 
-        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected(reserved))
+        XCTAssertFalse(try plugin.removeLegacyCredentialsIfProtected(reserved))
         XCTAssertTrue(plugin.checkCredentialsExist(reserved))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
@@ -283,7 +298,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(protectedItemExists(service: server, account: "bob"))
         XCTAssertEqual(storedValue(service: server, account: "alice"), "secret")
         // The plain copy was superseded by alice's protected item already, so reads still fail as before the call.
-        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
     }
 
     func testFailedRemovalOfOtherAccountKeepsEarlierItemAtSameSlot() throws {

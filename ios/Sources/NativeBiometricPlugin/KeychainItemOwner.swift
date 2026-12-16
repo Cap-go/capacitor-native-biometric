@@ -43,6 +43,32 @@ enum KeychainItemOwner {
         return accessible != (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
     }
 
+    /// Whether the attribute lookup of an untagged item under a data service name failed, so it is unknown whether a
+    /// plain copy is still there. errSecItemNotFound means nothing is there. errSecInteractionNotAllowed means the item
+    /// needs user interaction, which plain data never does, so it is a protected item that is kept on purpose. Any other
+    /// failure counts, and a protected write then fails instead of resolving while a plain copy may remain.
+    static func isPlainDataLookupFailure(credentialsTagged: Bool, dataTagged: Bool, lookupStatus: OSStatus) -> Bool {
+        if credentialsTagged || dataTagged { return false }
+        return lookupStatus != errSecSuccess && lookupStatus != errSecItemNotFound && lookupStatus != errSecInteractionNotAllowed
+    }
+
+    /// Accounts of the protected credential items in a lookup of all items under a service. Only errSecItemNotFound
+    /// means there are none. Any other failed lookup throws, so cleanup and reads never act on an incomplete list.
+    static func protectedCredentialAccounts(
+        lookupStatus: OSStatus,
+        items: [[String: Any]]?,
+        reserved: Bool,
+        includeAmbiguous: Bool
+    ) throws -> [String] {
+        if lookupStatus == errSecItemNotFound { return [] }
+        guard lookupStatus == errSecSuccess else {
+            throw NativeBiometricPlugin.KeychainError.unhandledError(status: lookupStatus)
+        }
+        return (items ?? [])
+            .filter { !reserved || KeychainItemOwner.isProtectedCredentialItem(attributes: $0, includeAmbiguous: includeAmbiguous) }
+            .compactMap { $0[kSecAttrAccount as String] as? String }
+    }
+
     /// Whether the keychain item that the attributes describe is a protected credential stored under a data service name.
     /// Items tagged as credentials are. Items tagged as data are not. Untagged protected items come from older versions
     /// and are ambiguous: protected credentials and protected data both used the same accessibility, so accessibility

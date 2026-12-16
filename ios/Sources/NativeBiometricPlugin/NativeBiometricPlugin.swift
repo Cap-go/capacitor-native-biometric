@@ -179,7 +179,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         do {
-            if removeLegacyCredentialsIfProtected(server) {
+            if try removeLegacyCredentialsIfProtected(server) {
                 throw KeychainError.noPassword
             }
             let credentials = try getCredentialsFromKeychain(server)
@@ -327,7 +327,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     value,
                     key,
                     accessControl,
-                    deleteLegacy: { try self.deleteDataFromKeychain(key) }
+                    deleteLegacy: { try self.deleteDataFromKeychain(key, failOnLookupError: true) }
                 )
                 call.resolve()
             } catch {
@@ -521,7 +521,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Removes the plain data item, but only when it is data. Items tagged as credentials are left alone, and so are
     /// untagged items stored with the accessibility of protected items: those are protected credentials of a server
     /// named like the data service written by an older version. Plain data of older versions uses the default.
-    func deleteDataFromKeychain(_ key: String) throws {
+    /// With failOnLookupError, an untagged item whose lookup failed (see KeychainItemOwner.isPlainDataLookupFailure)
+    /// throws instead of being skipped, so a protected write does not resolve while its plain copy may remain.
+    func deleteDataFromKeychain(_ key: String, failOnLookupError: Bool = false) throws {
         let credentialsTagged = KeychainExistenceCheck.protectedItemExists(
             service: dataService,
             account: dataAccount(key),
@@ -535,6 +537,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         var lookup: (status: OSStatus, accessible: String?) = (errSecItemNotFound, nil)
         if !credentialsTagged && !dataTagged {
             lookup = itemAccessibility(service: dataService, account: dataAccount(key))
+        }
+        if failOnLookupError && KeychainItemOwner.isPlainDataLookupFailure(
+            credentialsTagged: credentialsTagged,
+            dataTagged: dataTagged,
+            lookupStatus: lookup.status
+        ) {
+            throw KeychainError.unhandledError(status: lookup.status)
         }
         guard KeychainItemOwner.shouldDeletePlainData(
             credentialsTagged: credentialsTagged,
@@ -641,7 +650,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     func removeLegacyDataIfProtected(_ key: String) -> Bool {
         return LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { self.checkOwnedProtectedDataExist(key) },
-            deleteLegacy: { try self.deleteDataFromKeychain(key) }
+            deleteLegacy: { try? self.deleteDataFromKeychain(key) }
         )
     }
 
@@ -710,7 +719,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         var obj = JSObject()
-        obj["isSaved"] = checkCredentialsExist(server) || checkProtectedCredentialsExist(server, includeAmbiguous: true)
+        // A failed lookup counts as saved, as KeychainExistenceCheck does for items that need user interaction.
+        let protectedSaved = (try? checkProtectedCredentialsExist(server, includeAmbiguous: true)) ?? true
+        obj["isSaved"] = checkCredentialsExist(server) || protectedSaved
         call.resolve(obj)
     }
 
@@ -723,10 +734,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return status == errSecSuccess
     }
 
-    func checkProtectedCredentialsExist(_ server: String, includeAmbiguous: Bool = false) -> Bool {
+    func checkProtectedCredentialsExist(_ server: String, includeAmbiguous: Bool = false) throws -> Bool {
         // Under a data service name only protected credential items count, not data.
         if isReservedKeychainService(server) {
-            return !protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous).isEmpty
+            return try !protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous).isEmpty
         }
         return KeychainExistenceCheck.protectedItemExists(service: server)
     }
@@ -734,7 +745,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Accounts of the protected credential items stored under a service. Under a data service name that is the items
     /// tagged as credentials, plus the untagged protected items of older versions when includeAmbiguous is set. Those
     /// can be credentials or data, so implicit cleanup never includes them. Data tagged items are never included.
-    func protectedCredentialAccounts(_ service: String, includeAmbiguous: Bool = false) -> [String] {
+    func protectedCredentialAccounts(_ service: String, includeAmbiguous: Bool = false) throws -> [String] {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
@@ -745,12 +756,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecUseAuthenticationContext as String: context
         ]
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]] else { return [] }
-        let reserved = isReservedKeychainService(service)
-        return items
-            .filter { !reserved || KeychainItemOwner.isProtectedCredentialItem(attributes: $0, includeAmbiguous: includeAmbiguous) }
-            .compactMap { $0[kSecAttrAccount as String] as? String }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return try KeychainItemOwner.protectedCredentialAccounts(
+            lookupStatus: status,
+            items: result as? [[String: Any]],
+            reserved: isReservedKeychainService(service),
+            includeAmbiguous: includeAmbiguous
+        )
     }
 
     func storeProtectedCredentials(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
@@ -819,7 +831,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             removeAddedProtected: { try self.deleteProtectedCredentialItem(service: server, account: credentials.username) },
             deleteLegacy: deleteLegacy,
             deleteSupersededProtected: {
-                for account in self.protectedCredentialAccounts(server) where account != credentials.username {
+                for account in try self.protectedCredentialAccounts(server) where account != credentials.username {
                     try removeOtherAccount(account)
                 }
             },
@@ -843,10 +855,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
-    func removeLegacyCredentialsIfProtected(_ server: String) -> Bool {
-        return LegacyItemMigration.removeLegacyIfProtected(
-            protectedExists: { self.checkProtectedCredentialsExist(server) },
-            deleteLegacy: { try self.deleteCredentialsFromKeychain(server) }
+    /// A failed lookup throws and leaves the plain copy in place, so the read fails without removing it.
+    func removeLegacyCredentialsIfProtected(_ server: String) throws -> Bool {
+        return try LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { try self.checkProtectedCredentialsExist(server) },
+            deleteLegacy: { try? self.deleteCredentialsFromKeychain(server) }
         )
     }
 
@@ -866,7 +879,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     func deleteProtectedCredentials(_ server: String, includeAmbiguous: Bool = false) throws {
         // Under a data service name only protected credential items are removed, one account at a time.
         if isReservedKeychainService(server) {
-            for account in protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous) {
+            for account in try protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous) {
                 try deleteProtectedCredentialItem(service: server, account: account)
             }
             return
