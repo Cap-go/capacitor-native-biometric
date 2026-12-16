@@ -541,4 +541,95 @@ public class LegacyItemCleanupTest {
 
         assertTrue(prefs.contains(LegacyItemCleanup.ownerKey("example.com")));
     }
+
+    private java.util.Map<String, Object> snapshot() {
+        return new java.util.HashMap<String, Object>(prefs.getAll());
+    }
+
+    private void seedBystanders() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("other.com-username", "u2").putString("other.com-password", "p2");
+        seed.putString("data_other", "plain-other");
+        seed.putString("secure_data_other", "cipher-other");
+        LegacyItemCleanup.markOwner(seed, "data_other", LegacyItemCleanup.OWNER_DATA);
+        // Unmarked protected payload written by an older version for a data key: ambiguous, never owned by cleanup.
+        seed.putString("secure_data_legacy", "cipher-legacy");
+        seed.commit();
+    }
+
+    // An interrupted migration is the state a crash can leave: the protected copy is stored and the plain copy is
+    // still there. There is no separate pending marker. The owner marker belongs to the protected entry, so a plain
+    // read removes only the superseded plain copy and the marker stays with the protected payload.
+    @Test
+    public void interruptedCredentialsMigration_readFinishesItAndRepeatedReadsChangeNothing() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("example.com-username", "u").putString("example.com-password", "p");
+        seed.putString("secure_example.com", "ciphertext").putInt("secure_example.com_validity", 5);
+        seed.putInt("secure_example.com_access_control", 2);
+        LegacyItemCleanup.markOwner(seed, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+        seedBystanders();
+        java.util.Map<String, Object> bystanders = snapshot();
+        for (String name : new String[] { "example.com-username", "example.com-password" }) {
+            bystanders.remove(name);
+        }
+
+        assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+        java.util.Map<String, Object> afterFirst = snapshot();
+        assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+        assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+
+        assertEquals(afterFirst, snapshot());
+        assertEquals(bystanders, snapshot());
+        assertNull(prefs.getString("example.com-username", null));
+        assertNull(prefs.getString("example.com-password", null));
+        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+        assertEquals(5, prefs.getInt("secure_example.com_validity", -1));
+        assertEquals(2, prefs.getInt("secure_example.com_access_control", -1));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS));
+        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("example.com"), -1));
+    }
+
+    @Test
+    public void interruptedDataMigration_readFinishesItAndRepeatedReadsChangeNothing() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("data_token", "plain").putString("secure_data_token", "ciphertext");
+        seed.putInt("secure_data_token_validity", 5).putInt("secure_data_token_access_control", 1);
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+        seedBystanders();
+        java.util.Map<String, Object> bystanders = snapshot();
+        bystanders.remove("data_token");
+
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+        java.util.Map<String, Object> afterFirst = snapshot();
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+
+        assertEquals(afterFirst, snapshot());
+        assertEquals(bystanders, snapshot());
+        assertNull(prefs.getString("data_token", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_token", null));
+        assertEquals(5, prefs.getInt("secure_data_token_validity", -1));
+        assertEquals(1, prefs.getInt("secure_data_token_access_control", -1));
+        assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), -1));
+    }
+
+    @Test
+    public void interruptedMigration_readNeverTouchesUnmarkedOrOtherKindProtectedEntries() {
+        SharedPreferences.Editor seed = prefs.edit();
+        // Plain data whose only protected sibling is unmarked (older version) or owned by credentials.
+        seed.putString("data_a", "plain-a").putString("secure_data_a", "cipher-a");
+        seed.putString("data_b", "plain-b").putString("secure_data_b", "cipher-b");
+        LegacyItemCleanup.markOwner(seed, "data_b", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+        java.util.Map<String, Object> before = snapshot();
+
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_a"));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_b"));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_a"));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_b"));
+
+        assertEquals(before, snapshot());
+    }
 }

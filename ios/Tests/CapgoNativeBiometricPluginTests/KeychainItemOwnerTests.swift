@@ -469,4 +469,85 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         XCTAssertFalse(exists(service: plainService))
         XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(service: plainService, account: second))
     }
+
+    // Interrupted migration: the protected copy was stored and the process stopped before the plain copy was removed.
+    // A plain read finishes the migration, repeating it changes nothing, and it never removes a protected item, an
+    // untagged protected item of an older version, a data tagged item or the items of other servers and keys.
+    // The keychain has no separate pending marker: the owner tag lives on the protected item and must stay.
+    func testInterruptedCredentialMigrationIsFinishedByReadsAndIsIdempotent() throws {
+        let server = "interrupted-\(UUID().uuidString).example.com"
+        let other = "interrupted-other-\(UUID().uuidString).example.com"
+        let bystanderAccount = key + "-bystander"
+        defer {
+            try? plugin.deleteCredentialsFromKeychain(server)
+            try? plugin.deleteProtectedCredentials(server)
+            try? plugin.deleteCredentialsFromKeychain(other)
+            for service in [secureService, plainService] {
+                SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: bystanderAccount] as CFDictionary)
+            }
+        }
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        try plugin.storeProtectedCredentials(NativeBiometricPlugin.Credentials(username: "user", password: "secret"), server, 2)
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "other", password: "pw"), other)
+        try addLegacyProtectedCredential(service: secureService, account: bystanderAccount)
+        XCTAssertEqual(SecItemAdd([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: plainService,
+            kSecAttrAccount as String: bystanderAccount,
+            kSecAttrGeneric as String: KeychainItemOwner.dataTag,
+            kSecValueData as String: Data("data".utf8)
+        ] as CFDictionary, nil), errSecSuccess)
+
+        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertFalse(plugin.checkCredentialsExist(server))
+        XCTAssertTrue(plugin.checkProtectedCredentialsExist(server))
+
+        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertTrue(plugin.removeLegacyCredentialsIfProtected(server))
+
+        XCTAssertFalse(plugin.checkCredentialsExist(server))
+        XCTAssertTrue(plugin.checkProtectedCredentialsExist(server))
+        XCTAssertTrue(plugin.checkCredentialsExist(other))
+        XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(service: secureService, account: bystanderAccount))
+        XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(service: plainService, account: bystanderAccount, generic: KeychainItemOwner.dataTag))
+        XCTAssertThrowsError(try plugin.getCredentialsFromKeychain(server))
+    }
+
+    func testInterruptedDataMigrationIsFinishedByReadsAndIsIdempotent() throws {
+        let bystander = key + "-bystander"
+        defer {
+            for service in [secureService, plainService] {
+                SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: bystander] as CFDictionary)
+            }
+        }
+        try plugin.storeDataInKeychain("plain", key)
+        try plugin.storeProtectedData("secret", key, 2)
+        try plugin.storeDataInKeychain("other-plain", bystander)
+        try addLegacyProtectedCredential(service: secureService, account: bystander)
+
+        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertFalse(plugin.checkDataExist(key))
+        XCTAssertTrue(plugin.checkOwnedProtectedDataExist(key))
+
+        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
+
+        XCTAssertFalse(plugin.checkDataExist(key))
+        XCTAssertTrue(plugin.checkOwnedProtectedDataExist(key))
+        XCTAssertTrue(exists(service: secureService, tag: KeychainItemOwner.dataTag))
+        XCTAssertTrue(plugin.checkDataExist(bystander))
+        XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(service: secureService, account: bystander))
+        XCTAssertFalse(KeychainExistenceCheck.protectedItemExists(service: secureService, account: bystander, generic: KeychainItemOwner.dataTag))
+    }
+
+    func testReadWithoutProtectedCopyIsANoOpEvenWhenRepeated() throws {
+        try plugin.storeDataInKeychain("plain", key)
+        try addLegacyProtectedCredential(service: secureService, account: key)
+
+        XCTAssertFalse(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertFalse(plugin.removeLegacyDataIfProtected(key))
+
+        XCTAssertTrue(plugin.checkDataExist(key))
+        XCTAssertTrue(exists(service: secureService))
+    }
 }
