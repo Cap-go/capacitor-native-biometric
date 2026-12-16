@@ -1,5 +1,6 @@
 import XCTest
 import Security
+import LocalAuthentication
 @testable import NativeBiometricPlugin
 
 final class KeychainItemOwnerTests: XCTestCase {
@@ -72,6 +73,17 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecItemNotFound, accessible: nil))
         XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecInteractionNotAllowed, accessible: nil))
         XCTAssertFalse(KeychainItemOwner.shouldDeletePlainData(credentialsTagged: false, dataTagged: false, lookupStatus: errSecSuccess, accessible: nil))
+    }
+
+    func testProtectedCredentialItemIsRecognisedByTagOrAccessibility() {
+        let protectedAccessible = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String
+        let defaultAccessible = kSecAttrAccessibleWhenUnlocked as String
+
+        XCTAssertTrue(KeychainItemOwner.isProtectedCredentialItem(attributes: [kSecAttrGeneric as String: KeychainItemOwner.credentialsTag, kSecAttrAccessible as String: defaultAccessible]))
+        XCTAssertTrue(KeychainItemOwner.isProtectedCredentialItem(attributes: [kSecAttrAccessible as String: protectedAccessible]))
+        XCTAssertFalse(KeychainItemOwner.isProtectedCredentialItem(attributes: [kSecAttrGeneric as String: KeychainItemOwner.dataTag, kSecAttrAccessible as String: protectedAccessible]))
+        XCTAssertFalse(KeychainItemOwner.isProtectedCredentialItem(attributes: [kSecAttrAccessible as String: defaultAccessible]))
+        XCTAssertFalse(KeychainItemOwner.isProtectedCredentialItem(attributes: [:]))
     }
 
     func testReservedCredentialServersAreNotMatchedAsData() {
@@ -259,5 +271,103 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.deleteProtectedCredentials(secureService)
 
         XCTAssertFalse(exists(service: secureService))
+    }
+
+    // Legacy untagged protected credentials under the data service names
+
+    private func addLegacyProtectedCredential(service: String, account: String) throws {
+        guard let access = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+            .biometryAny,
+            nil
+        ) else {
+            return XCTFail("Could not create access control")
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data("secret".utf8),
+            kSecAttrAccessControl as String: access
+        ]
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecAuthFailed || status == errSecNotAvailable {
+            throw XCTSkip("This host cannot store items that require a passcode (status \(status))")
+        }
+        XCTAssertEqual(status, errSecSuccess)
+    }
+
+    private func readStatus(service: String) -> OSStatus {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil)
+    }
+
+    func testDeleteCredentialsRemovesLegacyUntaggedProtectedCredentialUnderDataService() throws {
+        try addLegacyProtectedCredential(service: plainService, account: key)
+        XCTAssertTrue(plugin.checkProtectedCredentialsExist(plainService))
+
+        try plugin.deleteProtectedCredentials(plainService)
+
+        XCTAssertFalse(exists(service: plainService))
+    }
+
+    func testDeleteCredentialsRemovesLegacyUntaggedProtectedCredentialUnderSecureDataService() throws {
+        try addLegacyProtectedCredential(service: secureService, account: key)
+        XCTAssertTrue(plugin.checkProtectedCredentialsExist(secureService))
+
+        try plugin.deleteProtectedCredentials(secureService)
+
+        XCTAssertFalse(exists(service: secureService))
+    }
+
+    func testCredentialsReadAfterDeleteFindsNothing() throws {
+        try addLegacyProtectedCredential(service: plainService, account: key)
+
+        try plugin.deleteProtectedCredentials(plainService)
+
+        XCTAssertEqual(readStatus(service: plainService), errSecItemNotFound)
+        XCTAssertFalse(plugin.checkProtectedCredentialsExist(plainService))
+    }
+
+    func testSameUsernameReplacementSucceedsOverLegacyUntaggedProtectedCredential() throws {
+        try addLegacyProtectedCredential(service: plainService, account: key)
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: key, password: "new-password"),
+            plainService,
+            2
+        )
+
+        XCTAssertTrue(exists(service: plainService, tag: KeychainItemOwner.credentialsTag))
+        XCTAssertTrue(plugin.checkProtectedCredentialsExist(plainService))
+    }
+
+    func testPlainDataUnderDataServiceSurvivesCredentialDelete() throws {
+        try plugin.storeDataInKeychain("plain", key)
+        try addLegacyProtectedCredential(service: plainService, account: key + "-credential")
+        defer { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: plainService, kSecAttrAccount as String: key + "-credential"] as CFDictionary) }
+
+        try plugin.deleteProtectedCredentials(plainService)
+
+        XCTAssertTrue(plugin.checkDataExist(key))
+        XCTAssertEqual(readStatus(service: plainService), errSecSuccess)
+    }
+
+    func testDataTaggedProtectedItemSurvivesCredentialDelete() throws {
+        add(service: secureService, tag: KeychainItemOwner.dataTag)
+
+        try plugin.deleteProtectedCredentials(secureService)
+
+        XCTAssertTrue(exists(service: secureService, tag: KeychainItemOwner.dataTag))
     }
 }

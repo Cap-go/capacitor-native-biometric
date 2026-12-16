@@ -42,4 +42,14 @@ enum KeychainItemOwner {
         guard lookupStatus == errSecSuccess, let accessible = accessible else { return false }
         return accessible != (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
     }
+
+    /// Whether the keychain item that the attributes describe is a protected credential stored under a data service name.
+    /// Items tagged as credentials are. Items tagged as data are not. Untagged items come from older versions: protected
+    /// items are always stored as kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, plain data uses the default.
+    static func isProtectedCredentialItem(attributes: [String: Any]) -> Bool {
+        if isTagged(attributes: attributes, tag: credentialsTag) { return true }
+        if isTagged(attributes: attributes, tag: dataTag) { return false }
+        let accessible = attributes[kSecAttrAccessible as String] as? String
+        return accessible == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
+    }
 }

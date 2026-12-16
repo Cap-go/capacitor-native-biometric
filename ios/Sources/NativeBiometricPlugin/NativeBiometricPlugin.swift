@@ -696,11 +696,31 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func checkProtectedCredentialsExist(_ server: String) -> Bool {
-        // Under a data service name the item must be positively tagged as credentials, not data.
-        return KeychainExistenceCheck.protectedItemExists(
-            service: server,
-            generic: isReservedKeychainService(server) ? KeychainItemOwner.credentialsTag : nil
-        )
+        // Under a data service name only protected credential items count, not data.
+        if isReservedKeychainService(server) {
+            return !protectedCredentialAccounts(server).isEmpty
+        }
+        return KeychainExistenceCheck.protectedItemExists(service: server)
+    }
+
+    /// Accounts of the protected credential items stored under a data service name. That is the items tagged as
+    /// credentials and the untagged protected items that older versions wrote. Data items are never included.
+    func protectedCredentialAccounts(_ service: String) -> [String] {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]] else { return [] }
+        return items
+            .filter { KeychainItemOwner.isProtectedCredentialItem(attributes: $0) }
+            .compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
     func storeProtectedCredentials(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
@@ -762,12 +782,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func deleteProtectedCredentials(_ server: String) throws {
-        // Under a data service name only items positively written as credentials are removed.
-        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: server]
+        // Under a data service name only protected credential items are removed, one account at a time.
         if isReservedKeychainService(server) {
-            query[kSecAttrGeneric as String] = KeychainItemOwner.credentialsTag
+            for account in protectedCredentialAccounts(server) {
+                let accountQuery: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: server,
+                    kSecAttrAccount as String: account
+                ]
+                let accountStatus = SecItemDelete(accountQuery as CFDictionary)
+                guard accountStatus == errSecSuccess || accountStatus == errSecItemNotFound else {
+                    throw KeychainError.unhandledError(status: accountStatus)
+                }
+            }
+            return
         }
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: server]
 
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
