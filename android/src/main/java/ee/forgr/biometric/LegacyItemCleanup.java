@@ -191,6 +191,8 @@ final class LegacyItemCleanup {
 
     /**
      * If a protected copy exists, drops the plain credential entries.
+     * Servers named like data_ or secure_ entries keep their plain read: a plain credential write for such a server
+     * does not replace the protected copy, so failing the read there would hide the latest plain write.
      *
      * @return true when a protected copy exists (the plain read must then fail)
      */
@@ -206,11 +208,14 @@ final class LegacyItemCleanup {
 
     /**
      * If a protected copy exists, drops the plain data entry.
+     * A data owned protected copy always wins over the plain entry, so the read fails even when the plain entry is
+     * kept because its name is ambiguous (removeData skips it). A plain data write removes a data owned protected
+     * copy, so the latest write is still the one that is read.
      *
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropDataIfProtected(SharedPreferences prefs, String storageKey) {
-        if (isDataKeyAmbiguous(prefs, storageKey) || !hasProtected(prefs, storageKey, OWNER_DATA)) {
+        if (!hasProtected(prefs, storageKey, OWNER_DATA)) {
             return false;
         }
         SharedPreferences.Editor editor = prefs.edit();

@@ -632,4 +632,57 @@ public class LegacyItemCleanupTest {
 
         assertEquals(before, snapshot());
     }
+
+    @Test
+    public void dataRead_failsWhenDataOwnedProtectedCopyExistsForAmbiguousKey() {
+        // data_token-username is also the username entry of credential server data_token while its sibling exists.
+        prefs
+            .edit()
+            .putString("data_token-username", "old-plain")
+            .putString("data_token-password", "sibling")
+            .putString("secure_data_token-username", "ciphertext")
+            .putInt(LegacyItemCleanup.ownerKey("data_token-username"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token-username"));
+        // The ambiguous plain entries are kept, only the read is refused.
+        assertEquals("old-plain", prefs.getString("data_token-username", null));
+        assertEquals("sibling", prefs.getString("data_token-password", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_token-username", null));
+    }
+
+    @Test
+    public void dataRead_keepsAmbiguousPlainEntryWhenProtectedCopyIsOwnedByCredentials() {
+        prefs
+            .edit()
+            .putString("data_token-username", "plain")
+            .putString("data_token-password", "sibling")
+            .putString("secure_data_token-username", "ciphertext")
+            .putInt(LegacyItemCleanup.ownerKey("data_token-username"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .commit();
+
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token-username"));
+        assertEquals("plain", prefs.getString("data_token-username", null));
+    }
+
+    @Test
+    public void plainDataWriteAfterProtectedWrite_isReadAgainForAmbiguousKey() {
+        prefs
+            .edit()
+            .putString("data_token-username", "old-plain")
+            .putString("data_token-password", "sibling")
+            .putString("secure_data_token-username", "ciphertext")
+            .putInt(LegacyItemCleanup.ownerKey("data_token-username"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+
+        // Plain setData: writes the plain entry and removes the data owned protected copy in one commit.
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("data_token-username", "new-plain");
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token-username", LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token-username"));
+        assertEquals("new-plain", prefs.getString("data_token-username", null));
+        assertNull(prefs.getString("secure_data_token-username", null));
+    }
 }

@@ -204,9 +204,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if accessControl > 0 {
             do {
-                try LegacyItemMigration.replaceLegacy(
-                    storeProtected: { try self.storeProtectedCredentialsReplacingExisting(credentials, server, accessControl) },
-                    deleteProtected: { try self.deleteProtectedCredentials(server) },
+                try storeProtectedCredentialsReplacingExisting(
+                    credentials,
+                    server,
+                    accessControl,
                     deleteLegacy: { try self.deleteCredentialsFromKeychain(server) }
                 )
                 call.resolve()
@@ -322,9 +323,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if accessControl > 0 {
             do {
-                try LegacyItemMigration.replaceLegacy(
-                    storeProtected: { try self.storeProtectedDataReplacingExisting(value, key, accessControl) },
-                    deleteProtected: { try self.deleteProtectedData(key) },
+                try storeProtectedDataReplacingExisting(
+                    value,
+                    key,
+                    accessControl,
                     deleteLegacy: { try self.deleteDataFromKeychain(key) }
                 )
                 call.resolve()
@@ -600,14 +602,39 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
 
-    func storeProtectedDataReplacingExisting(_ value: String, _ key: String, _ accessControl: Int) throws {
-        do {
-            try storeProtectedData(value, key, accessControl)
-        } catch KeychainError.duplicateItem {
-            // An explicit write replaces data items of any age, but never credentials stored under this slot.
-            try deleteProtectedData(key, includingUntagged: true)
-            try storeProtectedData(value, key, accessControl)
-        }
+    /// Writes protected data and removes the plain copy through LegacyItemMigration.replaceLegacy, so a failed write
+    /// leaves the earlier protected item and the plain item as they were. An explicit write replaces data items of any
+    /// age at this slot, but never credentials stored under it: then the write fails with duplicateItem and nothing
+    /// is removed.
+    func storeProtectedDataReplacingExisting(
+        _ value: String,
+        _ key: String,
+        _ accessControl: Int,
+        deleteLegacy: () throws -> Void = {}
+    ) throws {
+        try LegacyItemMigration.replaceLegacy(
+            addProtected: {
+                do {
+                    try self.storeProtectedData(value, key, accessControl)
+                    return .added
+                } catch KeychainError.duplicateItem {
+                    let slotHoldsCredentials = KeychainExistenceCheck.protectedItemExists(
+                        service: self.secureDataService,
+                        account: self.dataAccount(key),
+                        generic: KeychainItemOwner.credentialsTag
+                    )
+                    guard !slotHoldsCredentials else { throw KeychainError.duplicateItem }
+                    return .slotOccupied
+                }
+            },
+            removeAddedProtected: { try self.deleteProtectedData(key) },
+            deleteLegacy: deleteLegacy,
+            deleteSupersededProtected: {},
+            replaceOccupiedSlot: {
+                try self.deleteProtectedData(key, includingUntagged: true)
+                try self.storeProtectedData(value, key, accessControl)
+            }
+        )
     }
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
@@ -757,27 +784,50 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
 
-    /// Writes protected credentials so that they are the only protected credentials of the server. When an item already
-    /// sits at this exact server and account, it is replaced, unless it is tagged as data: then the write fails with
-    /// duplicateItem and the data stays. Untagged items of older versions at that exact slot are replaced because the
-    /// caller targets that server and account explicitly. Other accounts of the server are removed after the add, so
-    /// the lookup by server finds the new credentials, and an add that fails leaves the old ones in place.
-    func storeProtectedCredentialsReplacingExisting(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
-        do {
-            try storeProtectedCredentials(credentials, server, accessControl)
-        } catch KeychainError.duplicateItem {
-            let slotHoldsData = KeychainExistenceCheck.protectedItemExists(
-                service: server,
-                account: credentials.username,
-                generic: KeychainItemOwner.dataTag
-            )
-            guard !slotHoldsData else { throw KeychainError.duplicateItem }
-            try deleteProtectedCredentialItem(service: server, account: credentials.username)
-            try storeProtectedCredentials(credentials, server, accessControl)
+    /// Writes protected credentials so that they are the only protected credentials of the server, and removes the
+    /// plain copy, through LegacyItemMigration.replaceLegacy. When an item already sits at this exact server and
+    /// account, it is replaced, unless it is tagged as data: then the write fails with duplicateItem and nothing is
+    /// removed. Untagged items of older versions at that exact slot are replaced because the caller targets that
+    /// server and account explicitly. Other accounts of the server are removed so the lookup by server finds the new
+    /// credentials. A write that fails at any step leaves the earlier protected credentials in place and does not
+    /// leave the new item stored. deleteOtherAccount is a test seam for removing one superseded account.
+    func storeProtectedCredentialsReplacingExisting(
+        _ credentials: Credentials,
+        _ server: String,
+        _ accessControl: Int,
+        deleteLegacy: () throws -> Void = {},
+        deleteOtherAccount: ((String) throws -> Void)? = nil
+    ) throws {
+        let removeOtherAccount = deleteOtherAccount ?? { account in
+            try self.deleteProtectedCredentialItem(service: server, account: account)
         }
-        for account in protectedCredentialAccounts(server) where account != credentials.username {
-            try deleteProtectedCredentialItem(service: server, account: account)
-        }
+        try LegacyItemMigration.replaceLegacy(
+            addProtected: {
+                do {
+                    try self.storeProtectedCredentials(credentials, server, accessControl)
+                    return .added
+                } catch KeychainError.duplicateItem {
+                    let slotHoldsData = KeychainExistenceCheck.protectedItemExists(
+                        service: server,
+                        account: credentials.username,
+                        generic: KeychainItemOwner.dataTag
+                    )
+                    guard !slotHoldsData else { throw KeychainError.duplicateItem }
+                    return .slotOccupied
+                }
+            },
+            removeAddedProtected: { try self.deleteProtectedCredentialItem(service: server, account: credentials.username) },
+            deleteLegacy: deleteLegacy,
+            deleteSupersededProtected: {
+                for account in self.protectedCredentialAccounts(server) where account != credentials.username {
+                    try removeOtherAccount(account)
+                }
+            },
+            replaceOccupiedSlot: {
+                try self.deleteProtectedCredentialItem(service: server, account: credentials.username)
+                try self.storeProtectedCredentials(credentials, server, accessControl)
+            }
+        )
     }
 
     private func deleteProtectedCredentialItem(service: String, account: String) throws {
