@@ -692,10 +692,11 @@ public class AuthActivity extends AppCompatActivity {
 
             String encoded = Base64.encodeToString(combined, Base64.DEFAULT);
 
-            SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
+            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit();
             editor.putString("secure_" + server, encoded);
             if ("setSecureData".equals(mode)) {
-                LegacyItemCleanup.removeData(editor, server);
+                LegacyItemCleanup.removeData(prefs, editor, server);
             } else {
                 LegacyItemCleanup.removeCredentials(editor, server);
             }

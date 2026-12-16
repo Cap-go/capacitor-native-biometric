@@ -5,20 +5,48 @@ import android.content.SharedPreferences;
 /**
  * Keeps a single copy of each stored secret. Once a value lives in the biometric-protected
  * entry (`secure_<key>`), the plain entry written by `setCredentials` / `setData` without
- * access control is removed.
+ * access control is removed, and a later plain write replaces the protected entry.
+ *
+ * Credential entries (`<server>-username`, `<server>-password`) and data entries (`data_<key>`)
+ * share one preferences file, so some names can belong to either kind. Cleanup leaves such
+ * ambiguous names alone instead of guessing.
  */
 final class LegacyItemCleanup {
 
     private static final String DATA_KEY_PREFIX = "data_";
+    private static final String USERNAME_SUFFIX = "-username";
+    private static final String PASSWORD_SUFFIX = "-password";
+    private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format" };
 
     private LegacyItemCleanup() {}
 
     static String credentialUsernameKey(String server) {
-        return server + "-username";
+        return server + USERNAME_SUFFIX;
     }
 
     static String credentialPasswordKey(String server) {
-        return server + "-password";
+        return server + PASSWORD_SUFFIX;
+    }
+
+    /** Credential servers starting with `data_` can collide with data entries, so they are left alone. */
+    static boolean isCredentialServerAmbiguous(String server) {
+        return server.startsWith(DATA_KEY_PREFIX);
+    }
+
+    /**
+     * A data entry such as `data_accounts-username` is also the username entry of credential server
+     * `data_accounts` when its `-password` sibling exists. In that case the entry is left alone.
+     */
+    static boolean isDataKeyAmbiguous(SharedPreferences prefs, String storageKey) {
+        if (storageKey.endsWith(USERNAME_SUFFIX)) {
+            String server = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length());
+            return prefs.contains(credentialPasswordKey(server));
+        }
+        if (storageKey.endsWith(PASSWORD_SUFFIX)) {
+            String server = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length());
+            return prefs.contains(credentialUsernameKey(server));
+        }
+        return false;
     }
 
     /** Queues removal of the plain credential entries on an editor that also writes the protected entry. */
@@ -31,22 +59,30 @@ final class LegacyItemCleanup {
     }
 
     /** Queues removal of the plain data entry on an editor that also writes the protected entry. */
-    static void removeData(SharedPreferences.Editor editor, String storageKey) {
+    static void removeData(SharedPreferences prefs, SharedPreferences.Editor editor, String storageKey) {
+        if (isDataKeyAmbiguous(prefs, storageKey)) {
+            return;
+        }
         editor.remove(storageKey);
     }
 
-    /** Queues removal of the protected entries for a key on an editor that also writes the plain entry. */
-    static void removeProtected(SharedPreferences.Editor editor, String key) {
-        editor.remove("secure_" + key);
-        editor.remove("secure_" + key + "_validity");
-        editor.remove("secure_" + key + "_auth_scheme");
-        editor.remove("secure_" + key + "_access_control");
-        editor.remove(AsymmetricSecureDataHelper.secureFormatKey(key));
-    }
-
-    /** Data entries are stored under `data_<key>`, so credential servers with that prefix are ambiguous and left alone. */
-    static boolean isCredentialServerAmbiguous(String server) {
-        return server.startsWith(DATA_KEY_PREFIX);
+    /**
+     * Queues removal of the protected entry for a key on an editor that also writes the plain entry.
+     * The payload is a string and its metadata entries are numbers, so a string stored under a
+     * metadata-like name (another key's payload, such as `secure_<key>_validity`) is kept.
+     */
+    static void removeProtected(SharedPreferences prefs, SharedPreferences.Editor editor, String key) {
+        java.util.Map<String, ?> all = prefs.getAll();
+        if (all.get("secure_" + key) instanceof String) {
+            editor.remove("secure_" + key);
+        }
+        for (String suffix : PROTECTED_METADATA_SUFFIXES) {
+            String name = "secure_" + key + suffix;
+            Object value = all.get(name);
+            if (value != null && !(value instanceof String)) {
+                editor.remove(name);
+            }
+        }
     }
 
     static boolean hasProtected(SharedPreferences prefs, String key) {
@@ -74,11 +110,11 @@ final class LegacyItemCleanup {
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropDataIfProtected(SharedPreferences prefs, String storageKey) {
-        if (!hasProtected(prefs, storageKey)) {
+        if (isDataKeyAmbiguous(prefs, storageKey) || !hasProtected(prefs, storageKey)) {
             return false;
         }
         SharedPreferences.Editor editor = prefs.edit();
-        removeData(editor, storageKey);
+        removeData(prefs, editor, storageKey);
         editor.apply();
         return true;
     }

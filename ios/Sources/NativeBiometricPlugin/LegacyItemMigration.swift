@@ -17,4 +17,15 @@ enum LegacyItemMigration {
             throw error
         }
     }
+
+    /// Read path: when a protected copy exists, removes the plain copy.
+    /// Returns true when a protected copy exists, so the plain read must fail even if the removal did not succeed.
+    static func removeLegacyIfProtected(
+        protectedExists: () -> Bool,
+        deleteLegacy: () throws -> Void
+    ) -> Bool {
+        guard protectedExists() else { return false }
+        try? deleteLegacy()
+        return true
+    }
 }

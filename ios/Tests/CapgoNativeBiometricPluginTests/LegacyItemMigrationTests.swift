@@ -39,10 +39,49 @@ final class LegacyItemMigrationTests: XCTestCase {
         )
         XCTAssertEqual(steps, ["store", "deleteLegacy", "rollback"])
     }
+
+    func testReadRemovesPlainItemWhenProtectedItemExists() {
+        var deleted = false
+        let mustFail = LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { true },
+            deleteLegacy: { deleted = true }
+        )
+        XCTAssertTrue(mustFail)
+        XCTAssertTrue(deleted)
+    }
+
+    func testReadKeepsPlainItemWhenNoProtectedItemExists() {
+        var deleted = false
+        let mustFail = LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { false },
+            deleteLegacy: { deleted = true }
+        )
+        XCTAssertFalse(mustFail)
+        XCTAssertFalse(deleted)
+    }
+
+    func testReadStillFailsWhenPlainRemovalFails() {
+        let mustFail = LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { true },
+            deleteLegacy: { throw StepError() }
+        )
+        XCTAssertTrue(mustFail)
+    }
+
+    func testDataServiceNamesAreReservedForCredentialCleanup() throws {
+        let plugin = NativeBiometricPlugin()
+        XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricData"))
+        XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricSecureData"))
+        XCTAssertFalse(plugin.isReservedKeychainService("example.com"))
+        XCTAssertFalse(plugin.removeLegacyCredentialsIfProtected("CapgoNativeBiometricData"))
+        XCTAssertNoThrow(try plugin.removeProtectedCredentialsReplacedByPlainWrite("CapgoNativeBiometricSecureData"))
+    }
 }
 
 /// Keychain-backed checks. A plain generic password stands in for the protected item, because the
 /// existence check only looks at the item class and service, so no enrolled biometrics are needed.
+/// Swift package test bundles have no host app, so these skip where the keychain is unavailable to the
+/// test process (errSecMissingEntitlement); the decision logic is covered by LegacyItemMigrationTests.
 final class LegacyItemKeychainTests: XCTestCase {
 
     private let plugin = NativeBiometricPlugin()

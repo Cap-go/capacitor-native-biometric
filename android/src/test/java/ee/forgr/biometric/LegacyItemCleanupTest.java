@@ -46,7 +46,7 @@ public class LegacyItemCleanupTest {
 
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("secure_data_token", "ciphertext");
-        LegacyItemCleanup.removeData(editor, "data_token");
+        LegacyItemCleanup.removeData(prefs, editor, "data_token");
         editor.commit();
 
         assertEquals("ciphertext", prefs.getString("secure_data_token", null));
@@ -132,7 +132,7 @@ public class LegacyItemCleanupTest {
 
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("example.com-username", "u2");
-        LegacyItemCleanup.removeProtected(editor, "example.com");
+        LegacyItemCleanup.removeProtected(prefs, editor, "example.com");
         editor.commit();
 
         assertEquals("u2", prefs.getString("example.com-username", null));
@@ -155,5 +155,55 @@ public class LegacyItemCleanupTest {
 
         assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "data_accounts"));
         assertEquals("plain", prefs.getString("data_accounts-username", null));
+    }
+
+    @Test
+    public void dataCleanup_keepsCredentialEntriesOfDataPrefixedServer() {
+        prefs
+            .edit()
+            .putString("data_accounts-username", "u")
+            .putString("data_accounts-password", "p")
+            .putString("secure_data_accounts-username", "ciphertext")
+            .commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeData(prefs, editor, "data_accounts-username");
+        editor.commit();
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_accounts-username"));
+
+        assertEquals("u", prefs.getString("data_accounts-username", null));
+        assertEquals("p", prefs.getString("data_accounts-password", null));
+    }
+
+    @Test
+    public void dataCleanup_removesDashSuffixedKeyWithoutCredentialSibling() {
+        prefs.edit().putString("data_user-password", "plain").putString("secure_data_user-password", "ciphertext").commit();
+
+        assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_user-password"));
+        assertNull(prefs.getString("data_user-password", null));
+    }
+
+    @Test
+    public void plainWrite_keepsOtherPayloadStoredUnderMetadataLikeName() {
+        prefs
+            .edit()
+            .putString("secure_data_token", "ciphertext")
+            .putInt("secure_data_token_access_control", 2)
+            .putString("secure_data_token_validity", "other-payload")
+            .commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token");
+        editor.commit();
+
+        assertNull(prefs.getString("secure_data_token", null));
+        assertFalse(prefs.contains("secure_data_token_access_control"));
+        assertEquals("other-payload", prefs.getString("secure_data_token_validity", null));
+    }
+
+    @Test
+    public void ambiguousCredentialServer_isDetected() {
+        assertTrue(LegacyItemCleanup.isCredentialServerAmbiguous("data_token"));
+        assertFalse(LegacyItemCleanup.isCredentialServerAmbiguous("example.com"));
     }
 }

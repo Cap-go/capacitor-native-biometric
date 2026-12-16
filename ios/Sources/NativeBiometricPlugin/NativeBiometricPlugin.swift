@@ -563,9 +563,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     func removeLegacyDataIfProtected(_ key: String) -> Bool {
-        guard checkProtectedDataExist(key) else { return false }
-        try? deleteDataFromKeychain(key)
-        return true
+        return LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { self.checkProtectedDataExist(key) },
+            deleteLegacy: { try self.deleteDataFromKeychain(key) }
+        )
     }
 
     func deleteProtectedData(_ key: String) throws {
@@ -666,9 +667,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     func removeLegacyCredentialsIfProtected(_ server: String) -> Bool {
-        guard !isReservedKeychainService(server), checkProtectedCredentialsExist(server) else { return false }
-        try? deleteCredentialsFromKeychain(server)
-        return true
+        guard !isReservedKeychainService(server) else { return false }
+        return LegacyItemMigration.removeLegacyIfProtected(
+            protectedExists: { self.checkProtectedCredentialsExist(server) },
+            deleteLegacy: { try self.deleteCredentialsFromKeychain(server) }
+        )
     }
 
     /// Service names that hold data items. A credential server with one of these names must never match or delete them.
