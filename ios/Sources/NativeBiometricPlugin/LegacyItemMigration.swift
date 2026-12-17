@@ -63,23 +63,34 @@ enum LegacyItemMigration {
         }
     }
 
+    /// Raised when protected cleanup failed and the plain write could not be undone either, so storage changed.
+    struct RollbackFailed: LocalizedError {
+        let cleanupError: Error
+        let rollbackError: Error
+        var errorDescription: String? {
+            return "Removing the protected copy failed (\(cleanupError.localizedDescription)) and the plain write could not be undone (\(rollbackError.localizedDescription))"
+        }
+    }
+
     /// Plain write path: writes the plain value, then removes the protected copy so the latest write is the one read.
-    /// The previous plain value is read first (plain items need no prompt) and a failed read fails the call before
-    /// anything changes. If removing the protected copy fails, the previous plain value is put back (or the new one
-    /// removed when there was none) and the error is rethrown, so a rejected call leaves the stored values as they
-    /// were. The protected copy is never removed before the plain write has succeeded.
-    static func writePlainReplacingProtected<Value>(
-        previousPlain: () throws -> Value?,
-        writePlain: () throws -> Void,
-        deleteProtected: () throws -> Void,
-        restorePlain: (Value?) throws -> Void
+    /// writePlain returns the exact undo of what it changed (restoring the one row it updated, or removing the one row
+    /// it added), so an undo never touches other rows. The write itself fails before anything changes when the earlier
+    /// plain state cannot be read. If removing the protected copy fails, the undo runs and the error is rethrown, so a
+    /// rejected call leaves the stored values as they were. A failing undo is reported as RollbackFailed, never
+    /// silently. The protected copy is never removed before the plain write has succeeded.
+    static func writePlainReplacingProtected(
+        writePlain: () throws -> (() throws -> Void),
+        deleteProtected: () throws -> Void
     ) throws {
-        let previous = try previousPlain()
-        try writePlain()
+        let undo = try writePlain()
         do {
             try deleteProtected()
         } catch {
-            try? restorePlain(previous)
+            do {
+                try undo()
+            } catch let rollbackError {
+                throw RollbackFailed(cleanupError: error, rollbackError: rollbackError)
+            }
             throw error
         }
     }

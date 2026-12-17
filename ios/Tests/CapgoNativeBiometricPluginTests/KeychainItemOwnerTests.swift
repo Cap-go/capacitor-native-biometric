@@ -228,14 +228,15 @@ final class KeychainItemOwnerTests: XCTestCase {
 
     func testReservedCredentialServersAreNotMatchedAsData() throws {
         let plugin = NativeBiometricPlugin()
+        plugin.dataService = "owner-test-data-\(UUID().uuidString)"
+        plugin.secureDataService = "owner-test-secure-\(UUID().uuidString)"
         let key = "token-\(UUID().uuidString)"
-        // Nothing is stored for this key, so the data lookup may not report an item, whatever the keychain access.
+        // Nothing is stored in these unique services, so neither lookup may report an item, whatever the keychain access.
         XCTAssertFalse(plugin.checkOwnedProtectedDataExist(key))
-        // The shared service can hold credentials of other runs or apps, so only this test's own account is checked.
         // Without keychain access (Swift package test host) the lookup fails and must throw instead of reporting none.
         do {
-            let accounts = try plugin.protectedCredentialAccounts("CapgoNativeBiometricSecureData")
-            XCTAssertFalse(accounts.contains(key))
+            let accounts = try plugin.protectedCredentialAccounts(plugin.secureDataService)
+            XCTAssertTrue(accounts.isEmpty)
         } catch NativeBiometricPlugin.KeychainError.unhandledError(let status) {
             XCTAssertEqual(status, errSecMissingEntitlement)
         }
@@ -281,12 +282,17 @@ final class KeychainItemOwnerTests: XCTestCase {
 final class KeychainItemOwnerKeychainTests: XCTestCase {
 
     private let plugin = NativeBiometricPlugin()
-    private let secureService = "CapgoNativeBiometricSecureData"
-    private let plainService = "CapgoNativeBiometricData"
+    private var secureService: String { return plugin.secureDataService }
+    private var plainService: String { return plugin.dataService }
     private var key = ""
 
     override func setUpWithError() throws {
         key = "owner-test-key-\(UUID().uuidString)"
+        // Service-wide scenarios run on unique service names, never on the real ones, so leftovers of an earlier run or
+        // credentials of a real app can neither break a test nor be removed by it.
+        let suffix = UUID().uuidString
+        plugin.dataService = "owner-test-data-\(suffix)"
+        plugin.secureDataService = "owner-test-secure-\(suffix)"
         let probe = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "owner-test-probe-\(UUID().uuidString)",
@@ -301,14 +307,19 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
     }
 
     override func tearDown() {
-        for service in [secureService, plainService] {
-            SecItemDelete([
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: key
-            ] as CFDictionary)
-        }
+        removeWholeTestServices()
         super.tearDown()
+    }
+
+    private func removeWholeTestServices() {
+        for (cls, service) in [
+            (kSecClassGenericPassword, plugin.dataService),
+            (kSecClassGenericPassword, plugin.secureDataService),
+            (kSecClassInternetPassword, plugin.dataService)
+        ] {
+            let attribute = cls == kSecClassInternetPassword ? kSecAttrServer : kSecAttrService
+            SecItemDelete([kSecClass as String: cls, attribute as String: service] as CFDictionary)
+        }
     }
 
     private func add(service: String, tag: Data?) {

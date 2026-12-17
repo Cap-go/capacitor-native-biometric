@@ -178,6 +178,15 @@ final class LegacyItemCleanup {
     }
 
     /**
+     * True when a write generated a new key while a protected value already existed. Only then is the earlier
+     * ciphertext unreadable, so only then must a failed commit keep the new ciphertext. A first protected write (a plain
+     * value migrating, or nothing stored yet) has no earlier ciphertext, so a failed commit restores the snapshot.
+     */
+    static boolean replacesEarlierCiphertext(java.util.Map<String, ?> before, String server, boolean keyGenerated) {
+        return keyGenerated && before.get("secure_" + server) instanceof String;
+    }
+
+    /**
      * Commits a protected write whose ciphertext must stay paired with its Keystore key. When the key is unchanged,
      * this is commitOrRestore: a failed commit puts the earlier ciphertext back, which the same key still decrypts.
      * When the key was replaced for this write, the earlier key is already gone, so the earlier ciphertext can never be

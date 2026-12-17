@@ -935,4 +935,42 @@ public class LegacyItemCleanupTest {
 
         assertEquals("new-ciphertext", prefs.getString("secure_example.com", null));
     }
+
+    @Test
+    public void firstProtectedWriteWithNewKey_failedCommitRestoresThePlainValue() {
+        prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        // The key was generated for this write, but no protected value existed before it.
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", true));
+        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_example.com", "new-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.removeCredentials(editor, "example.com");
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitPairedWithKey(
+                prefs,
+                editor,
+                before,
+                LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", true)
+            );
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("u", prefs.getString("example.com-username", null));
+        assertEquals("p", prefs.getString("example.com-password", null));
+        assertNull(prefs.getString("secure_example.com", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("example.com")));
+    }
+
+    @Test
+    public void replacedKeyOverEarlierCiphertext_isDetected() {
+        storeProtectedCredentials();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", true));
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", false));
+    }
 }

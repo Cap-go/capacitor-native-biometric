@@ -723,8 +723,14 @@ public class AuthActivity extends AppCompatActivity {
                 LegacyItemCleanup.removeCredentials(editor, server);
             }
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
-            // key was replaced for this write, a failed commit keeps the new ciphertext, the only one its key can read.
-            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, credentialKeyGenerated);
+            // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
+            // its key can read. A first protected write restores the snapshot, so the plain value stays.
+            LegacyItemCleanup.commitPairedWithKey(
+                prefs,
+                editor,
+                before,
+                LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated)
+            );
 
             finishActivity();
         } catch (Exception e) {

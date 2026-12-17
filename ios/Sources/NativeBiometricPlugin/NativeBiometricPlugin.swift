@@ -271,11 +271,29 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Reads the protected credentials of a server. The account is chosen from the attributes first (no prompt), so a
     /// data item under a data service name is never returned as credentials and a staged copy is found, then only that
     /// item is read. The returned username is the original account name: the reserved suffix of a staged copy (known
-    /// by its staged tag) is stripped, so callers never see it. Any other username is returned as stored. Returns errSecItemNotFound when nothing qualifies.
-    func readProtectedCredentials(_ server: String, context: LAContext) -> (status: OSStatus, credentials: Credentials?) {
+    /// by its staged tag) is stripped, so callers never see it. Any other username is returned as stored. Returns
+    /// errSecItemNotFound when nothing qualifies. If the selected account is gone by the time it is read (a rewrite moved
+    /// the staged copy to the canonical account meanwhile), the selection runs once more. Only not found retries, never a
+    /// cancelled or failed authentication. afterSelection is a test seam that runs between choosing and reading.
+    func readProtectedCredentials(
+        _ server: String,
+        context: LAContext,
+        afterSelection: (() -> Void)? = nil
+    ) -> (status: OSStatus, credentials: Credentials?) {
+        var read = readSelectedCredentials(server, context: context, afterSelection: afterSelection)
+        if read.vanished { read = readSelectedCredentials(server, context: context, afterSelection: nil) }
+        return (read.status, read.credentials)
+    }
+
+    private func readSelectedCredentials(
+        _ server: String,
+        context: LAContext,
+        afterSelection: (() -> Void)?
+    ) -> (status: OSStatus, credentials: Credentials?, vanished: Bool) {
         let selection = preferredProtectedCredentialAccount(server)
-        guard selection.status == errSecSuccess else { return (selection.status, nil) }
-        guard let account = selection.account else { return (errSecItemNotFound, nil) }
+        guard selection.status == errSecSuccess else { return (selection.status, nil, false) }
+        guard let account = selection.account else { return (errSecItemNotFound, nil, false) }
+        afterSelection?()
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: server,
@@ -287,13 +305,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess else { return (status, nil) }
+        guard status == errSecSuccess else { return (status, nil, status == errSecItemNotFound) }
         guard let existingItem = item as? [String: Any],
               let passwordData = existingItem[kSecValueData as String] as? Data,
               let password = String(data: passwordData, encoding: .utf8),
               let username = existingItem[kSecAttrAccount as String] as? String
-        else { return (status, nil) }
-        return (status, Credentials(username: KeychainItemOwner.publicAccount(attributes: existingItem) ?? username, password: password))
+        else { return (status, nil, false) }
+        let credentials = Credentials(username: KeychainItemOwner.publicAccount(attributes: existingItem) ?? username, password: password)
+        return (status, credentials, false)
     }
 
     @objc func deleteCredentials(_ call: CAPPluginCall) {
@@ -312,8 +331,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private let dataService = "CapgoNativeBiometricData"
-    private let secureDataService = "CapgoNativeBiometricSecureData"
+    /// Keychain service names of the data items. Tests that act on a whole service set unique names, so they never
+    /// touch the services of a real app or leftovers of an earlier run.
+    var dataService = "CapgoNativeBiometricData"
+    var secureDataService = "CapgoNativeBiometricSecureData"
 
     private func dataAccount(_ key: String) -> String {
         return key
@@ -487,27 +508,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Plain data write that replaces any protected copy of the key, through
-    /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected copy fails, the previous plain value
-    /// is put back (or the new one removed when there was none), so a rejected call leaves storage as it was.
-    /// deleteProtected is a test seam.
+    /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected copy fails, the exact change is undone
+    /// (the previous plain value is put back, or the new one removed when there was none), so a rejected call leaves
+    /// storage as it was. deleteProtected is a test seam.
     func storePlainDataReplacingProtected(_ value: String, _ key: String, deleteProtected: (() throws -> Void)? = nil) throws {
         try LegacyItemMigration.writePlainReplacingProtected(
-            previousPlain: { () throws -> String? in try self.plainDataValue(key) },
             writePlain: {
-                do {
-                    try self.storeDataInKeychain(value, key)
-                } catch KeychainError.duplicateItem {
+                if let previous = try self.plainDataValue(key) {
                     try self.updateDataInKeychain(value, key)
+                    return { try self.updateDataInKeychain(previous, key) }
                 }
+                // No plain value (or a protected credential at the slot, which makes the add fail with duplicateItem).
+                try self.storeDataInKeychain(value, key)
+                return { try self.deleteDataFromKeychain(key) }
             },
-            deleteProtected: deleteProtected ?? { try self.deleteProtectedData(key) },
-            restorePlain: { previous in
-                if let previous = previous {
-                    try self.updateDataInKeychain(previous, key)
-                } else {
-                    try self.deleteDataFromKeychain(key)
-                }
-            }
+            deleteProtected: deleteProtected ?? { try self.deleteProtectedData(key) }
         )
     }
 
@@ -966,11 +981,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     try self.storeProtectedCredentials(credentials, server, accessControl)
                     return .added
                 } catch KeychainError.duplicateItem {
-                    let slotHoldsData = KeychainExistenceCheck.protectedItemExists(
-                        service: server,
-                        account: credentials.username,
-                        generic: KeychainItemOwner.dataTag
-                    )
+                    // Data of any kind (a data item, or a staged data copy that may be the only copy) is never replaced.
+                    let slotHoldsData = [KeychainItemOwner.dataTag, KeychainItemOwner.stagedDataTag].contains { tag in
+                        KeychainExistenceCheck.protectedItemExists(service: server, account: credentials.username, generic: tag)
+                    }
                     guard !slotHoldsData else { throw KeychainError.duplicateItem }
                     return .slotOccupied
                 }
@@ -1069,38 +1083,69 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Plain credential write that replaces any protected credentials of the server, through
-    /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected credentials fails, the previous plain
-    /// credentials are put back (or the new ones removed when there were none), so a rejected call leaves storage as it
-    /// was. deleteProtected is a test seam.
+    /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected credentials fails, the exact change is
+    /// undone (the one row it updated is restored, or the one row it added is removed), so a rejected call leaves
+    /// storage as it was. deleteProtected is a test seam.
     func storePlainCredentialsReplacingProtected(
         _ credentials: Credentials,
         _ server: String,
         deleteProtected: (() throws -> Void)? = nil
     ) throws {
+        let username = credentials.username
         try LegacyItemMigration.writePlainReplacingProtected(
-            previousPlain: { () throws -> Credentials? in
-                do {
-                    return try self.getCredentialsFromKeychain(server)
-                } catch KeychainError.noPassword {
-                    return nil
-                }
-            },
             writePlain: {
-                do {
-                    try self.storeCredentialsInKeychain(credentials, server)
-                } catch KeychainError.duplicateItem {
-                    try self.updateCredentialsInKeychain(credentials, server)
+                // Only the row of this username is touched. Other rows of the server stay as they are, as before.
+                if let previous = try self.plainCredentialPassword(server, username) {
+                    try self.updateCredentialRow(server, username, credentials.password)
+                    return { try self.updateCredentialRow(server, username, previous) }
                 }
+                try self.storeCredentialsInKeychain(credentials, server)
+                return { try self.deleteCredentialRow(server, username) }
             },
-            deleteProtected: deleteProtected ?? { try self.removeProtectedCredentialsReplacedByPlainWrite(server) },
-            restorePlain: { previous in
-                if let previous = previous {
-                    try self.updateCredentialsInKeychain(previous, server)
-                } else {
-                    try self.deleteCredentialsFromKeychain(server)
-                }
-            }
+            deleteProtected: deleteProtected ?? { try self.removeProtectedCredentialsReplacedByPlainWrite(server) }
         )
+    }
+
+    /// The password of the plain credential row of one server and username, nil when there is none.
+    func plainCredentialPassword(_ server: String, _ username: String) throws -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server,
+            kSecAttrAccount as String: username,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+        guard let data = item as? Data, let password = String(data: data, encoding: .utf8) else {
+            throw KeychainError.unexpectedPasswordData
+        }
+        return password
+    }
+
+    /// Updates the password of one plain credential row (server and username).
+    func updateCredentialRow(_ server: String, _ username: String, _ password: String) throws {
+        guard let data = password.data(using: .utf8) else { throw KeychainError.unexpectedPasswordData }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server,
+            kSecAttrAccount as String: username
+        ]
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+    }
+
+    /// Removes one plain credential row (server and username).
+    func deleteCredentialRow(_ server: String, _ username: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server,
+            kSecAttrAccount as String: username
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError.unhandledError(status: status) }
     }
 
     func storeCredentialsInKeychain(_ credentials: Credentials, _ server: String) throws {
