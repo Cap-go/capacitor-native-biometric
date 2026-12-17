@@ -455,10 +455,24 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             let read = readProtectedValue(account: staged, tag: KeychainItemOwner.stagedDataTag, context: context)
             if read.status != errSecItemNotFound { return read }
         }
-        return readProtectedValue(account: dataAccount(key), tag: nil, context: context)
+        // The key's own account can hold a row that is not its data: the staged copy of another key (whose staged
+        // account equals this key) or a credential. Ownership is checked from the attributes first, so no prompt is
+        // shown for such a row, and again on the returned item. Untagged data of older versions stays readable.
+        let canonical = slotAttributes(service: secureDataService, account: dataAccount(key))
+        if canonical.status == errSecSuccess,
+           let attributes = canonical.attributes,
+           !KeychainItemOwner.isCanonicalDataItem(attributes: attributes) {
+            return (errSecItemNotFound, nil)
+        }
+        return readProtectedValue(account: dataAccount(key), tag: nil, context: context, owned: KeychainItemOwner.isCanonicalDataItem)
     }
 
-    private func readProtectedValue(account: String, tag: Data?, context: LAContext) -> (status: OSStatus, value: String?) {
+    private func readProtectedValue(
+        account: String,
+        tag: Data?,
+        context: LAContext,
+        owned: (([String: Any]) -> Bool)? = nil
+    ) -> (status: OSStatus, value: String?) {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: secureDataService,
@@ -474,8 +488,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess else { return (status, nil) }
-        guard let existingItem = item as? [String: Any],
-              let valueData = existingItem[kSecValueData as String] as? Data,
+        guard let existingItem = item as? [String: Any] else { return (status, nil) }
+        if let owned = owned, !owned(existingItem) { return (errSecItemNotFound, nil) }
+        guard let valueData = existingItem[kSecValueData as String] as? Data,
               let value = String(data: valueData, encoding: .utf8)
         else { return (status, nil) }
         return (status, value)

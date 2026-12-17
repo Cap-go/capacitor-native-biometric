@@ -44,6 +44,12 @@ enum KeychainItemOwner {
         return isTagged(attributes: attributes, tag: credentialsTag) || isTagged(attributes: attributes, tag: stagedCredentialsTag)
     }
 
+    /// True when an item at a key's own account of the secure data service is that key's data: tagged as data, or
+    /// untagged data of older versions. Staged copies of other keys and credentials stored there are not.
+    static func isCanonicalDataItem(attributes: [String: Any]) -> Bool {
+        return isTagged(attributes: attributes, tag: dataTag) || !isOwnerTagged(attributes: attributes)
+    }
+
     /// What a lookup found at one service and account.
     enum SlotKind: Equatable {
         /// Nothing is stored there.

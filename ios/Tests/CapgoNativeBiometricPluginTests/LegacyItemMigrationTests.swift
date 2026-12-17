@@ -954,4 +954,33 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertEqual(internetPasswordRows(server), ["old": "new-pw"])
     }
+
+    // The canonical data read only returns the key's own data.
+
+    func testDataReadForAKeyEqualToAnotherKeysStagedAccountDoesNotReturnThatStagedCopy() {
+        let otherKeysStage = KeychainItemOwner.stagedAccount(dataKey)
+        addStandInProtectedItem(service: secureDataService, account: otherKeysStage, tag: KeychainItemOwner.stagedDataTag, value: "other key")
+
+        let read = plugin.readProtectedData(otherKeysStage, context: LAContext())
+
+        XCTAssertEqual(read.status, errSecItemNotFound)
+        XCTAssertNil(read.value)
+        // The staged copy still belongs to its own key.
+        XCTAssertEqual(plugin.readProtectedData(dataKey, context: LAContext()).value, "other key")
+    }
+
+    func testDataReadKeepsUntaggedLegacyDataReadable() {
+        addStandInProtectedItem(service: secureDataService, account: dataKey, value: "legacy")
+
+        XCTAssertEqual(plugin.readProtectedData(dataKey, context: LAContext()).value, "legacy")
+    }
+
+    func testDataReadDoesNotReturnACredentialAtTheKeysAccount() {
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.credentialsTag, value: "password")
+
+        let read = plugin.readProtectedData(dataKey, context: LAContext())
+
+        XCTAssertEqual(read.status, errSecItemNotFound)
+        XCTAssertNil(read.value)
+    }
 }

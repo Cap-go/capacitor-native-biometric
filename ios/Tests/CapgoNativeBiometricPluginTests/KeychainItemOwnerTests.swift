@@ -112,6 +112,14 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertFalse(KeychainItemOwner.isStagedCredential(attributes: item(staged, tag: KeychainItemOwner.stagedDataTag)))
     }
 
+    func testCanonicalDataItemIsDataTaggedOrUntagged() {
+        XCTAssertTrue(KeychainItemOwner.isCanonicalDataItem(attributes: [kSecAttrGeneric as String: KeychainItemOwner.dataTag]))
+        XCTAssertTrue(KeychainItemOwner.isCanonicalDataItem(attributes: [:]))
+        for tag in [KeychainItemOwner.stagedDataTag, KeychainItemOwner.stagedCredentialsTag, KeychainItemOwner.credentialsTag] {
+            XCTAssertFalse(KeychainItemOwner.isCanonicalDataItem(attributes: [kSecAttrGeneric as String: tag]))
+        }
+    }
+
     func testStagedSlotsAreRemovableOnlyWithTheirOwnTag() {
         func attributes(_ tag: Data?) -> [String: Any] {
             guard let tag = tag else { return [:] }
