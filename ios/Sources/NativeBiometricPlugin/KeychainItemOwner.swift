@@ -6,6 +6,11 @@ import Foundation
 enum KeychainItemOwner {
     static let dataTag = Data("capgo.native-biometric.data".utf8)
     static let credentialsTag = Data("capgo.native-biometric.credentials".utf8)
+    /// Tags of staged copies. A staged copy is recognized by its tag, never by its account name alone, so a key or
+    /// username that happens to end like a staged account is never read, renamed or removed as a staged copy, and a
+    /// staged copy of one kind is never taken for the other kind.
+    static let stagedDataTag = Data("capgo.native-biometric.staged-data".utf8)
+    static let stagedCredentialsTag = Data("capgo.native-biometric.staged-credentials".utf8)
 
     /// Query for an item that carries the given tag.
     static func query(
@@ -29,6 +34,16 @@ enum KeychainItemOwner {
         return (attributes[kSecAttrGeneric as String] as? Data) == tag
     }
 
+    /// True when the item carries any of the tags this plugin writes.
+    static func isOwnerTagged(attributes: [String: Any]) -> Bool {
+        return [dataTag, credentialsTag, stagedDataTag, stagedCredentialsTag].contains { isTagged(attributes: attributes, tag: $0) }
+    }
+
+    /// True when the item was written as credentials, staged or not.
+    static func isCredentialOwned(attributes: [String: Any]) -> Bool {
+        return isTagged(attributes: attributes, tag: credentialsTag) || isTagged(attributes: attributes, tag: stagedCredentialsTag)
+    }
+
     /// What a lookup found at one service and account.
     enum SlotKind: Equatable {
         /// Nothing is stored there.
@@ -49,57 +64,75 @@ enum KeychainItemOwner {
     static func classifyPlainDataSlot(lookupStatus: OSStatus, attributes: [String: Any]?) -> SlotKind {
         if lookupStatus == errSecItemNotFound { return .absent }
         guard lookupStatus == errSecSuccess, let attributes = attributes else { return .unknown(lookupStatus) }
-        if isTagged(attributes: attributes, tag: credentialsTag) { return .kept }
+        if isCredentialOwned(attributes: attributes) { return .kept }
         if isTagged(attributes: attributes, tag: dataTag) { return .removable }
+        if isOwnerTagged(attributes: attributes) { return .kept }
         guard let accessible = attributes[kSecAttrAccessible as String] as? String else { return .unknown(lookupStatus) }
         return accessible == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String) ? .kept : .removable
     }
 
     /// Classifies the item at a protected data slot (CapgoNativeBiometricSecureData) for an explicit write or delete
-    /// of that key. Only credentials tagged items are kept. Untagged items of older versions are data written for this
-    /// key, so the explicit call may replace them, as before.
-    static func classifyProtectedDataSlot(lookupStatus: OSStatus, attributes: [String: Any]?) -> SlotKind {
+    /// of that key. At the key's own account, data tagged items and untagged items of older versions (data written for
+    /// this key) may be replaced, as before, and every other tagged item (credentials, staged copies) is kept. At the
+    /// key's staged account, only an item with the staged data tag is removable.
+    static func classifyProtectedDataSlot(lookupStatus: OSStatus, attributes: [String: Any]?, staged: Bool = false) -> SlotKind {
+        if staged { return classifyStagedSlot(lookupStatus: lookupStatus, attributes: attributes, tag: stagedDataTag) }
         if lookupStatus == errSecItemNotFound { return .absent }
         guard lookupStatus == errSecSuccess, let attributes = attributes else { return .unknown(lookupStatus) }
-        return isTagged(attributes: attributes, tag: credentialsTag) ? .kept : .removable
+        if isTagged(attributes: attributes, tag: dataTag) || !isOwnerTagged(attributes: attributes) { return .removable }
+        return .kept
+    }
+
+    /// Classifies the item at a staged account: only an item carrying the given staged tag is a staged copy that may be
+    /// removed. Anything else there (data or credentials of another key or username) is kept.
+    static func classifyStagedSlot(lookupStatus: OSStatus, attributes: [String: Any]?, tag: Data) -> SlotKind {
+        if lookupStatus == errSecItemNotFound { return .absent }
+        guard lookupStatus == errSecSuccess, let attributes = attributes else { return .unknown(lookupStatus) }
+        return isTagged(attributes: attributes, tag: tag) ? .removable : .kept
     }
 
     /// Suffix of the account of a staged copy. A protected item at an occupied slot can only be replaced by deleting
     /// it, and its value cannot be read back to restore it. The new value is therefore first stored under the staged
-    /// account, so a protected copy exists at every step. The unit separator cannot appear in usernames or keys an
-    /// app passes in practice.
+    /// account, so a protected copy exists at every step. The suffix only keeps the staged copy apart from the item it
+    /// replaces. What marks a staged copy is its tag (stagedDataTag or stagedCredentialsTag), so an app key or
+    /// username that ends with the suffix is still treated as a regular item.
     static let stagedSuffix = "\u{1F}capgo-staged"
 
     static func stagedAccount(_ account: String) -> String {
         return account + stagedSuffix
     }
 
-    static func isStaged(_ account: String) -> Bool {
-        return account.hasSuffix(stagedSuffix)
+    /// True for a staged credential copy, from its tag.
+    static func isStagedCredential(attributes: [String: Any]) -> Bool {
+        return isTagged(attributes: attributes, tag: stagedCredentialsTag)
     }
 
-    /// The account to report to the app: a staged copy reports the account it stands for.
-    static func publicAccount(_ account: String) -> String {
-        return isStaged(account) ? String(account.dropLast(stagedSuffix.count)) : account
+    /// The account to report to the app: a staged credential copy reports the account it stands for. Any other item
+    /// reports its account unchanged, even when the name ends with the suffix.
+    static func publicAccount(attributes: [String: Any]) -> String? {
+        guard let account = attributes[kSecAttrAccount as String] as? String else { return nil }
+        guard isStagedCredential(attributes: attributes), account.hasSuffix(stagedSuffix) else { return account }
+        return String(account.dropLast(stagedSuffix.count))
     }
 
     /// The account a protected credential read should use among the items stored under a service.
     /// Under a data service name, data tagged items and untagged plain data are never returned. Credentials tagged
-    /// items come first, then untagged protected items of older versions, which can be credentials or data, as the
-    /// previous release read them. A staged copy holds the newest value, so it comes before the item it replaces.
+    /// items (staged or not) come first, then untagged protected items of older versions, which can be credentials or
+    /// data, as the previous release read them. A staged credential copy (by its tag) holds the newest value, so it
+    /// comes before the item it replaces.
     static func preferredCredentialAccount(items: [[String: Any]], reserved: Bool) -> String? {
         var best: (rank: Int, account: String)?
         for item in items {
             guard let account = item[kSecAttrAccount as String] as? String else { continue }
             var rank: Int
-            if !reserved || isTagged(attributes: item, tag: credentialsTag) {
+            if !reserved || isCredentialOwned(attributes: item) {
                 rank = 0
             } else if isUntaggedProtectedItem(attributes: item) {
                 rank = 2
             } else {
                 continue
             }
-            if !isStaged(account) { rank += 1 }
+            if !isStagedCredential(attributes: item) { rank += 1 }
             if best == nil || rank < best!.rank { best = (rank, account) }
         }
         return best?.account
@@ -127,15 +160,15 @@ enum KeychainItemOwner {
     /// and are ambiguous: protected credentials and protected data both used the same accessibility, so accessibility
     /// does not prove the kind. They only count when the caller opts in with includeAmbiguous, which explicit deletes do.
     static func isProtectedCredentialItem(attributes: [String: Any], includeAmbiguous: Bool = false) -> Bool {
-        if isTagged(attributes: attributes, tag: credentialsTag) { return true }
-        if isTagged(attributes: attributes, tag: dataTag) { return false }
+        if isCredentialOwned(attributes: attributes) { return true }
+        if isOwnerTagged(attributes: attributes) { return false }
         guard includeAmbiguous else { return false }
         return isUntaggedProtectedItem(attributes: attributes)
     }
 
     /// An item without an owner tag that is stored like protected items of older versions.
     static func isUntaggedProtectedItem(attributes: [String: Any]) -> Bool {
-        if isTagged(attributes: attributes, tag: credentialsTag) || isTagged(attributes: attributes, tag: dataTag) { return false }
+        if isOwnerTagged(attributes: attributes) { return false }
         let accessible = attributes[kSecAttrAccessible as String] as? String
         return accessible == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
     }

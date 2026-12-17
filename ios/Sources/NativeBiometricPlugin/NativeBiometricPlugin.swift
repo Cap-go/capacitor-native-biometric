@@ -216,17 +216,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         } else {
             do {
-                try storeCredentialsInKeychain(credentials, server)
-                try removeProtectedCredentialsReplacedByPlainWrite(server)
+                try storePlainCredentialsReplacingProtected(credentials, server)
                 call.resolve()
-            } catch KeychainError.duplicateItem {
-                do {
-                    try updateCredentialsInKeychain(credentials, server)
-                    try removeProtectedCredentialsReplacedByPlainWrite(server)
-                    call.resolve()
-                } catch {
-                    call.reject(error.localizedDescription)
-                }
             } catch {
                 call.reject(error.localizedDescription)
             }
@@ -279,8 +270,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Reads the protected credentials of a server. The account is chosen from the attributes first (no prompt), so a
     /// data item under a data service name is never returned as credentials and a staged copy is found, then only that
-    /// item is read. The returned username is the original account name: the reserved suffix of a staged copy is
-    /// stripped, so callers never see it. Returns errSecItemNotFound when nothing qualifies.
+    /// item is read. The returned username is the original account name: the reserved suffix of a staged copy (known
+    /// by its staged tag) is stripped, so callers never see it. Any other username is returned as stored. Returns errSecItemNotFound when nothing qualifies.
     func readProtectedCredentials(_ server: String, context: LAContext) -> (status: OSStatus, credentials: Credentials?) {
         let selection = preferredProtectedCredentialAccount(server)
         guard selection.status == errSecSuccess else { return (selection.status, nil) }
@@ -302,7 +293,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
               let password = String(data: passwordData, encoding: .utf8),
               let username = existingItem[kSecAttrAccount as String] as? String
         else { return (status, nil) }
-        return (status, Credentials(username: KeychainItemOwner.publicAccount(username), password: password))
+        return (status, Credentials(username: KeychainItemOwner.publicAccount(attributes: existingItem) ?? username, password: password))
     }
 
     @objc func deleteCredentials(_ call: CAPPluginCall) {
@@ -350,17 +341,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         } else {
             do {
-                try storeDataInKeychain(value, key)
-                try deleteProtectedData(key)
+                try storePlainDataReplacingProtected(value, key)
                 call.resolve()
-            } catch KeychainError.duplicateItem {
-                do {
-                    try updateDataInKeychain(value, key)
-                    try deleteProtectedData(key)
-                    call.resolve()
-                } catch {
-                    call.reject(error.localizedDescription)
-                }
             } catch {
                 call.reject(error.localizedDescription)
             }
@@ -400,22 +382,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             context.localizedFallbackTitle = fallbackTitle
         }
 
-        // A staged copy holds the newest value when the last write could not move it to the slot.
-        let staged = KeychainItemOwner.stagedAccount(dataAccount(key))
-        let stagedExists = slotAttributes(service: secureDataService, account: staged).status == errSecSuccess
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: secureDataService,
-            kSecAttrAccount as String: stagedExists ? staged : dataAccount(key),
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnAttributes as String: true,
-            kSecReturnData as String: true,
-            kSecUseAuthenticationContext as String: context
-        ]
-
         DispatchQueue.global(qos: .userInitiated).async {
-            var item: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            let read = self.readProtectedData(key, context: context)
+            let status = read.status
 
             DispatchQueue.main.async {
                 if status == errSecUserCanceled {
@@ -433,10 +402,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
-                guard let existingItem = item as? [String: Any],
-                      let valueData = existingItem[kSecValueData as String] as? Data,
-                      let value = String(data: valueData, encoding: .utf8)
-                else {
+                guard let value = read.value else {
                     call.reject("Unexpected data format")
                     return
                 }
@@ -446,6 +412,52 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(obj)
             }
         }
+    }
+
+    /// Reads the protected data of a key. A staged copy holds the newest value when the last write could not move it
+    /// to the slot, so it is read first, but only when it carries the staged data tag: the same service and account
+    /// can hold a credential or the data of another key, which must never be returned here. If the staged copy is
+    /// gone by the time it is read (a write moved it to the slot meanwhile), the slot is read instead. Only
+    /// errSecItemNotFound falls back, never a cancelled or failed authentication. afterSelection is a test seam that
+    /// runs between choosing the account and reading it.
+    func readProtectedData(
+        _ key: String,
+        context: LAContext,
+        afterSelection: (() -> Void)? = nil
+    ) -> (status: OSStatus, value: String?) {
+        let staged = KeychainItemOwner.stagedAccount(dataAccount(key))
+        let stagedLookup = slotAttributes(service: secureDataService, account: staged)
+        let stagedOwned = stagedLookup.status == errSecSuccess
+            && KeychainItemOwner.isTagged(attributes: stagedLookup.attributes ?? [:], tag: KeychainItemOwner.stagedDataTag)
+        afterSelection?()
+        if stagedOwned {
+            let read = readProtectedValue(account: staged, tag: KeychainItemOwner.stagedDataTag, context: context)
+            if read.status != errSecItemNotFound { return read }
+        }
+        return readProtectedValue(account: dataAccount(key), tag: nil, context: context)
+    }
+
+    private func readProtectedValue(account: String, tag: Data?, context: LAContext) -> (status: OSStatus, value: String?) {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: secureDataService,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        if let tag = tag {
+            query[kSecAttrGeneric as String] = tag
+        }
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess else { return (status, nil) }
+        guard let existingItem = item as? [String: Any],
+              let valueData = existingItem[kSecValueData as String] as? Data,
+              let value = String(data: valueData, encoding: .utf8)
+        else { return (status, nil) }
+        return (status, value)
     }
 
     @objc func deleteData(_ call: CAPPluginCall) {
@@ -472,6 +484,45 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         var obj = JSObject()
         obj["isSaved"] = checkDataExist(key) || checkProtectedDataExist(key)
         call.resolve(obj)
+    }
+
+    /// Plain data write that replaces any protected copy of the key, through
+    /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected copy fails, the previous plain value
+    /// is put back (or the new one removed when there was none), so a rejected call leaves storage as it was.
+    /// deleteProtected is a test seam.
+    func storePlainDataReplacingProtected(_ value: String, _ key: String, deleteProtected: (() throws -> Void)? = nil) throws {
+        try LegacyItemMigration.writePlainReplacingProtected(
+            previousPlain: { () throws -> String? in try self.plainDataValue(key) },
+            writePlain: {
+                do {
+                    try self.storeDataInKeychain(value, key)
+                } catch KeychainError.duplicateItem {
+                    try self.updateDataInKeychain(value, key)
+                }
+            },
+            deleteProtected: deleteProtected ?? { try self.deleteProtectedData(key) },
+            restorePlain: { previous in
+                if let previous = previous {
+                    try self.updateDataInKeychain(previous, key)
+                } else {
+                    try self.deleteDataFromKeychain(key)
+                }
+            }
+        )
+    }
+
+    /// The plain data value of a key, read only when the slot holds plain data, so no prompt is shown. nil when there
+    /// is none, or when the slot holds a protected credential, which a plain write leaves alone. A failed lookup throws.
+    func plainDataValue(_ key: String) throws -> String? {
+        let lookup = slotAttributes(service: dataService, account: dataAccount(key))
+        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
+        case .absent, .kept:
+            return nil
+        case .unknown(let status):
+            throw KeychainError.unhandledError(status: status)
+        case .removable:
+            return try getDataFromKeychain(key)
+        }
     }
 
     func storeDataInKeychain(_ value: String, _ key: String) throws {
@@ -594,7 +645,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return (status, item as? [String: Any])
     }
 
-    func storeProtectedData(_ value: String, _ key: String, _ accessControl: Int, account: String? = nil) throws {
+    /// Adds the protected data item of a key, or its staged copy (staged account, staged data tag).
+    func storeProtectedData(_ value: String, _ key: String, _ accessControl: Int, staged: Bool = false) throws {
         guard let valueData = value.data(using: .utf8) else {
             throw KeychainError.unexpectedPasswordData
         }
@@ -612,8 +664,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: secureDataService,
-            kSecAttrAccount as String: account ?? dataAccount(key),
-            kSecAttrGeneric as String: KeychainItemOwner.dataTag,
+            kSecAttrAccount as String: staged ? KeychainItemOwner.stagedAccount(dataAccount(key)) : dataAccount(key),
+            kSecAttrGeneric as String: staged ? KeychainItemOwner.stagedDataTag : KeychainItemOwner.dataTag,
             kSecValueData as String: valueData,
             kSecAttrAccessControl as String: access
         ]
@@ -654,24 +706,39 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             removeAddedProtected: { try self.deleteProtectedDataItem(account: slot) },
             deleteLegacy: deleteLegacy,
-            deleteSupersededProtected: { stagedInUse in
-                if !stagedInUse { try self.deleteProtectedDataItem(account: staged) }
+            supersededProtected: { stagedInUse in
+                // A staged copy left by an earlier write is superseded by the new value at the slot. Only a row with
+                // the staged data tag is one: a credential or the data of another key at that account is left alone.
+                guard !stagedInUse else { return [] }
+                let lookup = self.slotAttributes(service: self.secureDataService, account: staged)
+                switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes, staged: true) {
+                case .removable:
+                    return [staged]
+                case .absent, .kept:
+                    return []
+                case .unknown(let status):
+                    throw KeychainError.unhandledError(status: status)
+                }
             },
+            deleteSuperseded: { _ in try self.deleteProtectedDataItem(account: staged, staged: true) },
             addStaged: {
-                try self.deleteProtectedDataItem(account: staged)
-                try self.storeProtectedData(value, key, accessControl, account: staged)
+                // A leftover staged copy of this key is replaced. Any other row at the staged account is kept and the
+                // write fails here with duplicateItem, before anything is removed.
+                try self.deleteProtectedDataItem(account: staged, staged: true)
+                try self.storeProtectedData(value, key, accessControl, staged: true)
             },
-            removeStaged: { try self.deleteProtectedDataItem(account: staged) },
+            removeStaged: { try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false) },
             deleteOccupiedSlot: { try self.deleteProtectedDataItem(account: slot) },
             addToSlot: { try self.storeProtectedData(value, key, accessControl) }
         )
     }
 
-    /// Removes the protected data item at one account of the secure data service, unless it is a credential stored
-    /// there (then it is kept, or the call throws duplicateItem when failIfKept is set). A failed lookup throws.
-    func deleteProtectedDataItem(account: String, failIfKept: Bool = true) throws {
+    /// Removes the protected data item at one account of the secure data service (KeychainItemOwner
+    /// .classifyProtectedDataSlot; staged selects the rules of a staged account). An item that is not this key's data
+    /// is kept, or the call throws duplicateItem when failIfKept is set. A failed lookup throws.
+    func deleteProtectedDataItem(account: String, staged: Bool = false, failIfKept: Bool = true) throws {
         let lookup = slotAttributes(service: secureDataService, account: account)
-        switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
+        switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes, staged: staged) {
         case .absent:
             return
         case .kept:
@@ -705,18 +772,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// removed, because the same service and account can hold protected credentials of a server named like the data
     /// service. Protected data from older versions has no tag, so only an explicit delete or overwrite
     /// (includingUntagged) removes it, and never when it is tagged as credentials. An explicit delete whose lookup
-    /// fails throws instead of reporting success.
+    /// fails throws instead of reporting success. The staged copy only ever carries the staged data tag, so only a row
+    /// with that tag is removed at the staged account.
     func deleteProtectedData(_ key: String, includingUntagged: Bool = false) throws {
-        for account in [dataAccount(key), KeychainItemOwner.stagedAccount(dataAccount(key))] {
-            if includingUntagged {
-                try deleteProtectedDataItem(account: account, failIfKept: false)
-                continue
-            }
-            let query = KeychainItemOwner.query(service: secureDataService, account: account, tag: KeychainItemOwner.dataTag)
-            let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw KeychainError.unhandledError(status: status)
-            }
+        if includingUntagged {
+            try deleteProtectedDataItem(account: dataAccount(key), failIfKept: false)
+        } else {
+            try deleteTaggedProtectedDataItem(account: dataAccount(key), tag: KeychainItemOwner.dataTag)
+        }
+        try deleteTaggedProtectedDataItem(account: KeychainItemOwner.stagedAccount(dataAccount(key)), tag: KeychainItemOwner.stagedDataTag)
+    }
+
+    private func deleteTaggedProtectedDataItem(account: String, tag: Data) throws {
+        let query = KeychainItemOwner.query(service: secureDataService, account: account, tag: tag)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.unhandledError(status: status)
         }
     }
 
@@ -735,22 +806,29 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func checkProtectedDataExist(_ key: String) -> Bool {
-        return [dataAccount(key), KeychainItemOwner.stagedAccount(dataAccount(key))].contains { account in
-            KeychainExistenceCheck.protectedItemExists(service: secureDataService, account: account, returnAttributes: true)
-        }
+        return KeychainExistenceCheck.protectedItemExists(service: secureDataService, account: dataAccount(key), returnAttributes: true)
+            || stagedProtectedDataExists(key)
+    }
+
+    /// A staged copy of the key's data, known by its staged data tag.
+    private func stagedProtectedDataExists(_ key: String) -> Bool {
+        return KeychainExistenceCheck.protectedItemExists(
+            service: secureDataService,
+            account: KeychainItemOwner.stagedAccount(dataAccount(key)),
+            generic: KeychainItemOwner.stagedDataTag,
+            returnAttributes: true
+        )
     }
 
     /// True only for protected data positively written as data. Credentials stored under the same service and
     /// account, and protected data from older versions, do not count, so cleanup never acts on them.
     func checkOwnedProtectedDataExist(_ key: String) -> Bool {
-        return [dataAccount(key), KeychainItemOwner.stagedAccount(dataAccount(key))].contains { account in
-            KeychainExistenceCheck.protectedItemExists(
-                service: secureDataService,
-                account: account,
-                generic: KeychainItemOwner.dataTag,
-                returnAttributes: true
-            )
-        }
+        return KeychainExistenceCheck.protectedItemExists(
+            service: secureDataService,
+            account: dataAccount(key),
+            generic: KeychainItemOwner.dataTag,
+            returnAttributes: true
+        ) || stagedProtectedDataExists(key)
     }
 
     @objc func isCredentialsSaved(_ call: CAPPluginCall) {
@@ -828,7 +906,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return account == nil ? (errSecItemNotFound, nil) : (errSecSuccess, account)
     }
 
-    func storeProtectedCredentials(_ credentials: Credentials, _ server: String, _ accessControl: Int) throws {
+    /// Adds a protected credential item. A staged copy carries the staged credentials tag under any service; a regular
+    /// item is tagged as credentials under a data service name.
+    func storeProtectedCredentials(_ credentials: Credentials, _ server: String, _ accessControl: Int, staged: Bool = false) throws {
         guard let passwordData = credentials.password.data(using: .utf8) else {
             throw KeychainError.unexpectedPasswordData
         }
@@ -850,7 +930,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecValueData as String: passwordData,
             kSecAttrAccessControl as String: access
         ]
-        if isReservedKeychainService(server) {
+        if staged {
+            query[kSecAttrGeneric as String] = KeychainItemOwner.stagedCredentialsTag
+        } else if isReservedKeychainService(server) {
             query[kSecAttrGeneric as String] = KeychainItemOwner.credentialsTag
         }
 
@@ -895,20 +977,44 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             removeAddedProtected: { try self.deleteProtectedCredentialItem(service: server, account: credentials.username) },
             deleteLegacy: deleteLegacy,
-            deleteSupersededProtected: { stagedInUse in
-                for account in try self.protectedCredentialAccounts(server) where account != credentials.username {
-                    if stagedInUse && account == staged.username { continue }
-                    try removeOtherAccount(account)
+            supersededProtected: { stagedInUse in
+                try self.protectedCredentialAccounts(server).filter { account in
+                    account != credentials.username && !(stagedInUse && account == staged.username)
                 }
             },
+            deleteSuperseded: removeOtherAccount,
             addStaged: {
-                try self.deleteProtectedCredentialItem(service: server, account: staged.username)
-                try self.storeProtectedCredentials(staged, server, accessControl)
+                // A leftover staged copy of this username is replaced. Any other row at the staged account (data under
+                // a data service name, or a credential stored under that literal username) is kept and the write
+                // fails here with duplicateItem, before anything is removed.
+                try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: true)
+                try self.storeProtectedCredentials(staged, server, accessControl, staged: true)
             },
-            removeStaged: { try self.deleteProtectedCredentialItem(service: server, account: staged.username) },
+            removeStaged: { try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
             deleteOccupiedSlot: { try self.deleteProtectedCredentialItem(service: server, account: credentials.username) },
             addToSlot: { try self.storeProtectedCredentials(credentials, server, accessControl) }
         )
+    }
+
+    /// Removes a staged credential copy: only a row with the staged credentials tag is one. Any other row at that
+    /// account is kept, and failIfKept makes the call throw duplicateItem. A failed lookup throws.
+    private func deleteStagedCredentialItem(service: String, account: String, failIfKept: Bool) throws {
+        let lookup = slotAttributes(service: service, account: account)
+        switch KeychainItemOwner.classifyStagedSlot(
+            lookupStatus: lookup.status,
+            attributes: lookup.attributes,
+            tag: KeychainItemOwner.stagedCredentialsTag
+        ) {
+        case .absent:
+            return
+        case .kept:
+            if failIfKept { throw KeychainError.duplicateItem }
+            return
+        case .unknown(let status):
+            throw KeychainError.unhandledError(status: status)
+        case .removable:
+            try deleteProtectedCredentialItem(service: service, account: account)
+        }
     }
 
     private func deleteProtectedCredentialItem(service: String, account: String) throws {
@@ -960,6 +1066,41 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unhandledError(status: status)
         }
+    }
+
+    /// Plain credential write that replaces any protected credentials of the server, through
+    /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected credentials fails, the previous plain
+    /// credentials are put back (or the new ones removed when there were none), so a rejected call leaves storage as it
+    /// was. deleteProtected is a test seam.
+    func storePlainCredentialsReplacingProtected(
+        _ credentials: Credentials,
+        _ server: String,
+        deleteProtected: (() throws -> Void)? = nil
+    ) throws {
+        try LegacyItemMigration.writePlainReplacingProtected(
+            previousPlain: { () throws -> Credentials? in
+                do {
+                    return try self.getCredentialsFromKeychain(server)
+                } catch KeychainError.noPassword {
+                    return nil
+                }
+            },
+            writePlain: {
+                do {
+                    try self.storeCredentialsInKeychain(credentials, server)
+                } catch KeychainError.duplicateItem {
+                    try self.updateCredentialsInKeychain(credentials, server)
+                }
+            },
+            deleteProtected: deleteProtected ?? { try self.removeProtectedCredentialsReplacedByPlainWrite(server) },
+            restorePlain: { previous in
+                if let previous = previous {
+                    try self.updateCredentialsInKeychain(previous, server)
+                } else {
+                    try self.deleteCredentialsFromKeychain(server)
+                }
+            }
+        )
     }
 
     func storeCredentialsInKeychain(_ credentials: Credentials, _ server: String) throws {

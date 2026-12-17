@@ -9,6 +9,7 @@ final class LegacyItemMigrationTests: XCTestCase {
 
     private func runReplace(
         add: LegacyItemMigration.ProtectedAdd,
+        superseded: [String] = ["old"],
         failAt failing: String? = nil
     ) -> (steps: [String], threw: Bool) {
         var steps: [String] = []
@@ -21,7 +22,11 @@ final class LegacyItemMigrationTests: XCTestCase {
                 addProtected: { try step("add"); return add },
                 removeAddedProtected: { try step("removeAdded") },
                 deleteLegacy: { try step("deleteLegacy") },
-                deleteSupersededProtected: { stagedInUse in try step(stagedInUse ? "deleteSupersededKeepStaged" : "deleteSuperseded") },
+                supersededProtected: { stagedInUse in
+                    try step(stagedInUse ? "listSupersededKeepStaged" : "listSuperseded")
+                    return superseded
+                },
+                deleteSuperseded: { item in try step("delete:" + item) },
                 addStaged: { try step("addStaged") },
                 removeStaged: { try step("removeStaged") },
                 deleteOccupiedSlot: { try step("deleteSlot") },
@@ -36,7 +41,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testPlainItemIsRemovedAfterProtectedWrite() {
         let result = runReplace(add: .added)
         XCTAssertFalse(result.threw)
-        XCTAssertEqual(result.steps, ["add", "deleteLegacy", "deleteSuperseded"])
+        XCTAssertEqual(result.steps, ["add", "listSuperseded", "deleteLegacy", "delete:old"])
     }
 
     func testFailedProtectedWriteKeepsPlainItemUntouched() {
@@ -48,19 +53,34 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testFailedPlainRemovalRemovesOnlyTheAddedItem() {
         let result = runReplace(add: .added, failAt: "deleteLegacy")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "deleteLegacy", "removeAdded"])
+        XCTAssertEqual(result.steps, ["add", "listSuperseded", "deleteLegacy", "removeAdded"])
     }
 
-    func testFailedSupersededRemovalRemovesOnlyTheAddedItem() {
-        let result = runReplace(add: .added, failAt: "deleteSuperseded")
+    func testFailedSupersededLookupRemovesTheAddedItemBeforeThePlainItemIsTouched() {
+        // A value with only a plain copy: the lookup fails before the plain item is removed, so it is kept.
+        let result = runReplace(add: .added, superseded: [], failAt: "listSuperseded")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "deleteLegacy", "deleteSuperseded", "removeAdded"])
+        XCTAssertEqual(result.steps, ["add", "listSuperseded", "removeAdded"])
+    }
+
+    func testValueWithOnlyAPlainCopyKeepsTheNewItemOnceThePlainItemIsRemoved() {
+        // Nothing is superseded, so no step can fail after the plain item is removed.
+        let result = runReplace(add: .added, superseded: [])
+        XCTAssertFalse(result.threw)
+        XCTAssertEqual(result.steps, ["add", "listSuperseded", "deleteLegacy"])
+    }
+
+    func testFailedSupersededRemovalRemovesTheAddedItemOnlyWhileTheFailedItemIsStillStored() {
+        let result = runReplace(add: .added, superseded: ["a", "b"], failAt: "delete:b")
+        XCTAssertTrue(result.threw)
+        // b could not be removed, so an earlier protected copy is still stored when the new item is removed.
+        XCTAssertEqual(result.steps, ["add", "listSuperseded", "deleteLegacy", "delete:a", "delete:b", "removeAdded"])
     }
 
     // Occupied slot: the new value is stored as a staged copy before anything is removed.
 
     private let occupiedSuccess = [
-        "add", "addStaged", "deleteLegacy", "deleteSupersededKeepStaged", "deleteSlot", "addToSlot", "removeStaged"
+        "add", "addStaged", "listSupersededKeepStaged", "deleteLegacy", "delete:old", "deleteSlot", "addToSlot", "removeStaged"
     ]
 
     func testOccupiedSlotIsReplacedOnlyAfterTheNewValueIsStaged() {
@@ -75,28 +95,85 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertEqual(result.steps, ["add", "addStaged"])
     }
 
+    func testOccupiedSlotIsKeptWhenSupersededLookupFails() {
+        let result = runReplace(add: .slotOccupied, failAt: "listSupersededKeepStaged")
+        XCTAssertTrue(result.threw)
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "removeStaged"])
+    }
+
     func testOccupiedSlotIsKeptWhenPlainRemovalFails() {
         let result = runReplace(add: .slotOccupied, failAt: "deleteLegacy")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "deleteLegacy", "removeStaged"])
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "deleteLegacy", "removeStaged"])
     }
 
     func testOccupiedSlotIsKeptWhenSupersededRemovalFails() {
-        let result = runReplace(add: .slotOccupied, failAt: "deleteSupersededKeepStaged")
+        let result = runReplace(add: .slotOccupied, failAt: "delete:old")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "deleteLegacy", "deleteSupersededKeepStaged", "removeStaged"])
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "deleteLegacy", "delete:old", "removeStaged"])
     }
 
     func testOccupiedSlotIsKeptWhenItsRemovalFails() {
         let result = runReplace(add: .slotOccupied, failAt: "deleteSlot")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "deleteLegacy", "deleteSupersededKeepStaged", "deleteSlot", "removeStaged"])
+        XCTAssertEqual(
+            result.steps,
+            ["add", "addStaged", "listSupersededKeepStaged", "deleteLegacy", "delete:old", "deleteSlot", "removeStaged"]
+        )
     }
 
     func testFailedMoveToSlotKeepsTheStagedCopyAsTheStoredValue() {
         let result = runReplace(add: .slotOccupied, failAt: "addToSlot")
         XCTAssertFalse(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "deleteLegacy", "deleteSupersededKeepStaged", "deleteSlot", "addToSlot"])
+        XCTAssertEqual(
+            result.steps,
+            ["add", "addStaged", "listSupersededKeepStaged", "deleteLegacy", "delete:old", "deleteSlot", "addToSlot"]
+        )
+    }
+
+    // Plain writes: the previous plain value is put back when protected cleanup fails.
+
+    private func runPlainWrite(previous: String?, failAt failing: String? = nil) -> (steps: [String], threw: Bool) {
+        var steps: [String] = []
+        func step(_ name: String) throws {
+            steps.append(name)
+            if name == failing { throw StepError() }
+        }
+        do {
+            try LegacyItemMigration.writePlainReplacingProtected(
+                previousPlain: { () throws -> String? in try step("readPrevious"); return previous },
+                writePlain: { try step("write") },
+                deleteProtected: { try step("deleteProtected") },
+                restorePlain: { value in try step("restore:" + (value ?? "none")) }
+            )
+            return (steps, false)
+        } catch {
+            return (steps, true)
+        }
+    }
+
+    func testPlainWriteRemovesTheProtectedCopyAfterWriting() {
+        let result = runPlainWrite(previous: "old")
+        XCTAssertFalse(result.threw)
+        XCTAssertEqual(result.steps, ["readPrevious", "write", "deleteProtected"])
+    }
+
+    func testPlainWriteRestoresThePreviousValueWhenProtectedCleanupFails() {
+        let result = runPlainWrite(previous: "old", failAt: "deleteProtected")
+        XCTAssertTrue(result.threw)
+        XCTAssertEqual(result.steps, ["readPrevious", "write", "deleteProtected", "restore:old"])
+    }
+
+    func testPlainWriteRemovesTheNewValueWhenThereWasNoneAndProtectedCleanupFails() {
+        let result = runPlainWrite(previous: nil, failAt: "deleteProtected")
+        XCTAssertTrue(result.threw)
+        XCTAssertEqual(result.steps, ["readPrevious", "write", "deleteProtected", "restore:none"])
+    }
+
+    func testPlainWriteChangesNothingWhenThePreviousValueCannotBeRead() {
+        let result = runPlainWrite(previous: "old", failAt: "readPrevious")
+        XCTAssertTrue(result.threw)
+        XCTAssertEqual(result.steps, ["readPrevious"])
     }
 
     func testReadRemovesPlainItemWhenProtectedItemExists() {
@@ -132,13 +209,6 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricData"))
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricSecureData"))
         XCTAssertFalse(plugin.isReservedKeychainService("example.com"))
-        // Without keychain access (Swift package test host) the lookup fails and must throw instead of reporting none.
-        do {
-            let found = try plugin.removeLegacyCredentialsIfProtected("CapgoNativeBiometricData")
-            XCTAssertFalse(found)
-        } catch NativeBiometricPlugin.KeychainError.unhandledError(let status) {
-            XCTAssertEqual(status, errSecMissingEntitlement)
-        }
     }
 
     func testFailedExistenceCheckKeepsPlainCopyAndRethrows() {
@@ -434,24 +504,25 @@ final class LegacyItemKeychainTests: XCTestCase {
     // Staged copies: left only when the last move to the slot failed. Reads use them, the next write replaces them.
 
     func testStagedCredentialCopyIsReadAsTheStoredCredentials() throws {
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"))
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag)
 
         let selection = plugin.preferredProtectedCredentialAccount(server)
 
         XCTAssertEqual(selection.status, errSecSuccess)
-        XCTAssertEqual(selection.account.map(KeychainItemOwner.publicAccount), "bob")
+        XCTAssertEqual(selection.account, KeychainItemOwner.stagedAccount("bob"))
+        XCTAssertEqual(plugin.readProtectedCredentials(server, context: LAContext()).credentials?.username, "bob")
         XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
     }
 
     func testStagedCredentialCopyIsPreferredOverTheItemItReplaces() {
         addStandInProtectedItem(service: server, account: "bob")
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"))
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag)
 
         XCTAssertEqual(plugin.preferredProtectedCredentialAccount(server).account, KeychainItemOwner.stagedAccount("bob"))
     }
 
     func testLeftoverStagedCopyIsReadBackWithTheOriginalAccountName() throws {
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"))
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag)
 
         let read = plugin.readProtectedCredentials(server, context: LAContext())
 
@@ -463,7 +534,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testStagedCopyReadBackIsTheNewestValueAndReportsTheOriginalAccountName() throws {
         addStandInProtectedItem(service: server, account: "bob")
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), value: "newest")
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag, value: "newest")
 
         let read = plugin.readProtectedCredentials(server, context: LAContext())
 
@@ -472,7 +543,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testLeftoverStagedCopyIsCleanedUpByTheNextWriteAndTheNewValueIsRead() throws {
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), value: "stale")
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag, value: "stale")
 
         try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
@@ -486,7 +557,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testLeftoverStagedCopyIsCleanedUpWhenTheNextWriteUsesAnotherAccount() throws {
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), value: "stale")
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag, value: "stale")
 
         try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "carol", password: "new"),
@@ -500,7 +571,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testLeftoverStagedDataCopyIsCleanedUpByTheNextWrite() throws {
         let service = "CapgoNativeBiometricSecureData"
-        addStandInProtectedItem(service: service, account: KeychainItemOwner.stagedAccount(dataKey), tag: KeychainItemOwner.dataTag, value: "stale")
+        addStandInProtectedItem(service: service, account: KeychainItemOwner.stagedAccount(dataKey), tag: KeychainItemOwner.stagedDataTag, value: "stale")
         defer { try? plugin.deleteProtectedData(dataKey) }
 
         try plugin.storeProtectedDataReplacingExisting("new", dataKey, 2)
@@ -510,7 +581,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testNextCredentialWriteRemovesALeftoverStagedCopy() throws {
-        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"))
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), tag: KeychainItemOwner.stagedCredentialsTag)
 
         try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
@@ -542,7 +613,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         addStandInProtectedItem(
             service: "CapgoNativeBiometricSecureData",
             account: KeychainItemOwner.stagedAccount(dataKey),
-            tag: KeychainItemOwner.dataTag
+            tag: KeychainItemOwner.stagedDataTag
         )
         defer { try? plugin.deleteProtectedData(dataKey) }
 
@@ -556,7 +627,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         addStandInProtectedItem(
             service: "CapgoNativeBiometricSecureData",
             account: KeychainItemOwner.stagedAccount(dataKey),
-            tag: KeychainItemOwner.dataTag
+            tag: KeychainItemOwner.stagedDataTag
         )
 
         try plugin.deleteProtectedData(dataKey, includingUntagged: true)
@@ -569,7 +640,189 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         try plugin.storeProtectedDataReplacingExisting("new", dataKey, 2)
 
+        // The new value sits at the key's own account, written as data, before the staged account is checked.
+        let canonical = plugin.slotAttributes(service: "CapgoNativeBiometricSecureData", account: dataKey)
+        XCTAssertEqual(canonical.status, errSecSuccess)
+        XCTAssertTrue(KeychainItemOwner.isTagged(attributes: canonical.attributes ?? [:], tag: KeychainItemOwner.dataTag))
         XCTAssertNotEqual(storedValue(service: "CapgoNativeBiometricSecureData", account: dataKey), "secret")
         XCTAssertFalse(protectedItemExists(service: "CapgoNativeBiometricSecureData", account: KeychainItemOwner.stagedAccount(dataKey)))
+    }
+
+    // Staged copies are known by their tag: rows that only share the account name are never read or removed as one.
+
+    private let secureDataService = "CapgoNativeBiometricSecureData"
+
+    private func deleteRow(service: String, account: String) {
+        SecItemDelete([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ] as CFDictionary)
+    }
+
+    func testDataKeyThatEndsLikeAStagedAccountIsNotReadOrDeletedAsAStagedCopy() throws {
+        let literal = KeychainItemOwner.stagedAccount(dataKey)
+        addStandInProtectedItem(service: secureDataService, account: literal, tag: KeychainItemOwner.dataTag, value: "literal")
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag, value: "canonical")
+        defer { deleteRow(service: secureDataService, account: literal) }
+
+        XCTAssertEqual(plugin.readProtectedData(dataKey, context: LAContext()).value, "canonical")
+        try plugin.deleteProtectedData(dataKey, includingUntagged: true)
+
+        XCTAssertEqual(storedValue(service: secureDataService, account: literal), "literal")
+        XCTAssertFalse(plugin.checkProtectedDataExist(dataKey))
+    }
+
+    func testUsernameThatEndsLikeAStagedAccountIsReportedAsStored() {
+        let literal = KeychainItemOwner.stagedAccount("bob")
+        addStandInProtectedItem(service: server, account: literal, value: "pw")
+
+        let read = plugin.readProtectedCredentials(server, context: LAContext())
+
+        XCTAssertEqual(read.credentials?.username, literal)
+        XCTAssertEqual(read.credentials?.password, "pw")
+    }
+
+    func testStagedCredentialUnderSecureDataServiceIsNotReadAsData() {
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "password")
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag, value: "data")
+        defer { deleteRow(service: secureDataService, account: staged) }
+
+        XCTAssertEqual(plugin.readProtectedData(dataKey, context: LAContext()).value, "data")
+        XCTAssertFalse(plugin.checkOwnedProtectedDataExist("missing-\(dataKey)"))
+    }
+
+    func testStagedDataCopyIsReadFirst() {
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag, value: "canonical")
+        addStandInProtectedItem(
+            service: secureDataService,
+            account: KeychainItemOwner.stagedAccount(dataKey),
+            tag: KeychainItemOwner.stagedDataTag,
+            value: "staged"
+        )
+
+        XCTAssertEqual(plugin.readProtectedData(dataKey, context: LAContext()).value, "staged")
+    }
+
+    func testDataReadFallsBackToTheSlotWhenTheStagedCopyDisappears() {
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag, value: "canonical")
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
+
+        // A write moves the value to the slot between choosing the staged copy and reading it.
+        let read = plugin.readProtectedData(dataKey, context: LAContext(), afterSelection: {
+            self.deleteRow(service: self.secureDataService, account: staged)
+        })
+
+        XCTAssertEqual(read.status, errSecSuccess)
+        XCTAssertEqual(read.value, "canonical")
+    }
+
+    func testProtectedDataWriteKeepsACredentialAtTheStagedAccount() throws {
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "password")
+        defer { deleteRow(service: secureDataService, account: staged) }
+
+        try plugin.storeProtectedDataReplacingExisting(
+            "new",
+            dataKey,
+            2,
+            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.dataKey) }
+        )
+
+        XCTAssertEqual(storedValue(service: secureDataService, account: staged), "password")
+        let canonical = plugin.slotAttributes(service: secureDataService, account: dataKey)
+        XCTAssertTrue(KeychainItemOwner.isTagged(attributes: canonical.attributes ?? [:], tag: KeychainItemOwner.dataTag))
+        XCTAssertFalse(plugin.checkDataExist(dataKey))
+    }
+
+    func testOccupiedSlotWriteFailsBeforeRemovingAnythingWhenTheStagedAccountIsTaken() {
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
+        try? plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "password")
+        defer { deleteRow(service: secureDataService, account: staged) }
+
+        XCTAssertThrowsError(try plugin.storeProtectedDataReplacingExisting(
+            "new",
+            dataKey,
+            2,
+            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.dataKey) }
+        ))
+
+        XCTAssertEqual(storedValue(service: secureDataService, account: dataKey), "secret")
+        XCTAssertEqual(storedValue(service: secureDataService, account: staged), "password")
+        XCTAssertTrue(plugin.checkDataExist(dataKey))
+    }
+
+    func testCredentialWriteKeepsDataAtTheStagedAccount() {
+        let username = "user-\(UUID().uuidString)"
+        let staged = KeychainItemOwner.stagedAccount(username)
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "data")
+        addStandInProtectedItem(service: secureDataService, account: username, tag: KeychainItemOwner.credentialsTag, value: "old")
+        defer {
+            deleteRow(service: secureDataService, account: staged)
+            deleteRow(service: secureDataService, account: username)
+        }
+
+        XCTAssertThrowsError(try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: username, password: "new"),
+            secureDataService,
+            2
+        ))
+
+        XCTAssertEqual(storedValue(service: secureDataService, account: staged), "data")
+        XCTAssertEqual(storedValue(service: secureDataService, account: username), "old")
+    }
+
+    // Plain writes put the previous plain value back when protected cleanup fails.
+
+    func testFailedProtectedCleanupRestoresThePreviousPlainData() throws {
+        try plugin.storeDataInKeychain("old", dataKey)
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected("new", dataKey, deleteProtected: { throw WriteError() }))
+
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "old")
+    }
+
+    func testFailedProtectedCleanupRemovesTheNewPlainDataWhenThereWasNone() {
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected("new", dataKey, deleteProtected: { throw WriteError() }))
+
+        XCTAssertFalse(plugin.checkDataExist(dataKey))
+    }
+
+    func testFailedProtectedCleanupRestoresThePreviousPlainCredentials() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "old", password: "old-pw"), server)
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "new", password: "new-pw"),
+            server,
+            deleteProtected: { throw WriteError() }
+        ))
+
+        let stored = try plugin.getCredentialsFromKeychain(server)
+        XCTAssertEqual(stored.username, "old")
+        XCTAssertEqual(stored.password, "old-pw")
+    }
+
+    func testFailedProtectedCleanupRemovesTheNewPlainCredentialsWhenThereWereNone() {
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "new", password: "new-pw"),
+            server,
+            deleteProtected: { throw WriteError() }
+        ))
+
+        XCTAssertFalse(plugin.checkCredentialsExist(server))
+    }
+
+    func testPlainDataWriteReplacesTheProtectedCopy() throws {
+        addStandInProtectedItem(service: secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        try plugin.storePlainDataReplacingProtected("new", dataKey)
+
+        XCTAssertFalse(plugin.checkOwnedProtectedDataExist(dataKey))
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new")
     }
 }

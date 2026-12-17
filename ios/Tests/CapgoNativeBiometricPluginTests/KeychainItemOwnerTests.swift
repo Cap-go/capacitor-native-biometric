@@ -101,12 +101,54 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertEqual(slot(errSecInteractionNotAllowed, nil), .unknown(errSecInteractionNotAllowed))
     }
 
-    func testStagedAccountRoundTrips() {
+    func testStagedCopyIsRecognizedByItsTagNotItsAccountName() {
         let staged = KeychainItemOwner.stagedAccount("bob")
-        XCTAssertTrue(KeychainItemOwner.isStaged(staged))
-        XCTAssertFalse(KeychainItemOwner.isStaged("bob"))
-        XCTAssertEqual(KeychainItemOwner.publicAccount(staged), "bob")
-        XCTAssertEqual(KeychainItemOwner.publicAccount("bob"), "bob")
+        XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item(staged, tag: KeychainItemOwner.stagedCredentialsTag)), "bob")
+        // A username that only ends like a staged account is reported as stored.
+        XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item(staged)), staged)
+        XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item(staged, tag: KeychainItemOwner.credentialsTag)), staged)
+        XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item("bob")), "bob")
+        XCTAssertTrue(KeychainItemOwner.isStagedCredential(attributes: item(staged, tag: KeychainItemOwner.stagedCredentialsTag)))
+        XCTAssertFalse(KeychainItemOwner.isStagedCredential(attributes: item(staged, tag: KeychainItemOwner.stagedDataTag)))
+    }
+
+    func testStagedSlotsAreRemovableOnlyWithTheirOwnTag() {
+        func attributes(_ tag: Data?) -> [String: Any] {
+            guard let tag = tag else { return [:] }
+            return [kSecAttrGeneric as String: tag]
+        }
+        let tags: [Data?] = [nil, KeychainItemOwner.dataTag, KeychainItemOwner.credentialsTag, KeychainItemOwner.stagedDataTag, KeychainItemOwner.stagedCredentialsTag]
+        for tag in tags {
+            let dataStage = KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: errSecSuccess, attributes: attributes(tag), staged: true)
+            XCTAssertEqual(dataStage, tag == KeychainItemOwner.stagedDataTag ? .removable : .kept)
+            let credentialStage = KeychainItemOwner.classifyStagedSlot(
+                lookupStatus: errSecSuccess,
+                attributes: attributes(tag),
+                tag: KeychainItemOwner.stagedCredentialsTag
+            )
+            XCTAssertEqual(credentialStage, tag == KeychainItemOwner.stagedCredentialsTag ? .removable : .kept)
+            // At the key's own account, only its data (tagged or from older versions) may be replaced.
+            let slot = KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: errSecSuccess, attributes: attributes(tag))
+            XCTAssertEqual(slot, tag == nil || tag == KeychainItemOwner.dataTag ? .removable : .kept)
+        }
+        XCTAssertEqual(KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: errSecItemNotFound, attributes: nil, staged: true), .absent)
+        XCTAssertEqual(
+            KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: errSecInteractionNotAllowed, attributes: nil, staged: true),
+            .unknown(errSecInteractionNotAllowed)
+        )
+    }
+
+    func testStagedCredentialsCountAsCredentialsAndStagedDataNever() {
+        let protectedAccessible = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String
+        let stagedCredential: [String: Any] = [kSecAttrGeneric as String: KeychainItemOwner.stagedCredentialsTag]
+        let stagedData: [String: Any] = [
+            kSecAttrGeneric as String: KeychainItemOwner.stagedDataTag,
+            kSecAttrAccessible as String: protectedAccessible
+        ]
+        XCTAssertTrue(KeychainItemOwner.isProtectedCredentialItem(attributes: stagedCredential))
+        XCTAssertFalse(KeychainItemOwner.isProtectedCredentialItem(attributes: stagedData, includeAmbiguous: true))
+        XCTAssertFalse(KeychainItemOwner.isUntaggedProtectedItem(attributes: stagedData))
+        XCTAssertEqual(KeychainItemOwner.classifyPlainDataSlot(lookupStatus: errSecSuccess, attributes: stagedCredential), .kept)
     }
 
     // Secure credential reads under a data service name never return data items.
@@ -147,8 +189,20 @@ final class KeychainItemOwnerTests: XCTestCase {
 
     func testCredentialReadPrefersTheStagedCopy() {
         let staged = KeychainItemOwner.stagedAccount("user")
-        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user"), item(staged)], reserved: false), staged)
+        let stagedItem = item(staged, tag: KeychainItemOwner.stagedCredentialsTag)
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user"), stagedItem], reserved: false), staged)
         XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user")], reserved: false), "user")
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user"), stagedItem], reserved: true), staged)
+    }
+
+    func testCredentialReadDoesNotTreatAnUntaggedSuffixedUsernameAsAStagedCopy() {
+        let literal = KeychainItemOwner.stagedAccount("user")
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user"), item(literal)], reserved: false), "user")
+    }
+
+    func testCredentialReadUnderReservedServiceNeverReturnsAStagedDataCopy() {
+        let stagedData = item(KeychainItemOwner.stagedAccount("token"), tag: KeychainItemOwner.stagedDataTag, accessible: protectedAccessible)
+        XCTAssertNil(KeychainItemOwner.preferredCredentialAccount(items: [stagedData], reserved: true))
     }
 
     func testProtectedCredentialItemNeedsATagUnlessAmbiguousIsIncluded() {
@@ -174,12 +228,14 @@ final class KeychainItemOwnerTests: XCTestCase {
 
     func testReservedCredentialServersAreNotMatchedAsData() throws {
         let plugin = NativeBiometricPlugin()
-        // Nothing is stored, so neither lookup may report an item, whatever the keychain access of the host.
-        XCTAssertFalse(plugin.checkOwnedProtectedDataExist("token-\(UUID().uuidString)"))
+        let key = "token-\(UUID().uuidString)"
+        // Nothing is stored for this key, so the data lookup may not report an item, whatever the keychain access.
+        XCTAssertFalse(plugin.checkOwnedProtectedDataExist(key))
+        // The shared service can hold credentials of other runs or apps, so only this test's own account is checked.
         // Without keychain access (Swift package test host) the lookup fails and must throw instead of reporting none.
         do {
-            let found = try plugin.checkProtectedCredentialsExist("CapgoNativeBiometricSecureData")
-            XCTAssertFalse(found)
+            let accounts = try plugin.protectedCredentialAccounts("CapgoNativeBiometricSecureData")
+            XCTAssertFalse(accounts.contains(key))
         } catch NativeBiometricPlugin.KeychainError.unhandledError(let status) {
             XCTAssertEqual(status, errSecMissingEntitlement)
         }

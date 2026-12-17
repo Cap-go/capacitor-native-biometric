@@ -177,6 +177,28 @@ final class LegacyItemCleanup {
         throw new java.io.IOException("Failed to persist the change");
     }
 
+    /**
+     * Commits a protected write whose ciphertext must stay paired with its Keystore key. When the key is unchanged,
+     * this is commitOrRestore: a failed commit puts the earlier ciphertext back, which the same key still decrypts.
+     * When the key was replaced for this write, the earlier key is already gone, so the earlier ciphertext can never be
+     * decrypted again. A failed commit then keeps the new ciphertext in memory, paired with the new key (the next
+     * successful write puts it on disk), and still throws so the call is rejected.
+     */
+    static void commitPairedWithKey(
+        SharedPreferences prefs,
+        SharedPreferences.Editor editor,
+        java.util.Map<String, ?> before,
+        boolean keyReplaced
+    ) throws java.io.IOException {
+        if (!keyReplaced) {
+            commitOrRestore(prefs, editor, before);
+            return;
+        }
+        if (!editor.commit()) {
+            throw new java.io.IOException("Failed to persist the change");
+        }
+    }
+
     /** True when plain credentials of a server named exactly like the alias exist. They use the server name as their Keystore alias. */
     static boolean isAliasUsedByPlainCredentials(SharedPreferences prefs, String alias) {
         return prefs.contains(credentialUsernameKey(alias)) || prefs.contains(credentialPasswordKey(alias));

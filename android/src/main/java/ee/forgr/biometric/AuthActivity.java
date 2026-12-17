@@ -49,6 +49,9 @@ public class AuthActivity extends AppCompatActivity {
     private BiometricPrompt biometricPrompt;
     private Cipher authCipher;
     private String mode;
+    // Set when this activity generated a new credential key. A key is only generated when none is usable, so any
+    // ciphertext stored before belongs to a key that is gone and can no longer be decrypted.
+    private boolean credentialKeyGenerated;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -429,6 +432,7 @@ public class AuthActivity extends AppCompatActivity {
             }
         }
 
+        credentialKeyGenerated = true;
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         SecretKey key;
@@ -718,8 +722,9 @@ public class AuthActivity extends AppCompatActivity {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
                 LegacyItemCleanup.removeCredentials(editor, server);
             }
-            // The migration reports success only once the protected entry and the plain removal are on disk.
-            LegacyItemCleanup.commitOrRestore(prefs, editor, before);
+            // The migration reports success only once the protected entry and the plain removal are on disk. When the
+            // key was replaced for this write, a failed commit keeps the new ciphertext, the only one its key can read.
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, credentialKeyGenerated);
 
             finishActivity();
         } catch (Exception e) {

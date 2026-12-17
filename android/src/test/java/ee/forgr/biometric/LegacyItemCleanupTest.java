@@ -884,4 +884,55 @@ public class LegacyItemCleanupTest {
         assertNull(prefs.getString("example.com-username", null));
         assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
     }
+
+    @Test
+    public void failedCommitAfterKeyReplacement_keepsTheCiphertextOfTheNewKey() {
+        storeProtectedCredentials();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_example.com", "new-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        // The earlier key is gone, so only the new ciphertext stays readable.
+        assertEquals("new-ciphertext", prefs.getString("secure_example.com", null));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS));
+    }
+
+    @Test
+    public void failedCommitWithTheSameKey_restoresTheEarlierCiphertext() {
+        storeProtectedCredentials();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_example.com", "new-ciphertext");
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, false);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+    }
+
+    @Test
+    public void successfulCommitAfterKeyReplacement_keepsTheNewCiphertext() throws Exception {
+        storeProtectedCredentials();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_example.com", "new-ciphertext");
+
+        LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
+
+        assertEquals("new-ciphertext", prefs.getString("secure_example.com", null));
+    }
 }

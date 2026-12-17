@@ -185,7 +185,13 @@ No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
 On iOS, `setCredentials` and `setData` with `accessControl` > 0 first store the new value as a staged copy in the keychain (same service, the account name plus the reserved suffix `U+001F` followed by `capgo-staged`). The plain copy and the earlier protected item are removed, then the value moves to the real account and the staged copy is deleted. If a failure stops the last step, the staged copy stays and is read as the stored value. Callers always see the original account name, never the suffix, and the next write removes the leftover. Android does not use staged copies.
 
-Downgrading: an older plugin version does not know the suffix. A leftover staged copy would show up there as an extra item with the suffixed account name. Rewrite the value with the older version (or call `deleteCredentials` / `deleteData` with this version first) if you need to go back.
+A staged copy is recognized by its owner tag in the keychain item, not by its account name alone. A key or username that happens to end with the suffix is stored, read and deleted as a regular item.
+
+Downgrading: an older plugin version does not know staged copies, and rewriting a value there does not remove one. After re-upgrading, a leftover staged copy could take precedence over the value written during the downgrade. Before downgrading, with this version still installed:
+
+1. If the app still needs a stored value, read it and keep it (in memory, or ask the user to enter it again later).
+2. Call `deleteCredentials` or `deleteData` for that server or key. This removes the staged copy along with the other copies.
+3. After installing the older version, write the value again with it.
 
 ## Installation (Only supports Capacitor 7)
 
