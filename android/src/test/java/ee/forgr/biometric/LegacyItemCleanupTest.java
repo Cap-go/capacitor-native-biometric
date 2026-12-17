@@ -973,4 +973,31 @@ public class LegacyItemCleanupTest {
         assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", true));
         assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", false));
     }
+
+    @Test
+    public void plainWrite_keepsTheKeyConfigurationWhileAnotherServersPlainCredentialsUseTheAlias() {
+        storeProtectedCredentials();
+        // Plain credentials of server NativeBiometricSecure_example.com use the Keystore alias of example.com's protected key.
+        prefs.edit().putString("NativeBiometricSecure_example.com-username", "u").commit();
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+
+        assertNull(prefs.getString("secure_example.com", null));
+        assertEquals(2, prefs.getInt("secure_example.com_access_control", -1));
+        assertEquals(0, prefs.getInt("secure_example.com_validity", -1));
+        assertTrue(LegacyItemCleanup.isKeyAliasRetained(prefs, "example.com"));
+    }
+
+    @Test
+    public void plainWrite_dropsTheKeyConfigurationWhenTheAliasIsDeleted() {
+        storeProtectedCredentials();
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+
+        assertFalse(prefs.contains("secure_example.com_access_control"));
+        assertFalse(prefs.contains("secure_example.com_validity"));
+        assertFalse(LegacyItemCleanup.isKeyAliasRetained(prefs, "example.com"));
+    }
 }

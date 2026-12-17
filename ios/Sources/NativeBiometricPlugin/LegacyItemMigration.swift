@@ -10,21 +10,22 @@ enum LegacyItemMigration {
         case slotOccupied
     }
 
-    /// Writes a protected item, then removes the plain item and the protected items it supersedes.
+    /// Writes a protected item, then removes the protected items it supersedes and the plain item.
     /// Protected values cannot be read back without a biometric prompt, so they cannot be copied and restored.
     /// The invariant is that the new value is stored before anything is removed, so a protected copy exists at every
     /// step, that the call only succeeds once the plain copy is gone, and that the new value is only removed again
-    /// while another copy is known to remain:
-    /// - added: the new item sits next to the earlier ones. The superseded items are listed before anything is
-    ///   removed. If listing or removing the plain item fails, only the new item is removed and nothing else changed.
-    ///   If removing a listed item fails, that item is still stored (an earlier protected copy, which already took
-    ///   precedence over the plain copy), so removing the new item never removes the only copy. When nothing was
-    ///   listed, no step can fail after the plain item is removed, so a value that only had a plain copy is never lost.
+    /// while nothing that cannot be restored has been removed. The plain item is removed last, so a failure while
+    /// retiring protected items never costs the independently readable plain copy:
+    /// - added: the new item sits next to the earlier ones. The superseded items are listed, then removed one by one,
+    ///   then the plain item is removed. If the listing, the first removal or (with nothing retired) the plain removal
+    ///   fails, only the new item is removed and nothing else changed. Once a superseded item is gone, the new item is
+    ///   the newest protected copy and stays: the call rejects, the write is recoverable by repeating it, and the
+    ///   remaining items are retired by that retry.
     /// - slotOccupied: the new value is first stored as a staged copy next to the earlier item. Then the superseded
-    ///   items are listed and the plain item, the superseded items and the earlier item are removed; a failure there
-    ///   removes only the staged copy, and the earlier item at the slot is still stored. Last, the value moves from
-    ///   the staged copy to the slot. If that add fails, the staged copy stays as the stored value, reads find it, and
-    ///   the next write replaces it.
+    ///   items, the plain item and the earlier item are removed in that order; a failure there removes only the staged
+    ///   copy, and the earlier item at the slot is still stored. Last, the value moves from the staged copy to the
+    ///   slot. If that add fails, the staged copy stays as the stored value, reads find it, and the next write
+    ///   replaces it.
     static func replaceLegacy(
         addProtected: () throws -> ProtectedAdd,
         removeAddedProtected: () throws -> Void,
@@ -38,20 +39,24 @@ enum LegacyItemMigration {
     ) throws {
         switch try addProtected() {
         case .added:
+            var retired = 0
             do {
                 let superseded = try supersededProtected(false)
+                for item in superseded {
+                    try deleteSuperseded(item)
+                    retired += 1
+                }
                 try deleteLegacy()
-                for item in superseded { try deleteSuperseded(item) }
             } catch {
-                try? removeAddedProtected()
+                if retired == 0 { try? removeAddedProtected() }
                 throw error
             }
         case .slotOccupied:
             try addStaged()
             do {
                 let superseded = try supersededProtected(true)
-                try deleteLegacy()
                 for item in superseded { try deleteSuperseded(item) }
+                try deleteLegacy()
                 try deleteOccupiedSlot()
             } catch {
                 try? removeStaged()
@@ -60,6 +65,15 @@ enum LegacyItemMigration {
             if (try? addToSlot()) != nil {
                 try? removeStaged()
             }
+        }
+    }
+
+    /// Raised when protected cleanup removed at least one protected item and then failed. The removed items cannot be
+    /// restored, so the plain write is not undone: it is the newest value, and repeating the write finishes the cleanup.
+    struct PartialCleanup: LocalizedError {
+        let underlying: Error
+        var errorDescription: String? {
+            return "Removing the earlier protected copies stopped part way (\(underlying.localizedDescription)). Repeat the write to finish."
         }
     }
 
@@ -75,9 +89,11 @@ enum LegacyItemMigration {
     /// Plain write path: writes the plain value, then removes the protected copy so the latest write is the one read.
     /// writePlain returns the exact undo of what it changed (restoring the one row it updated, or removing the one row
     /// it added), so an undo never touches other rows. The write itself fails before anything changes when the earlier
-    /// plain state cannot be read. If removing the protected copy fails, the undo runs and the error is rethrown, so a
-    /// rejected call leaves the stored values as they were. A failing undo is reported as RollbackFailed, never
-    /// silently. The protected copy is never removed before the plain write has succeeded.
+    /// plain state cannot be read. If removing the protected copy fails before anything was removed, the undo runs and
+    /// the error is rethrown, so a rejected call leaves the stored values as they were. A failing undo is reported as
+    /// RollbackFailed, never silently. If the cleanup already removed protected items (PartialCleanup), undoing the
+    /// plain write would not restore the earlier state, so it is kept and the partial cleanup is reported as such.
+    /// The protected copy is never removed before the plain write has succeeded.
     static func writePlainReplacingProtected(
         writePlain: () throws -> (() throws -> Void),
         deleteProtected: () throws -> Void
@@ -85,6 +101,8 @@ enum LegacyItemMigration {
         let undo = try writePlain()
         do {
             try deleteProtected()
+        } catch let partial as PartialCleanup {
+            throw partial
         } catch {
             do {
                 try undo()

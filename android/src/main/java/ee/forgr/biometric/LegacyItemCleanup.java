@@ -24,6 +24,20 @@ final class LegacyItemCleanup {
      */
     private static final String OWNER_PREFIX = "owner_";
     private static final String OWNER_SUFFIX = "_marker";
+    private static final java.util.List<String> KEY_CONFIGURATION_SUFFIXES = java.util.Arrays.asList(
+        "_validity",
+        "_auth_scheme",
+        "_access_control"
+    );
+
+    /** True when a Keystore alias of the protected entry of the key stays because plain credentials still use it. */
+    static boolean isKeyAliasRetained(SharedPreferences prefs, String key) {
+        return (
+            isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(key)) ||
+            isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.asymmetricAlias(key))
+        );
+    }
+
     private static final String[] PROTECTED_METADATA_SUFFIXES = { "_validity", "_auth_scheme", "_access_control", "_format" };
 
     /** Owner recorded next to each protected entry, because credentials and data share the `secure_` names. */
@@ -88,6 +102,9 @@ final class LegacyItemCleanup {
      * Queues removal of the protected entry for a key on an editor that also writes the plain entry.
      * The payload is a string and its metadata entries are numbers, so a string stored under a
      * metadata-like name (another key's payload, such as `secure_<key>_validity`) is kept.
+     * The key configuration (validity, auth scheme, access control) describes the Keystore key, not the payload. While
+     * plain credentials of another server still use that key's alias, the key stays, so its configuration stays too.
+     * Dropping it would make the next protected write read the defaults, find a mismatch and delete the shared key.
      */
     static void removeProtected(SharedPreferences prefs, SharedPreferences.Editor editor, String key, int owner) {
         if (!hasProtected(prefs, key, owner)) {
@@ -96,7 +113,11 @@ final class LegacyItemCleanup {
         java.util.Map<String, ?> all = prefs.getAll();
         editor.remove("secure_" + key);
         removeOwner(editor, key);
+        boolean keyRetained = isKeyAliasRetained(prefs, key);
         for (String suffix : PROTECTED_METADATA_SUFFIXES) {
+            if (keyRetained && KEY_CONFIGURATION_SUFFIXES.contains(suffix)) {
+                continue;
+            }
             String name = "secure_" + key + suffix;
             Object value = all.get(name);
             if (value != null && !(value instanceof String)) {

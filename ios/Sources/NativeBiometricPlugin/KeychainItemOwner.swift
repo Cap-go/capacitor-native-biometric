@@ -50,6 +50,12 @@ enum KeychainItemOwner {
         return isTagged(attributes: attributes, tag: dataTag) || !isOwnerTagged(attributes: attributes)
     }
 
+    /// True when an item under a data service name may supply a protected credential: tagged as credentials (staged or
+    /// not), or untagged and stored like protected items of older versions (the deliberate fallback).
+    static func isEligibleCredentialItem(attributes: [String: Any]) -> Bool {
+        return isCredentialOwned(attributes: attributes) || isUntaggedProtectedItem(attributes: attributes)
+    }
+
     /// What a lookup found at one service and account.
     enum SlotKind: Equatable {
         /// Nothing is stored there.

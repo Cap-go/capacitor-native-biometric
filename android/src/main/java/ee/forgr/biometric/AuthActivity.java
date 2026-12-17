@@ -390,6 +390,21 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * Deletes the Keystore key of a protected entry. Plain credentials of a server named like the alias use the same
+     * alias, so the key is never deleted or regenerated while they exist: the write fails instead, and their key stays.
+     */
+    private void deleteCredentialKey(KeyStore ks, String server) throws GeneralSecurityException {
+        String alias = SECURE_KEY_PREFIX + server;
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias)) {
+            throw new GeneralSecurityException("The Keystore key is used by stored credentials of another server");
+        }
+        if (ks.containsAlias(alias)) {
+            ks.deleteEntry(alias);
+        }
+    }
+
     private SecretKey getOrCreateCredentialKey(String server, int accessControl) throws GeneralSecurityException, IOException {
         return getOrCreateCredentialKey(server, accessControl, 0);
     }
@@ -423,9 +438,9 @@ public class AuthActivity extends AppCompatActivity {
                 // generated with (per-operation vs. time-based validity window), the key must be
                 // regenerated so the new setUserAuthenticationParameters() take effect — Keystore
                 // does not allow changing these parameters on an existing key.
-                ks.deleteEntry(alias);
+                deleteCredentialKey(ks, server);
             } else if (accessControl > 0 && getStoredAccessControl(server) != accessControl) {
-                ks.deleteEntry(alias);
+                deleteCredentialKey(ks, server);
                 getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().remove("secure_" + server).apply();
             } else {
                 return (SecretKey) ks.getKey(alias, null);
@@ -512,7 +527,7 @@ public class AuthActivity extends AppCompatActivity {
     private void recoverCredentialKeyFromLegacyScheme(String server, KeyStore keyStore) throws GeneralSecurityException, IOException {
         String alias = SECURE_KEY_PREFIX + server;
         if (keyStore.containsAlias(alias)) {
-            keyStore.deleteEntry(alias);
+            deleteCredentialKey(keyStore, server);
         }
         SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
         editor.remove("secure_" + server);
@@ -581,7 +596,7 @@ public class AuthActivity extends AppCompatActivity {
                 // (key created with time-based auth on older Android).
                 KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
                 ks.load(null);
-                ks.deleteEntry(SECURE_KEY_PREFIX + server);
+                deleteCredentialKey(ks, server);
                 key = getOrCreateCredentialKey(server, accessControl);
                 cipher.init(Cipher.ENCRYPT_MODE, key);
             }
@@ -612,7 +627,7 @@ public class AuthActivity extends AppCompatActivity {
                 // re-enroll credentials via setSecureCredentials.
                 KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
                 ks.load(null);
-                ks.deleteEntry(SECURE_KEY_PREFIX + server);
+                deleteCredentialKey(ks, server);
                 prefs.edit().remove("secure_" + server).apply();
                 return null;
             }
@@ -845,7 +860,7 @@ public class AuthActivity extends AppCompatActivity {
             // KeyPermanentlyInvalidatedException (biometric enrollment changed) — delete and recreate.
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            ks.deleteEntry(SECURE_KEY_PREFIX + server);
+            deleteCredentialKey(ks, server);
             key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
             cipher.init(Cipher.ENCRYPT_MODE, key);
         }
@@ -873,7 +888,7 @@ public class AuthActivity extends AppCompatActivity {
             // and encrypted data so the user can re-enroll via setSecureCredentials.
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            ks.deleteEntry(SECURE_KEY_PREFIX + server);
+            deleteCredentialKey(ks, server);
             prefs.edit().remove("secure_" + server).apply();
             return null;
         }
