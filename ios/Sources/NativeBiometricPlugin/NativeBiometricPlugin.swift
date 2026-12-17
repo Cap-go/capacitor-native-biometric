@@ -245,25 +245,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            // The account is chosen from the attributes first (no prompt), so a data item under a data service name is
-            // never returned as credentials and a staged copy is found, then only that item is read.
-            let selection = self.preferredProtectedCredentialAccount(server)
-            var status = selection.status
-            var item: CFTypeRef?
-            if status == errSecSuccess, let account = selection.account {
-                let query: [String: Any] = [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: server,
-                    kSecAttrAccount as String: account,
-                    kSecMatchLimit as String: kSecMatchLimitOne,
-                    kSecReturnAttributes as String: true,
-                    kSecReturnData as String: true,
-                    kSecUseAuthenticationContext as String: context
-                ]
-                status = SecItemCopyMatching(query as CFDictionary, &item)
-            } else if status == errSecSuccess {
-                status = errSecItemNotFound
-            }
+            let read = self.readProtectedCredentials(server, context: context)
+            let status = read.status
 
             DispatchQueue.main.async {
                 if status == errSecUserCanceled {
@@ -281,21 +264,45 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
-                guard let existingItem = item as? [String: Any],
-                      let passwordData = existingItem[kSecValueData as String] as? Data,
-                      let password = String(data: passwordData, encoding: .utf8),
-                      let username = existingItem[kSecAttrAccount as String] as? String
-                else {
+                guard let credentials = read.credentials else {
                     call.reject("Unexpected credential data")
                     return
                 }
 
                 var obj = JSObject()
-                obj["username"] = KeychainItemOwner.publicAccount(username)
-                obj["password"] = password
+                obj["username"] = credentials.username
+                obj["password"] = credentials.password
                 call.resolve(obj)
             }
         }
+    }
+
+    /// Reads the protected credentials of a server. The account is chosen from the attributes first (no prompt), so a
+    /// data item under a data service name is never returned as credentials and a staged copy is found, then only that
+    /// item is read. The returned username is the original account name: the reserved suffix of a staged copy is
+    /// stripped, so callers never see it. Returns errSecItemNotFound when nothing qualifies.
+    func readProtectedCredentials(_ server: String, context: LAContext) -> (status: OSStatus, credentials: Credentials?) {
+        let selection = preferredProtectedCredentialAccount(server)
+        guard selection.status == errSecSuccess else { return (selection.status, nil) }
+        guard let account = selection.account else { return (errSecItemNotFound, nil) }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: server,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess else { return (status, nil) }
+        guard let existingItem = item as? [String: Any],
+              let passwordData = existingItem[kSecValueData as String] as? Data,
+              let password = String(data: passwordData, encoding: .utf8),
+              let username = existingItem[kSecAttrAccount as String] as? String
+        else { return (status, nil) }
+        return (status, Credentials(username: KeychainItemOwner.publicAccount(username), password: password))
     }
 
     @objc func deleteCredentials(_ call: CAPPluginCall) {

@@ -181,6 +181,12 @@ Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compil
 
 No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
+## Upgrade notes: protected writes on iOS
+
+On iOS, `setCredentials` and `setData` with `accessControl` > 0 first store the new value as a staged copy in the keychain (same service, the account name plus the reserved suffix `U+001F` followed by `capgo-staged`). The plain copy and the earlier protected item are removed, then the value moves to the real account and the staged copy is deleted. If a failure stops the last step, the staged copy stays and is read as the stored value. Callers always see the original account name, never the suffix, and the next write removes the leftover. Android does not use staged copies.
+
+Downgrading: an older plugin version does not know the suffix. A leftover staged copy would show up there as an extra item with the suffixed account name. Rewrite the value with the older version (or call `deleteCredentials` / `deleteData` with this version first) if you need to go back.
+
 ## Installation (Only supports Capacitor 7)
 
 You can use our AI-Assisted Setup to install the plugin. Add the Capgo skills to your AI tool using the following command:

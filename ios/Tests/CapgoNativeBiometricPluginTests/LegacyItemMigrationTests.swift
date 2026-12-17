@@ -199,12 +199,12 @@ final class LegacyItemKeychainTests: XCTestCase {
         ] as CFDictionary)
     }
 
-    private func addStandInProtectedItem(service: String, account: String, tag: Data? = nil) {
+    private func addStandInProtectedItem(service: String, account: String, tag: Data? = nil, value: String = "secret") {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecValueData as String: Data("secret".utf8)
+            kSecValueData as String: Data(value.utf8)
         ]
         if let tag = tag {
             query[kSecAttrGeneric as String] = tag
@@ -448,6 +448,65 @@ final class LegacyItemKeychainTests: XCTestCase {
         addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"))
 
         XCTAssertEqual(plugin.preferredProtectedCredentialAccount(server).account, KeychainItemOwner.stagedAccount("bob"))
+    }
+
+    func testLeftoverStagedCopyIsReadBackWithTheOriginalAccountName() throws {
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"))
+
+        let read = plugin.readProtectedCredentials(server, context: LAContext())
+
+        XCTAssertEqual(read.status, errSecSuccess)
+        XCTAssertEqual(read.credentials?.username, "bob")
+        XCTAssertEqual(read.credentials?.password, "secret")
+        XCTAssertFalse(read.credentials?.username.contains(KeychainItemOwner.stagedSuffix) ?? true)
+    }
+
+    func testStagedCopyReadBackIsTheNewestValueAndReportsTheOriginalAccountName() throws {
+        addStandInProtectedItem(service: server, account: "bob")
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), value: "newest")
+
+        let read = plugin.readProtectedCredentials(server, context: LAContext())
+
+        XCTAssertEqual(read.credentials?.username, "bob")
+        XCTAssertEqual(read.credentials?.password, "newest")
+    }
+
+    func testLeftoverStagedCopyIsCleanedUpByTheNextWriteAndTheNewValueIsRead() throws {
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), value: "stale")
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
+            server,
+            2
+        )
+
+        XCTAssertFalse(protectedItemExists(service: server, account: KeychainItemOwner.stagedAccount("bob")))
+        XCTAssertEqual(plugin.preferredProtectedCredentialAccount(server).account, "bob")
+        XCTAssertNotEqual(storedValue(service: server, account: "bob"), "stale")
+    }
+
+    func testLeftoverStagedCopyIsCleanedUpWhenTheNextWriteUsesAnotherAccount() throws {
+        addStandInProtectedItem(service: server, account: KeychainItemOwner.stagedAccount("bob"), value: "stale")
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "carol", password: "new"),
+            server,
+            2
+        )
+
+        XCTAssertFalse(protectedItemExists(service: server, account: KeychainItemOwner.stagedAccount("bob")))
+        XCTAssertTrue(protectedItemExists(service: server, account: "carol"))
+    }
+
+    func testLeftoverStagedDataCopyIsCleanedUpByTheNextWrite() throws {
+        let service = "CapgoNativeBiometricSecureData"
+        addStandInProtectedItem(service: service, account: KeychainItemOwner.stagedAccount(dataKey), tag: KeychainItemOwner.dataTag, value: "stale")
+        defer { try? plugin.deleteProtectedData(dataKey) }
+
+        try plugin.storeProtectedDataReplacingExisting("new", dataKey, 2)
+
+        XCTAssertFalse(protectedItemExists(service: service, account: KeychainItemOwner.stagedAccount(dataKey)))
+        XCTAssertTrue(plugin.checkOwnedProtectedDataExist(dataKey))
     }
 
     func testNextCredentialWriteRemovesALeftoverStagedCopy() throws {
