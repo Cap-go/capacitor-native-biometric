@@ -1398,7 +1398,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
             server,
             deleteProtected: {
-                try plugin.deleteCredentialRow(server, credentials.username)
+                try self.plugin.deleteCredentialRow(self.server, credentials.username)
                 throw WriteError()
             }
         )) { error in
