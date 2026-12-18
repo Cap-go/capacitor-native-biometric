@@ -511,7 +511,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
         markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
-    ) throws -> () throws -> Void) {
+    ) throws -> () throws -> Void {
         do {
             if let pendingPlainCredentialUsernameWriter {
                 try pendingPlainCredentialUsernameWriter(logicalServer, username)
