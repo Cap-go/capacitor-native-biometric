@@ -62,7 +62,18 @@ final class AsymmetricSecureDataHelper {
      * Encrypts {@code plaintext} with a fresh AES-256-GCM key, wraps that key with the RSA public
      * key (no user authentication), and returns the Base64-encoded blob.
      */
-    static String encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
+    static final class EncryptResult {
+
+        final String encoded;
+        final boolean keyReplaced;
+
+        EncryptResult(String encoded, boolean keyReplaced) {
+            this.encoded = encoded;
+            this.keyReplaced = keyReplaced;
+        }
+    }
+
+    static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
         throws GeneralSecurityException, IOException {
         byte[] aesKey = new byte[AES_KEY_SIZE_BYTES];
         new SecureRandom().nextBytes(aesKey);
@@ -74,10 +85,10 @@ final class AsymmetricSecureDataHelper {
         aesCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
         byte[] ciphertext = aesCipher.doFinal(plaintext);
 
-        KeyStore.PrivateKeyEntry entry = getOrCreateKeyPair(context, storageKey, accessControl);
-        byte[] wrappedKey = rsaWrap(aesKey, entry.getCertificate().getPublicKey());
+        KeyPairCreation creation = getOrCreateKeyPair(context, storageKey, accessControl);
+        byte[] wrappedKey = rsaWrap(aesKey, creation.entry.getCertificate().getPublicKey());
 
-        return Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
+        return new EncryptResult(Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT), creation.keyReplaced);
     }
 
     /**
@@ -135,7 +146,18 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
-    private static KeyStore.PrivateKeyEntry getOrCreateKeyPair(Context context, String storageKey, int accessControl)
+    private static final class KeyPairCreation {
+
+        final KeyStore.PrivateKeyEntry entry;
+        final boolean keyReplaced;
+
+        KeyPairCreation(KeyStore.PrivateKeyEntry entry, boolean keyReplaced) {
+            this.entry = entry;
+            this.keyReplaced = keyReplaced;
+        }
+    }
+
+    private static KeyPairCreation getOrCreateKeyPair(Context context, String storageKey, int accessControl)
         throws GeneralSecurityException, IOException {
         String alias = asymmetricAlias(storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
@@ -143,9 +165,11 @@ final class AsymmetricSecureDataHelper {
 
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
         int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
+        boolean keyReplaced = false;
         if (ks.containsAlias(alias) && accessControl > 0 && storedAccessControl != accessControl) {
             ks.deleteEntry(alias);
             prefs.edit().remove("secure_" + storageKey).apply();
+            keyReplaced = true;
         }
 
         if (ks.containsAlias(alias)) {
@@ -153,10 +177,11 @@ final class AsymmetricSecureDataHelper {
             try {
                 Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
                 probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
-                return entry;
+                return new KeyPairCreation(entry, keyReplaced);
             } catch (KeyPermanentlyInvalidatedException e) {
                 ks.deleteEntry(alias);
                 prefs.edit().remove("secure_" + storageKey).remove(secureFormatKey(storageKey)).apply();
+                keyReplaced = true;
             }
         }
 
@@ -175,7 +200,7 @@ final class AsymmetricSecureDataHelper {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        return requirePrivateKeyEntry(ks, alias);
+        return new KeyPairCreation(requirePrivateKeyEntry(ks, alias), true);
     }
 
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)

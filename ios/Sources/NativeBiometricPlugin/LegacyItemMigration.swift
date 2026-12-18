@@ -22,9 +22,10 @@ enum LegacyItemMigration {
     ///   the newest protected copy and stays: the call rejects, the write is recoverable by repeating it, and the
     ///   remaining items are retired by that retry.
     /// - slotOccupied: the new value is first stored as a staged copy next to the earlier item. Then the superseded
-    ///   items, the plain item and the earlier item are removed in that order; a failure there removes only the staged
-    ///   copy, and the earlier item at the slot is still stored. Last, the value moves from the staged copy to the
-    ///   slot. If that add fails, the staged copy stays as the stored value, reads find it, and the next write
+    ///   items, the occupied canonical row and the plain item are removed in that order. A failure there removes only
+    ///   the staged copy when nothing irrecoverable was removed yet; once the occupied slot or a superseded item is
+    ///   gone, the staged copy stays as the newest readable protected value. Last, the value moves from the staged copy
+    ///   to the slot. If that add fails, the staged copy stays as the stored value, reads find it, and the next write
     ///   replaces it.
     static func replaceLegacy(
         addProtected: () throws -> ProtectedAdd,
@@ -59,21 +60,31 @@ enum LegacyItemMigration {
             }
         case .slotOccupied:
             try addStaged()
+            var retired = 0
             do {
                 let superseded = try supersededProtected(true)
-                for item in superseded { try deleteSuperseded(item) }
+                for item in superseded {
+                    try deleteSuperseded(item)
+                    retired += 1
+                }
                 try deleteOccupiedSlot()
+                retired += 1
                 try deleteLegacy()
             } catch {
-                do {
-                    try removeStaged()
-                } catch let rollbackError {
-                    throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
+                if retired == 0 {
+                    do {
+                        try removeStaged()
+                    } catch let rollbackError {
+                        throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
+                    }
                 }
                 throw error
             }
-            if (try? addToSlot()) != nil {
-                try? removeStaged()
+            do {
+                try addToSlot()
+                try removeStaged()
+            } catch {
+                // The staged copy stays readable when the final move to the canonical slot fails.
             }
         }
     }

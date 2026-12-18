@@ -588,10 +588,9 @@ public class NativeBiometric extends Plugin {
 
         if (KEY_ALIAS != null) {
             try {
-                getKeyStore().deleteEntry(KEY_ALIAS);
-                SharedPreferences.Editor editor = getContext()
-                    .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                    .edit();
+                SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+                LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
                 editor.remove(KEY_ALIAS + "-username");
                 editor.remove(KEY_ALIAS + "-password");
                 editor.remove("secure_" + KEY_ALIAS);
@@ -599,18 +598,21 @@ public class NativeBiometric extends Plugin {
                 editor.remove("secure_" + KEY_ALIAS + "_auth_scheme");
                 editor.remove("secure_" + KEY_ALIAS + "_access_control");
                 LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
-                if (!editor.commit()) {
-                    throw new IOException("Failed to persist the delete");
-                }
+                LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
                 try {
+                    getKeyStore().deleteEntry(KEY_ALIAS);
+                } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
+                    // Ignore — may not exist
+                }
+                try {
                     getKeyStore().deleteEntry("NativeBiometricSecure_" + KEY_ALIAS);
-                } catch (KeyStoreException e) {
+                } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
                     // Ignore — may not exist
                 }
 
                 call.resolve();
-            } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
+            } catch (IOException e) {
                 call.reject("Failed to delete", e);
             }
         } else {
@@ -690,16 +692,17 @@ public class NativeBiometric extends Plugin {
             } else {
                 try {
                     SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-                    int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
-                    boolean hadProtectedPayload = prefs.getString("secure_" + storageKey, null) != null;
-                    String encoded = AsymmetricSecureDataHelper.encryptAndEncode(
+                    java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+                    Object existingProtected = before.get("secure_" + storageKey);
+                    boolean hadProtectedPayload = existingProtected instanceof String;
+                    AsymmetricSecureDataHelper.EncryptResult encrypted = AsymmetricSecureDataHelper.encryptAndEncode(
                         getContext(),
                         storageKey,
                         value.getBytes(StandardCharsets.UTF_8),
                         accessControl
                     );
-                    boolean keyReplaced = hadProtectedPayload && accessControl > 0 && storedAccessControl != accessControl;
-                    java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+                    String encoded = encrypted.encoded;
+                    boolean keyReplaced = encrypted.keyReplaced && hadProtectedPayload;
                     LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
                     editor.putString("secure_" + storageKey, encoded);
                     LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
@@ -835,10 +838,9 @@ public class NativeBiometric extends Plugin {
         String keyAlias = dataKeyAlias(key);
 
         try {
-            getKeyStore().deleteEntry(keyAlias);
-            SharedPreferences.Editor editor = getContext()
-                .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                .edit();
+            SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+            java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+            LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
             editor.remove(storageKey);
             editor.remove("secure_" + storageKey);
             editor.remove("secure_" + storageKey + "_validity");
@@ -846,19 +848,22 @@ public class NativeBiometric extends Plugin {
             editor.remove("secure_" + storageKey + "_access_control");
             LegacyItemCleanup.removeOwner(editor, storageKey);
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
-            if (!editor.commit()) {
-                throw new IOException("Failed to persist the delete");
-            }
+            LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
             try {
+                getKeyStore().deleteEntry(keyAlias);
+            } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
+                // Ignore — may not exist
+            }
+            try {
                 getKeyStore().deleteEntry("NativeBiometricSecure_" + storageKey);
-            } catch (KeyStoreException e) {
+            } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
                 // Ignore — may not exist
             }
             AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
 
             call.resolve();
-        } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
+        } catch (IOException e) {
             call.reject("Failed to delete data", e);
         }
     }

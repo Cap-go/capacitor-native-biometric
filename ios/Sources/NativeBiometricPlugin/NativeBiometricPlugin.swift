@@ -559,8 +559,24 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 try self.storeDataInKeychain(value, key)
                 return { try self.deleteDataFromKeychain(key) }
             },
-            deleteProtected: deleteProtected ?? { try self.deleteProtectedData(key) }
+            deleteProtected: deleteProtected ?? {
+                do {
+                    try self.deleteProtectedData(key)
+                    KeychainPendingPlainReplacement.clear(account: self.dataAccount(key))
+                } catch let partial as LegacyItemMigration.PartialCleanup {
+                    try self.markPendingPlainDataReplacement(key)
+                    throw partial
+                }
+            }
         )
+    }
+
+    private func markPendingPlainDataReplacement(_ key: String) throws {
+        try KeychainPendingPlainReplacement.mark(account: dataAccount(key), kind: .data)
+    }
+
+    private func markPendingPlainCredentialReplacement(_ server: String) throws {
+        try KeychainPendingPlainReplacement.mark(account: server, kind: .credentials)
     }
 
     /// The plain data value of a key, read only when the slot holds plain data, so no prompt is shown. nil when there
@@ -784,7 +800,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return superseded
             },
-            deleteSuperseded: { _ in try self.deleteProtectedDataItem(account: staged, staged: true) },
+            deleteSuperseded: { account in try self.deleteProtectedDataItem(account: account, staged: true) },
             addStaged: {
                 // Any row at the staged account (another key's data, a credential) is kept: the add fails with
                 // duplicateItem before anything is removed. An own staged copy never gets here, the slot is replaced
@@ -837,22 +853,26 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// True when a protected data copy blocks a plain read. Keeps the plain copy when only a staged protected copy
     /// remains after a partial protected cleanup left the newest plain value in place.
     private func shouldRejectPlainDataReadBecauseProtectedExists(_ key: String) -> Bool {
-        guard checkOwnedProtectedDataExist(key) else { return false }
-        if checkDataExist(key) && plainDataWaitsForProtectedCleanupCompletion(key) {
+        if KeychainPendingPlainReplacement.exists(account: dataAccount(key), kind: .data) {
             return false
         }
-        return true
+        if stagedProtectedDataWithoutCanonicalData(key) {
+            return true
+        }
+        return checkOwnedProtectedDataExist(key)
     }
 
-    private func plainDataWaitsForProtectedCleanupCompletion(_ key: String) -> Bool {
+    /// True when only a staged protected copy remains at the canonical account and the plain row is stale.
+    private func stagedProtectedDataWithoutCanonicalData(_ key: String) -> Bool {
+        guard stagedProtectedDataExists(key) else { return false }
         let slot = dataAccount(key)
         let canonical = slotAttributes(service: secureDataService, account: slot)
         if canonical.status == errSecSuccess,
            let attributes = canonical.attributes,
-           KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.dataTag) {
+           KeychainItemOwner.isCanonicalDataItem(attributes: attributes) {
             return false
         }
-        return stagedProtectedDataExists(key)
+        return canonical.status == errSecItemNotFound || canonical.status == errSecSuccess
     }
 
     /// Removes the protected data item of a key, and its staged copy. Only items positively written as data are
@@ -1086,7 +1106,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 } catch KeychainError.duplicateItem {
                     let slot = self.slotAttributes(service: server, account: credentials.username)
                     if self.isReservedKeychainService(server) && server == self.secureDataService {
-                        switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: slot.status, attributes: slot.attributes) {
+                        switch KeychainItemOwner.classifyCredentialReplacementAtProtectedDataSlot(
+                            lookupStatus: slot.status,
+                            attributes: slot.attributes
+                        ) {
                         case .kept:
                             throw KeychainError.duplicateItem
                         case .unknown(let status):
@@ -1184,9 +1207,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// A failed lookup throws and leaves the plain copy in place, so the read fails without removing it.
     func removeLegacyCredentialsIfProtected(_ server: String) throws -> Bool {
         return try LegacyItemMigration.removeLegacyIfProtected(
-            protectedExists: { try self.checkProtectedCredentialsExist(server) },
+            protectedExists: { try self.shouldRejectPlainCredentialsReadBecauseProtectedExists(server) },
             deleteLegacy: { try? self.deleteCredentialsFromKeychain(server) }
         )
+    }
+
+    private func shouldRejectPlainCredentialsReadBecauseProtectedExists(_ server: String) throws -> Bool {
+        if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) {
+            return false
+        }
+        return try checkProtectedCredentialsExist(server)
     }
 
     /// Service names that hold data items. A credential server with one of these names must never match or delete them.
@@ -1246,7 +1276,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 try self.storeCredentialsInKeychain(credentials, server)
                 return { try self.deleteCredentialRow(server, username) }
             },
-            deleteProtected: deleteProtected ?? { try self.removeProtectedCredentialsReplacedByPlainWrite(server) }
+            deleteProtected: deleteProtected ?? {
+                do {
+                    try self.removeProtectedCredentialsReplacedByPlainWrite(server)
+                    KeychainPendingPlainReplacement.clear(account: server)
+                } catch let partial as LegacyItemMigration.PartialCleanup {
+                    try self.markPendingPlainCredentialReplacement(server)
+                    throw partial
+                }
+            }
         )
     }
 

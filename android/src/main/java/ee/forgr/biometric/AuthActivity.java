@@ -52,6 +52,7 @@ public class AuthActivity extends AppCompatActivity {
     // Set when this activity generated a new credential key. A key is only generated when none is usable, so any
     // ciphertext stored before belongs to a key that is gone and can no longer be decrypted.
     private boolean credentialKeyGenerated;
+    private boolean deferCredentialKeyRegenerationUntilCommit;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -438,10 +439,11 @@ public class AuthActivity extends AppCompatActivity {
                 // generated with (per-operation vs. time-based validity window), the key must be
                 // regenerated so the new setUserAuthenticationParameters() take effect — Keystore
                 // does not allow changing these parameters on an existing key.
-                deleteCredentialKey(ks, server);
+                deferCredentialKeyRegenerationUntilCommit = true;
+                return (SecretKey) ks.getKey(alias, null);
             } else if (accessControl > 0 && getStoredAccessControl(server) != accessControl) {
-                deleteCredentialKey(ks, server);
-                getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().remove("secure_" + server).apply();
+                deferCredentialKeyRegenerationUntilCommit = true;
+                return (SecretKey) ks.getKey(alias, null);
             } else {
                 return (SecretKey) ks.getKey(alias, null);
             }
@@ -717,8 +719,24 @@ public class AuthActivity extends AppCompatActivity {
                 plaintext = json.toString().getBytes(StandardCharsets.UTF_8);
             }
 
-            byte[] encrypted = cipher.doFinal(plaintext);
-            byte[] iv = cipher.getIV();
+            int accessControl = getIntent().getIntExtra("accessControl", 2);
+            byte[] encrypted;
+            byte[] iv;
+            if (deferCredentialKeyRegenerationUntilCommit) {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                deleteCredentialKey(ks, server);
+                deferCredentialKeyRegenerationUntilCommit = false;
+                SecretKey newKey = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
+                credentialKeyGenerated = true;
+                Cipher enc = Cipher.getInstance(AUTH_TRANSFORMATION);
+                enc.init(Cipher.ENCRYPT_MODE, newKey);
+                encrypted = enc.doFinal(plaintext);
+                iv = enc.getIV();
+            } else {
+                encrypted = cipher.doFinal(plaintext);
+                iv = cipher.getIV();
+            }
 
             byte[] combined = new byte[iv.length + encrypted.length];
             System.arraycopy(iv, 0, combined, 0, iv.length);

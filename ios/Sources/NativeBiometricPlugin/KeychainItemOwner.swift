@@ -95,6 +95,18 @@ enum KeychainItemOwner {
         return .kept
     }
 
+    /// Classifies the canonical protected data slot when storing protected credentials under the secure data service.
+    static func classifyCredentialReplacementAtProtectedDataSlot(lookupStatus: OSStatus, attributes: [String: Any]?) -> SlotKind {
+        if lookupStatus == errSecItemNotFound { return .absent }
+        guard lookupStatus == errSecSuccess, let attributes = attributes else { return .unknown(lookupStatus) }
+        if isCredentialOwned(attributes: attributes) { return .removable }
+        if isTagged(attributes: attributes, tag: dataTag) || isTagged(attributes: attributes, tag: stagedDataTag) {
+            return .kept
+        }
+        if !isOwnerTagged(attributes: attributes) { return .removable }
+        return .kept
+    }
+
     /// Classifies the item at a staged account: only an item carrying the given staged tag is a staged copy that may be
     /// removed. Anything else there (data or credentials of another key or username) is kept.
     static func classifyStagedSlot(lookupStatus: OSStatus, attributes: [String: Any]?, tag: Data) -> SlotKind {
@@ -110,10 +122,11 @@ enum KeychainItemOwner {
     /// username that ends with the suffix is still treated as a regular item.
     static let stagedSuffix = "\u{1F}capgo-staged"
     private static let stagedAccountPrefix = "\u{1F}capgo-staged\u{1F}"
+    private static let stagedAccountEnd = "\u{1F}capgo-staged-end\u{1F}"
 
-    /// Staging account for new writes. A prefix form so a public key named like the old suffix account stays separate.
+    /// Staging account for new writes. Prefix and suffix delimiters keep staging apart from public account names.
     static func stagedAccount(_ account: String) -> String {
-        return stagedAccountPrefix + account
+        return stagedAccountPrefix + account + stagedAccountEnd
     }
 
     /// Staging account used by earlier releases of this plugin (suffix form).
@@ -142,7 +155,11 @@ enum KeychainItemOwner {
         guard let account = attributes[kSecAttrAccount as String] as? String else { return nil }
         guard isStagedCredential(attributes: attributes) else { return account }
         if account.hasPrefix(stagedAccountPrefix) {
-            return String(account.dropFirst(stagedAccountPrefix.count))
+            var body = String(account.dropFirst(stagedAccountPrefix.count))
+            if body.hasSuffix(stagedAccountEnd) {
+                body = String(body.dropLast(stagedAccountEnd.count))
+            }
+            return body
         }
         if account.hasSuffix(stagedSuffix) {
             return String(account.dropLast(stagedSuffix.count))

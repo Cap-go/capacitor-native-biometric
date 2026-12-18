@@ -113,7 +113,7 @@ final class LegacyItemCleanup {
         java.util.Map<String, ?> all = prefs.getAll();
         editor.remove("secure_" + key);
         removeOwner(editor, key);
-        boolean keyRetained = isKeyAliasRetained(prefs, key);
+        boolean keyRetained = isKeyAliasRetained(prefs, key) || isProtectedWritePending(key);
         for (String suffix : PROTECTED_METADATA_SUFFIXES) {
             if (keyRetained && KEY_CONFIGURATION_SUFFIXES.contains(suffix)) {
                 continue;
@@ -160,8 +160,11 @@ final class LegacyItemCleanup {
      */
     static class TrackingEditor implements SharedPreferences.Editor {
 
+        private static final Object ABSENT = new Object();
+
         private final SharedPreferences.Editor delegate;
         private final java.util.Set<String> mutatedKeys = new java.util.HashSet<>();
+        private final java.util.Map<String, Object> intendedValues = new java.util.HashMap<>();
 
         TrackingEditor(SharedPreferences.Editor delegate) {
             this.delegate = delegate;
@@ -169,6 +172,17 @@ final class LegacyItemCleanup {
 
         java.util.Set<String> mutatedKeys() {
             return mutatedKeys;
+        }
+
+        java.util.Map<String, Object> intendedValues() {
+            return intendedValues;
+        }
+
+        private static boolean valuesEqual(Object afterValue, Object intendedValue, boolean keyPresent) {
+            if (intendedValue == ABSENT) {
+                return !keyPresent;
+            }
+            return java.util.Objects.equals(afterValue, intendedValue);
         }
 
         private void touch(String key) {
@@ -180,6 +194,7 @@ final class LegacyItemCleanup {
         @Override
         public TrackingEditor putString(String key, String value) {
             touch(key);
+            intendedValues.put(key, value);
             delegate.putString(key, value);
             return this;
         }
@@ -194,6 +209,7 @@ final class LegacyItemCleanup {
         @Override
         public TrackingEditor putInt(String key, int value) {
             touch(key);
+            intendedValues.put(key, value);
             delegate.putInt(key, value);
             return this;
         }
@@ -222,6 +238,7 @@ final class LegacyItemCleanup {
         @Override
         public TrackingEditor remove(String key) {
             touch(key);
+            intendedValues.put(key, ABSENT);
             delegate.remove(key);
             return this;
         }
@@ -270,7 +287,8 @@ final class LegacyItemCleanup {
         SharedPreferences prefs,
         java.util.Set<String> mutatedKeys,
         java.util.Map<String, ?> before,
-        java.util.Map<String, ?> after
+        java.util.Map<String, ?> after,
+        java.util.Map<String, Object> intendedValues
     ) {
         if (mutatedKeys.contains("*clear*")) {
             SharedPreferences.Editor restore = prefs.edit();
@@ -291,6 +309,12 @@ final class LegacyItemCleanup {
                     restore.remove(name);
                 }
             } else if (afterValue == null || !java.util.Objects.equals(beforeValue, afterValue)) {
+                if (intendedValues != null) {
+                    Object intended = intendedValues.get(name);
+                    if (intended != null && !TrackingEditor.valuesEqual(afterValue, intended, after.containsKey(name))) {
+                        continue;
+                    }
+                }
                 putRestoredValue(restore, name, beforeValue);
             }
         }
@@ -310,7 +334,7 @@ final class LegacyItemCleanup {
             return;
         }
         java.util.Map<String, ?> after = prefs.getAll();
-        restoreFailedEdit(prefs, mutatedKeys, before, after);
+        restoreFailedEdit(prefs, mutatedKeys, before, after, editor.intendedValues());
         throw new java.io.IOException("Failed to persist the change");
     }
 
@@ -320,7 +344,26 @@ final class LegacyItemCleanup {
      * value migrating, or nothing stored yet) has no earlier ciphertext, so a failed commit restores the snapshot.
      */
     static boolean replacesEarlierCiphertext(java.util.Map<String, ?> before, String server, boolean keyGenerated) {
-        return keyGenerated && before.get("secure_" + server) instanceof String;
+        if (!keyGenerated) {
+            return false;
+        }
+        String name = SECURE_PREFIX + server;
+        if (!(before.get(name) instanceof String)) {
+            return false;
+        }
+        return !hasCredentialSiblingInSnapshot(before, name);
+    }
+
+    private static boolean hasCredentialSiblingInSnapshot(java.util.Map<String, ?> snapshot, String secureName) {
+        if (secureName.endsWith(USERNAME_SUFFIX)) {
+            String base = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
+            return snapshot.get(credentialPasswordKey(base)) instanceof String;
+        }
+        if (secureName.endsWith(PASSWORD_SUFFIX)) {
+            String base = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
+            return snapshot.get(credentialUsernameKey(base)) instanceof String;
+        }
+        return false;
     }
 
     /**
@@ -337,6 +380,8 @@ final class LegacyItemCleanup {
             return;
         }
         if (!editor.commit()) {
+            java.util.Map<String, ?> after = prefs.getAll();
+            restoreFailedEdit(prefs, new java.util.HashSet<>(editor.mutatedKeys()), before, after, editor.intendedValues());
             throw new java.io.IOException("Failed to persist the change");
         }
     }

@@ -121,7 +121,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testOccupiedSlotIsKeptWhenPlainRemovalFails() {
         let result = runReplace(add: .slotOccupied, failAt: "deleteLegacy")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "removeStaged"])
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy"])
     }
 
     func testOccupiedSlotIsKeptWhenItsRemovalFails() {
@@ -129,7 +129,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "removeStaged"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot"]
         )
     }
 
@@ -172,7 +172,7 @@ final class LegacyItemMigrationTests: XCTestCase {
                 deleteSuperseded: { _ in },
                 addStaged: {},
                 removeStaged: { throw RollbackFail() },
-                deleteOccupiedSlot: {},
+                deleteOccupiedSlot: { throw StepError() },
                 addToSlot: {}
             )
             XCTFail("expected throw")
@@ -1227,9 +1227,20 @@ final class LegacyItemKeychainTests: XCTestCase {
         let staged = KeychainItemOwner.stagedAccount(dataKey)
         addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
         deleteRow(service: secureDataService, account: dataKey)
+        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
 
         XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
+    }
+
+    func testInterruptedProtectedRewriteRemovesStalePlainDataOnRead() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
+        deleteRow(service: secureDataService, account: dataKey)
+
+        XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertFalse(plugin.checkDataExist(dataKey))
     }
 
     func testPartialProtectedCleanupKeepsThePlainWrite() throws {
