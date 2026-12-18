@@ -1377,6 +1377,44 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "newer")
     }
 
+    func testRetryPlainDataWriteCommitsPreExistingUncommittedMarker() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
+        XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: dataKey, kind: .data))
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected(
+            "newer",
+            dataKey,
+            deleteProtected: { throw LegacyItemMigration.PartialCleanup(underlying: WriteError()) }
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: dataKey, kind: .data))
+        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "newer")
+    }
+
+    func testRetryPlainCredentialWriteCommitsPreExistingUncommittedMarker() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
+        XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials))
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
+            server,
+            deleteProtected: { throw LegacyItemMigration.PartialCleanup(underlying: WriteError()) }
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials))
+        XCTAssertFalse(try plugin.removeLegacyCredentialsIfProtected(server))
+        XCTAssertEqual(internetPasswordRows(server)["user"], "newer")
+    }
+
     func testFailedProtectedCleanupBeforeDeletionClearsNewPendingPlainMarkerForData() throws {
         try plugin.storeDataInKeychain("plain", dataKey)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)

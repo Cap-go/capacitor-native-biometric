@@ -349,13 +349,42 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `markPlainUpdateCommitted` in unit tests to simulate marker write failures.
     var plainUpdateCommittedMarkerWriter: ((String, KeychainPendingPlainReplacement.Kind) throws -> Void)?
 
+    private enum PlainReplacementMarkerSnapshot {
+        case absent
+        case uncommittedBeforePlainUpdate
+        case committedBeforePlainUpdate
+    }
+
+    private func plainReplacementMarkerSnapshot(account: String, kind: KeychainPendingPlainReplacement.Kind) -> PlainReplacementMarkerSnapshot {
+        guard KeychainPendingPlainReplacement.exists(account: account, kind: kind) else { return .absent }
+        if KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: account, kind: kind) {
+            return .committedBeforePlainUpdate
+        }
+        return .uncommittedBeforePlainUpdate
+    }
+
+    private func restorePlainReplacementMarker(
+        account: String,
+        kind: KeychainPendingPlainReplacement.Kind,
+        to snapshot: PlainReplacementMarkerSnapshot
+    ) throws {
+        switch snapshot {
+        case .absent:
+            KeychainPendingPlainReplacement.clear(account: account, kind: kind)
+        case .uncommittedBeforePlainUpdate:
+            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: account, kind: kind)
+        case .committedBeforePlainUpdate:
+            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: account, kind: kind)
+        }
+    }
+
     private func commitPlainReplacementMarkerIfNeeded(
-        createdMarker: Bool,
+        needsCommit: Bool,
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
         undo: () throws -> Void
     ) throws {
-        guard createdMarker else { return }
+        guard needsCommit else { return }
         do {
             if let plainUpdateCommittedMarkerWriter {
                 try plainUpdateCommittedMarkerWriter(account, kind)
@@ -578,35 +607,52 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// storage as it was. deleteProtected is a test seam.
     func storePlainDataReplacingProtected(_ value: String, _ key: String, deleteProtected: (() throws -> Void)? = nil) throws {
         let logicalAccount = self.dataAccount(key)
-        let hadMarker = KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data)
+        let markerBeforeWrite = plainReplacementMarkerSnapshot(account: logicalAccount, kind: .data)
         var createdMarker = false
-        if self.checkOwnedProtectedDataExist(key) && !hadMarker {
+        if self.checkOwnedProtectedDataExist(key) && markerBeforeWrite == .absent {
             try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: logicalAccount, kind: .data)
             createdMarker = true
         }
+        let needsMarkerCommit = createdMarker || markerBeforeWrite == .uncommittedBeforePlainUpdate
+        let markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot =
+            markerBeforeWrite == .absent && createdMarker ? .absent : markerBeforeWrite
         do {
             try LegacyItemMigration.writePlainReplacingProtected(
                 writePlain: {
                     if let previous = try self.plainDataValue(key) {
                         try self.updateDataInKeychain(value, key)
-                        let undo = { try self.updateDataInKeychain(previous, key) }
+                        let undoPlain = { try self.updateDataInKeychain(previous, key) }
                         try self.commitPlainReplacementMarkerIfNeeded(
-                            createdMarker: createdMarker,
+                            needsCommit: needsMarkerCommit,
                             account: logicalAccount,
                             kind: .data,
-                            undo: undo
+                            undo: undoPlain
                         )
-                        return undo
+                        return {
+                            try undoPlain()
+                            try self.restorePlainReplacementMarker(
+                                account: logicalAccount,
+                                kind: .data,
+                                to: markerSnapshotOnPlainRollback
+                            )
+                        }
                     }
                     try self.storeDataInKeychain(value, key)
-                    let undo = { try self.deleteDataFromKeychain(key) }
+                    let undoPlain = { try self.deleteDataFromKeychain(key) }
                     try self.commitPlainReplacementMarkerIfNeeded(
-                        createdMarker: createdMarker,
+                        needsCommit: needsMarkerCommit,
                         account: logicalAccount,
                         kind: .data,
-                        undo: undo
+                        undo: undoPlain
                     )
-                    return undo
+                    return {
+                        try undoPlain()
+                        try self.restorePlainReplacementMarker(
+                            account: logicalAccount,
+                            kind: .data,
+                            to: markerSnapshotOnPlainRollback
+                        )
+                    }
                 },
                 deleteProtected: {
                     if let deleteProtected {
@@ -1346,35 +1392,52 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteProtected: (() throws -> Void)? = nil
     ) throws {
         let username = credentials.username
-        let hadMarker = KeychainPendingPlainReplacement.exists(account: server, kind: .credentials)
+        let markerBeforeWrite = plainReplacementMarkerSnapshot(account: server, kind: .credentials)
         var createdMarker = false
-        if try self.checkProtectedCredentialsExist(server) && !hadMarker {
+        if try self.checkProtectedCredentialsExist(server) && markerBeforeWrite == .absent {
             try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
             createdMarker = true
         }
+        let needsMarkerCommit = createdMarker || markerBeforeWrite == .uncommittedBeforePlainUpdate
+        let markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot =
+            markerBeforeWrite == .absent && createdMarker ? .absent : markerBeforeWrite
         do {
             try LegacyItemMigration.writePlainReplacingProtected(
                 writePlain: {
                     if let previous = try self.plainCredentialPassword(server, username) {
                         try self.updateCredentialRow(server, username, credentials.password)
-                        let undo = { try self.updateCredentialRow(server, username, previous) }
+                        let undoPlain = { try self.updateCredentialRow(server, username, previous) }
                         try self.commitPlainReplacementMarkerIfNeeded(
-                            createdMarker: createdMarker,
+                            needsCommit: needsMarkerCommit,
                             account: server,
                             kind: .credentials,
-                            undo: undo
+                            undo: undoPlain
                         )
-                        return undo
+                        return {
+                            try undoPlain()
+                            try self.restorePlainReplacementMarker(
+                                account: server,
+                                kind: .credentials,
+                                to: markerSnapshotOnPlainRollback
+                            )
+                        }
                     }
                     try self.storeCredentialsInKeychain(credentials, server)
-                    let undo = { try self.deleteCredentialRow(server, username) }
+                    let undoPlain = { try self.deleteCredentialRow(server, username) }
                     try self.commitPlainReplacementMarkerIfNeeded(
-                        createdMarker: createdMarker,
+                        needsCommit: needsMarkerCommit,
                         account: server,
                         kind: .credentials,
-                        undo: undo
+                        undo: undoPlain
                     )
-                    return undo
+                    return {
+                        try undoPlain()
+                        try self.restorePlainReplacementMarker(
+                            account: server,
+                            kind: .credentials,
+                            to: markerSnapshotOnPlainRollback
+                        )
+                    }
                 },
                 deleteProtected: {
                     if let deleteProtected {
