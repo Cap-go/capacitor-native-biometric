@@ -1047,11 +1047,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let includeLegacyCredentials = includeAmbiguous || service == KeychainPendingPlainReplacement.service
         return try KeychainItemOwner.protectedCredentialAccounts(
             lookupStatus: status,
             items: result as? [[String: Any]],
             reserved: isReservedKeychainService(service),
-            includeAmbiguous: includeAmbiguous
+            includeAmbiguous: includeLegacyCredentials
         )
     }
 
@@ -1273,7 +1274,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         // Under a data service name only protected credential items are removed, one account at a time.
         if isReservedKeychainService(server) {
             var removed = false
-            for account in try protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous) {
+            let accounts = try protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous)
+            for account in accounts {
                 do {
                     let deleted = try deleteProtectedCredentialItem(service: server, account: account)
                     removed = removed || deleted

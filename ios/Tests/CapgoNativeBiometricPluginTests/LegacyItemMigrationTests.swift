@@ -1283,6 +1283,21 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(try plugin.checkProtectedCredentialsExist(pendingPlainService, includeAmbiguous: true))
     }
 
+    func testPendingPlainServiceCountsLegacyUntaggedCredentialsWithoutIncludeAmbiguous() throws {
+        addStandInProtectedItem(service: pendingPlainService, account: "legacy")
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(pendingPlainService))
+    }
+
+    func testPendingPlainServiceImplicitCleanupRetiresLegacyUntaggedCredentialsNotMarkers() throws {
+        addStandInProtectedItem(service: pendingPlainService, account: "legacy")
+        try KeychainPendingPlainReplacement.mark(account: server, kind: .credentials)
+
+        try plugin.deleteProtectedCredentials(pendingPlainService)
+
+        XCTAssertFalse(protectedItemExists(service: pendingPlainService, account: "legacy"))
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
+    }
+
     func testCredentialCleanupDoesNotDeleteUnrelatedPendingDataMarker() throws {
         try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
         addStandInProtectedItem(

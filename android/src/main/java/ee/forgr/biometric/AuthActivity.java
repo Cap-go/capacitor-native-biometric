@@ -116,7 +116,11 @@ public class AuthActivity extends AppCompatActivity {
             // Not yet persisted — this call establishes the mode for the alias.
             authValidityDuration = Math.max(0, getIntent().getIntExtra("authValidityDuration", 0));
         } else if ("getSecureCredentials".equals(mode) || "getSecureData".equals(mode)) {
-            authValidityDuration = getStoredAuthValidityDuration(server);
+            try {
+                authValidityDuration = getStoredAuthValidityDuration(server);
+            } catch (GeneralSecurityException e) {
+                authValidityDuration = 0;
+            }
         }
 
         if (isSecureStorageMode() && authValidityDuration > 0) {
@@ -483,7 +487,7 @@ public class AuthActivity extends AppCompatActivity {
         return storedScheme == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
     }
 
-    private int resolveAccessControl(String server, int accessControl) {
+    private int resolveAccessControl(String server, int accessControl) throws GeneralSecurityException {
         if (accessControl > 0) {
             return accessControl;
         }
@@ -569,9 +573,9 @@ public class AuthActivity extends AppCompatActivity {
         return keyGenerator.generateKey();
     }
 
-    private int getStoredAuthValidityDuration(String server) {
+    private int getStoredAuthValidityDuration(String server) throws GeneralSecurityException {
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        return prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0);
+        return ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0);
     }
 
     private void storeAuthValidityDuration(String server, int authValidityDuration) {
@@ -674,6 +678,7 @@ public class AuthActivity extends AppCompatActivity {
                 deleteCredentialKey(ks, server);
             }
             if (
+                credentialKeyRegeneratedForEncrypt &&
                 credentialRegenerationBackup != null &&
                 credentialRegenerationBackup.hasRecoverableCiphertext() &&
                 credentialRegenerationBackup.canRestorePreferences(prefs, server)
@@ -1073,8 +1078,9 @@ public class AuthActivity extends AppCompatActivity {
         return getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).getInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0);
     }
 
-    private int getStoredAccessControl(String server) {
-        return getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
+    private int getStoredAccessControl(String server) throws GeneralSecurityException {
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        return ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
     }
 
     private void storeCredentialAuthScheme(String server, int schemeVersion) {

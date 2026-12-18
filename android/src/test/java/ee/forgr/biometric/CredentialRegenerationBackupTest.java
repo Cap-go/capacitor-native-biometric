@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.security.GeneralSecurityException;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,7 +26,7 @@ public class CredentialRegenerationBackupTest {
     }
 
     @Test
-    public void captureAndRestorePreferences_roundTripsProtectedEntryMetadata() {
+    public void captureAndRestorePreferences_roundTripsProtectedEntryMetadata() throws GeneralSecurityException {
         prefs
             .edit()
             .putString("secure_example.com", "cipher")
@@ -47,13 +48,13 @@ public class CredentialRegenerationBackupTest {
     }
 
     @Test
-    public void hasRecoverableCiphertext_isFalseWhenNothingWasStored() {
+    public void hasRecoverableCiphertext_isFalseWhenNothingWasStored() throws GeneralSecurityException {
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
         assertFalse(backup.hasRecoverableCiphertext());
     }
 
     @Test
-    public void canRestorePreferences_isFalseAfterPlainCredentialsSave() {
+    public void canRestorePreferences_isFalseAfterPlainCredentialsSave() throws GeneralSecurityException {
         prefs.edit().putString("secure_example.com", "old").commit();
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
         prefs.edit().remove("secure_example.com").putString("example.com-username", "u").putString("example.com-password", "p").commit();
@@ -61,9 +62,34 @@ public class CredentialRegenerationBackupTest {
     }
 
     @Test
-    public void canRestorePreferences_isTrueWhileCiphertextMatchesBackup() {
+    public void canRestorePreferences_refusesWhenPlainFieldsAddedButCiphertextStillMatchesBackup() throws GeneralSecurityException {
+        prefs
+            .edit()
+            .putString("secure_example.com", "old")
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .commit();
+        CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
+        assertEquals("old", backup.ciphertext);
+        assertFalse(backup.canRestorePreferences(prefs, "example.com"));
+    }
+
+    @Test
+    public void canRestorePreferences_isTrueWhileCiphertextMatchesBackup() throws GeneralSecurityException {
         prefs.edit().putString("secure_example.com", "old").commit();
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
         assertTrue(backup.canRestorePreferences(prefs, "example.com"));
+    }
+
+    @Test
+    public void capture_throwsWhenValidityKeyHoldsUnexpectedType() {
+        prefs.edit().putString("secure_site_validity", "not-an-int").commit();
+        boolean threw = false;
+        try {
+            CredentialRegenerationBackup.capture(prefs, "site");
+        } catch (GeneralSecurityException expected) {
+            threw = true;
+        }
+        assertTrue(threw);
     }
 }

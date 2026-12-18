@@ -1,6 +1,7 @@
 package ee.forgr.biometric;
 
 import android.content.SharedPreferences;
+import java.security.GeneralSecurityException;
 
 /**
  * Snapshot of a protected credential entry before its Keystore key is replaced for a new access-control model.
@@ -24,12 +25,12 @@ final class CredentialRegenerationBackup {
         this.authScheme = authScheme;
     }
 
-    static CredentialRegenerationBackup capture(SharedPreferences prefs, String server) {
+    static CredentialRegenerationBackup capture(SharedPreferences prefs, String server) throws GeneralSecurityException {
         return new CredentialRegenerationBackup(
-            prefs.getString("secure_" + server, null),
-            prefs.getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0),
-            prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0),
-            prefs.getInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0)
+            ProtectedCredentialPreferences.readCiphertext(prefs, server),
+            ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0),
+            ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0),
+            ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0)
         );
     }
 
@@ -61,7 +62,12 @@ final class CredentialRegenerationBackup {
         ) {
             return false;
         }
-        String currentCiphertext = prefs.getString("secure_" + server, null);
+        String currentCiphertext;
+        try {
+            currentCiphertext = ProtectedCredentialPreferences.readCiphertext(prefs, server);
+        } catch (GeneralSecurityException e) {
+            return false;
+        }
         if (java.util.Objects.equals(currentCiphertext, ciphertext)) {
             return true;
         }

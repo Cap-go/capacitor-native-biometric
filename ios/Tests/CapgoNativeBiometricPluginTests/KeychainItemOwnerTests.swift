@@ -114,6 +114,14 @@ final class KeychainItemOwnerTests: XCTestCase {
         )
     }
 
+    func testModernStagedAccountAllowsEmptyUsername() {
+        let staged = KeychainItemOwner.stagedAccount("")
+        XCTAssertEqual(
+            KeychainItemOwner.publicAccount(attributes: item(staged, tag: KeychainItemOwner.stagedCredentialsTag)),
+            ""
+        )
+    }
+
     func testStagedCopyIsRecognizedByItsTagNotItsAccountName() {
         let staged = KeychainItemOwner.stagedAccount("bob")
         XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item(staged, tag: KeychainItemOwner.stagedCredentialsTag)), "bob")

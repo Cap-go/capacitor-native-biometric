@@ -154,7 +154,7 @@ enum KeychainItemOwner {
     static func publicAccount(attributes: [String: Any]) -> String? {
         guard let account = attributes[kSecAttrAccount as String] as? String else { return nil }
         guard isStagedCredential(attributes: attributes) else { return account }
-        if account.hasPrefix(stagedAccountPrefix), account.hasSuffix(stagedAccountEnd), account.count > stagedAccountPrefix.count + stagedAccountEnd.count {
+        if account.hasPrefix(stagedAccountPrefix), account.hasSuffix(stagedAccountEnd), account.count >= stagedAccountPrefix.count + stagedAccountEnd.count {
             let start = account.index(account.startIndex, offsetBy: stagedAccountPrefix.count)
             let end = account.index(account.endIndex, offsetBy: -stagedAccountEnd.count)
             return String(account[start..<end])

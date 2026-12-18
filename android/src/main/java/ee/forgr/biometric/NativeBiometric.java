@@ -844,7 +844,13 @@ public class NativeBiometric extends Plugin {
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-            if (!deleteKeystoreAliasesIfPresent(keyAlias, "NativeBiometricSecure_" + storageKey)) {
+            if (
+                !deleteKeystoreAliasesIfPresent(
+                    keyAlias,
+                    "NativeBiometricSecure_" + storageKey,
+                    AsymmetricSecureDataHelper.asymmetricAlias(storageKey)
+                )
+            ) {
                 call.reject("Preferences were removed but the Keystore key could not be deleted");
                 return;
             }
@@ -1050,9 +1056,7 @@ public class NativeBiometric extends Plugin {
                 continue;
             }
             try {
-                if (getKeyStore().containsAlias(alias)) {
-                    getKeyStore().deleteEntry(alias);
-                }
+                getKeyStore().deleteEntry(alias);
             } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
                 removedAll = false;
             }
