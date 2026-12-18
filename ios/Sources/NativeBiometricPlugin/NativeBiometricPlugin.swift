@@ -349,6 +349,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `markPlainUpdateCommitted` in unit tests to simulate marker write failures.
     var plainUpdateCommittedMarkerWriter: ((String, KeychainPendingPlainReplacement.Kind) throws -> Void)?
 
+    /// Replaces `deletePlainCredentialRows` after protected credential cleanup in unit tests.
+    var plainCredentialSiblingDeletion: ((String, String) throws -> Void)?
+
     private enum PlainReplacementMarkerSnapshot {
         case absent
         case uncommittedBeforePlainUpdate
@@ -1508,8 +1511,18 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     } else {
                         try self.removeProtectedCredentialsReplacedByPlainWrite(server)
                     }
-                    try self.deletePlainCredentialRows(forServer: server, exceptUsername: username)
-                    try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
+                    do {
+                        if let plainCredentialSiblingDeletion {
+                            try plainCredentialSiblingDeletion(server, username)
+                        } else {
+                            try self.deletePlainCredentialRows(forServer: server, exceptUsername: username)
+                        }
+                        try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
+                    } catch let partial as LegacyItemMigration.PartialCleanup {
+                        throw partial
+                    } catch {
+                        throw LegacyItemMigration.PartialCleanup(underlying: error)
+                    }
                 }
             )
         } catch let partial as LegacyItemMigration.PartialCleanup {

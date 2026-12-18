@@ -1577,4 +1577,22 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertEqual(internetPasswordRows(server), ["old": "old-pw", "new": "new-pw"])
     }
+
+    func testPostCleanupSiblingDeletionFailureKeepsNewPlainCredential() throws {
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        plugin.plainCredentialSiblingDeletion = { _, _ in throw WriteError() }
+        defer { plugin.plainCredentialSiblingDeletion = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "new", password: "new-pw"),
+            server
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+
+        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(server))
+        let stored = try plugin.getCredentialsFromKeychain(server)
+        XCTAssertEqual(stored.username, "new")
+        XCTAssertEqual(stored.password, "new-pw")
+    }
 }
