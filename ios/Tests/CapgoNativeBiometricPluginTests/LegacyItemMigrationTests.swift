@@ -422,6 +422,24 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
     }
 
+    func testUncommittedPendingMarkerStillRejectsPlainCredentialRead() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
+
+        XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials))
+        XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
+    }
+
+    func testUncommittedPendingMarkerStillRejectsPlainDataRead() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
+
+        XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: dataKey, kind: .data))
+        XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
+    }
+
     func testCredentialsReadIgnoresDataItemsWithTheSameServiceName() throws {
         let reserved = plugin.dataService
         let username = "user-\(UUID().uuidString)"
@@ -1392,7 +1410,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     func testFailedPlainRollbackRetainsNewPendingPlainMarkerForCredentials() throws {
         let credentials = NativeBiometricPlugin.Credentials(username: "user", password: "plain")
         try plugin.storeCredentialsInKeychain(credentials, server)
-        addStandInProtectedItem(service: plugin.secureDataService, account: server, tag: KeychainItemOwner.credentialsTag)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
 
         XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
             NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
@@ -1406,6 +1424,58 @@ final class LegacyItemKeychainTests: XCTestCase {
         }
 
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
+    }
+
+    func testPlainMarkerCommitFailureRollsBackDataWrite() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        plugin.plainUpdateCommittedMarkerWriter = { _, _ in throw WriteError() }
+        defer { plugin.plainUpdateCommittedMarkerWriter = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected("newer", dataKey, deleteProtected: { throw WriteError() })) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "plain")
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+    }
+
+    func testPlainMarkerCommitFailureRollsBackCredentialWrite() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        plugin.plainUpdateCommittedMarkerWriter = { _, _ in throw WriteError() }
+        defer { plugin.plainUpdateCommittedMarkerWriter = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
+            server,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(internetPasswordRows(server)["user"], "plain")
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
+    }
+
+    func testPlainMarkerCommitFailureRollbackFailureRetainsDataMarker() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        plugin.plainUpdateCommittedMarkerWriter = { [self] _, _ in
+            try self.plugin.deleteDataFromKeychain(self.dataKey)
+            throw WriteError()
+        }
+        defer { plugin.plainUpdateCommittedMarkerWriter = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected(
+            "newer",
+            dataKey,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.RollbackFailed)
+        }
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
     }
 
     func testFailedPlainRollbackRetainsNewPendingPlainMarkerForData() throws {

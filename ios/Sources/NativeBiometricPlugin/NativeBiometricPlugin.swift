@@ -346,6 +346,32 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return key
     }
 
+    /// Replaces `markPlainUpdateCommitted` in unit tests to simulate marker write failures.
+    var plainUpdateCommittedMarkerWriter: ((String, KeychainPendingPlainReplacement.Kind) throws -> Void)?
+
+    private func commitPlainReplacementMarkerIfNeeded(
+        createdMarker: Bool,
+        account: String,
+        kind: KeychainPendingPlainReplacement.Kind,
+        undo: () throws -> Void
+    ) throws {
+        guard createdMarker else { return }
+        do {
+            if let plainUpdateCommittedMarkerWriter {
+                try plainUpdateCommittedMarkerWriter(account, kind)
+            } else {
+                try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: account, kind: kind)
+            }
+        } catch {
+            do {
+                try undo()
+            } catch let rollbackError {
+                throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
+            }
+            throw error
+        }
+    }
+
     @objc func setData(_ call: CAPPluginCall) {
         guard let key = call.getString("key"), let value = call.getString("value") else {
             call.reject("Missing properties")
@@ -563,16 +589,24 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 writePlain: {
                     if let previous = try self.plainDataValue(key) {
                         try self.updateDataInKeychain(value, key)
-                        if createdMarker {
-                            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
-                        }
-                        return { try self.updateDataInKeychain(previous, key) }
+                        let undo = { try self.updateDataInKeychain(previous, key) }
+                        try self.commitPlainReplacementMarkerIfNeeded(
+                            createdMarker: createdMarker,
+                            account: logicalAccount,
+                            kind: .data,
+                            undo: undo
+                        )
+                        return undo
                     }
                     try self.storeDataInKeychain(value, key)
-                    if createdMarker {
-                        try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
-                    }
-                    return { try self.deleteDataFromKeychain(key) }
+                    let undo = { try self.deleteDataFromKeychain(key) }
+                    try self.commitPlainReplacementMarkerIfNeeded(
+                        createdMarker: createdMarker,
+                        account: logicalAccount,
+                        kind: .data,
+                        undo: undo
+                    )
+                    return undo
                 },
                 deleteProtected: {
                     if let deleteProtected {
@@ -893,7 +927,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// True when a protected data copy blocks a plain read. Keeps the plain copy when only a staged protected copy
     /// remains after a partial protected cleanup left the newest plain value in place.
     private func shouldRejectPlainDataReadBecauseProtectedExists(_ key: String) -> Bool {
-        if KeychainPendingPlainReplacement.exists(account: dataAccount(key), kind: .data) {
+        if KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: dataAccount(key), kind: .data) {
             return false
         }
         if stagedProtectedDataWithoutCanonicalData(key) {
@@ -1255,7 +1289,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func shouldRejectPlainCredentialsReadBecauseProtectedExists(_ server: String) throws -> Bool {
-        if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) {
+        if KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials) {
             return false
         }
         return try checkProtectedCredentialsExist(server)
@@ -1323,16 +1357,24 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 writePlain: {
                     if let previous = try self.plainCredentialPassword(server, username) {
                         try self.updateCredentialRow(server, username, credentials.password)
-                        if createdMarker {
-                            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
-                        }
-                        return { try self.updateCredentialRow(server, username, previous) }
+                        let undo = { try self.updateCredentialRow(server, username, previous) }
+                        try self.commitPlainReplacementMarkerIfNeeded(
+                            createdMarker: createdMarker,
+                            account: server,
+                            kind: .credentials,
+                            undo: undo
+                        )
+                        return undo
                     }
                     try self.storeCredentialsInKeychain(credentials, server)
-                    if createdMarker {
-                        try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
-                    }
-                    return { try self.deleteCredentialRow(server, username) }
+                    let undo = { try self.deleteCredentialRow(server, username) }
+                    try self.commitPlainReplacementMarkerIfNeeded(
+                        createdMarker: createdMarker,
+                        account: server,
+                        kind: .credentials,
+                        undo: undo
+                    )
+                    return undo
                 },
                 deleteProtected: {
                     if let deleteProtected {

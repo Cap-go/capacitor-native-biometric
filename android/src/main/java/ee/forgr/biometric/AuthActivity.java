@@ -56,6 +56,8 @@ public class AuthActivity extends AppCompatActivity {
     private boolean credentialKeyRegenerationPrepared;
     private boolean credentialKeyRegeneratedForEncrypt;
     private boolean credentialEncryptPersisted;
+    /** True once the new ciphertext is on the in-memory preferences editor; keeps the replacement key if disk commit fails. */
+    private boolean credentialCiphertextInstalledInPreferences;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -665,7 +667,7 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private void restoreCredentialKeyAfterFailedRegeneration(String server) {
-        if (server == null || credentialEncryptPersisted) {
+        if (server == null || credentialEncryptPersisted || credentialCiphertextInstalledInPreferences) {
             return;
         }
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
@@ -694,7 +696,13 @@ public class AuthActivity extends AppCompatActivity {
             credentialKeyRegeneratedForEncrypt = false;
             credentialKeyGenerated = false;
             credentialRegenerationBackup = null;
+            credentialCiphertextInstalledInPreferences = false;
         }
+    }
+
+    /** Package-visible for unit tests. */
+    static boolean shouldDeleteReplacementCredentialKeyOnRestore(boolean encryptPersisted, boolean ciphertextInstalledInPreferences) {
+        return !(encryptPersisted || ciphertextInstalledInPreferences);
     }
 
     private BiometricPrompt.CryptoObject createCredentialDecryptCryptoObject() {
@@ -834,14 +842,14 @@ public class AuthActivity extends AppCompatActivity {
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
             // its key can read. A first protected write restores the snapshot, so the plain value stays.
-            LegacyItemCleanup.commitPairedWithKey(
-                prefs,
-                editor,
-                before,
-                LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated)
-            );
+            boolean keyReplaced = LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated);
+            if (keyReplaced) {
+                credentialCiphertextInstalledInPreferences = true;
+            }
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, keyReplaced);
 
             credentialEncryptPersisted = true;
+            credentialCiphertextInstalledInPreferences = false;
             credentialKeyRegenerationPrepared = false;
             credentialKeyRegeneratedForEncrypt = false;
             credentialRegenerationBackup = null;
