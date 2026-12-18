@@ -395,6 +395,17 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(SecItemAdd(query as CFDictionary, nil), errSecSuccess)
     }
 
+    private func addLegacyUntaggedProtectedCredential(service: String, account: String, value: String = "secret") {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        ]
+        XCTAssertEqual(SecItemAdd(query as CFDictionary, nil), errSecSuccess)
+    }
+
     func testCredentialsReadKeepsPlainItemWhenNoProtectedItemExists() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "pw"), server)
 
@@ -1284,12 +1295,12 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testPendingPlainServiceCountsLegacyUntaggedCredentialsWithoutIncludeAmbiguous() throws {
-        addStandInProtectedItem(service: pendingPlainService, account: "legacy")
+        addLegacyUntaggedProtectedCredential(service: pendingPlainService, account: "legacy")
         XCTAssertTrue(try plugin.checkProtectedCredentialsExist(pendingPlainService))
     }
 
     func testPendingPlainServiceImplicitCleanupRetiresLegacyUntaggedCredentialsNotMarkers() throws {
-        addStandInProtectedItem(service: pendingPlainService, account: "legacy")
+        addLegacyUntaggedProtectedCredential(service: pendingPlainService, account: "legacy")
         try KeychainPendingPlainReplacement.mark(account: server, kind: .credentials)
 
         try plugin.deleteProtectedCredentials(pendingPlainService)
