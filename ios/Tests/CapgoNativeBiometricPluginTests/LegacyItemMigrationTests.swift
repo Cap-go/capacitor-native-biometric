@@ -1234,6 +1234,31 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
 
+    func testPendingDataMarkerDoesNotRetagCredentialAtSameUsername() throws {
+        addStandInProtectedItem(
+            service: KeychainPendingPlainReplacement.service,
+            account: dataKey,
+            tag: KeychainItemOwner.credentialsTag,
+            value: "password"
+        )
+        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+        let slot = plugin.slotAttributes(service: KeychainPendingPlainReplacement.service, account: dataKey)
+        XCTAssertEqual(slot.status, errSecSuccess)
+        XCTAssertTrue(KeychainItemOwner.isCredentialOwned(attributes: slot.attributes ?? [:]))
+    }
+
+    func testProtectedCredentialsOnPendingServiceReportAsSaved() throws {
+        addStandInProtectedItem(
+            service: KeychainPendingPlainReplacement.service,
+            account: "user",
+            tag: KeychainItemOwner.credentialsTag,
+            value: "password"
+        )
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(KeychainPendingPlainReplacement.service, includeAmbiguous: true))
+    }
+
     func testCredentialCleanupDoesNotDeleteUnrelatedPendingDataMarker() throws {
         try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
         addStandInProtectedItem(
@@ -1255,7 +1280,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("plain", dataKey)
 
         try plugin.storePlainCredentialsReplacingProtected(
-            Credentials(username: "user", password: "pw"),
+            NativeBiometricPlugin.Credentials(username: "user", password: "pw"),
             KeychainPendingPlainReplacement.service
         )
 

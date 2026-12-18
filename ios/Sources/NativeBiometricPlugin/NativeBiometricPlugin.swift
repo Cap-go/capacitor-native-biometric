@@ -1007,9 +1007,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func checkProtectedCredentialsExist(_ server: String, includeAmbiguous: Bool = false) throws -> Bool {
-        if server == KeychainPendingPlainReplacement.service {
-            return false
-        }
         // Under a data service name only protected credential items count, not data.
         if isReservedKeychainService(server) {
             return try !protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous).isEmpty
