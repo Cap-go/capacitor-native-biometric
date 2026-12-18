@@ -358,7 +358,7 @@ final class LegacyItemCleanup {
         if (secureName.endsWith(USERNAME_SUFFIX)) {
             String base = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
             String serverKey = base.startsWith(SECURE_PREFIX) ? base.substring(SECURE_PREFIX.length()) : base;
-            if (recordedOwner(snapshot, serverKey) == OWNER_DATA) {
+            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, serverKey))) {
                 return false;
             }
             return snapshot.get(credentialPasswordKey(serverKey)) instanceof String;
@@ -366,7 +366,7 @@ final class LegacyItemCleanup {
         if (secureName.endsWith(PASSWORD_SUFFIX)) {
             String base = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
             String serverKey = base.startsWith(SECURE_PREFIX) ? base.substring(SECURE_PREFIX.length()) : base;
-            if (recordedOwner(snapshot, serverKey) == OWNER_DATA) {
+            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, serverKey))) {
                 return false;
             }
             return snapshot.get(credentialUsernameKey(serverKey)) instanceof String;

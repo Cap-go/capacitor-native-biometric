@@ -489,9 +489,10 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(plugin.checkCredentialsExist(server))
     }
 
-    func testFailedPlainRemovalOnSameUsernameKeepsEarlierProtectedItem() throws {
+    func testFailedPlainRemovalAfterRetiringOccupiedSlotKeepsStagedProtectedItem() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "bob", password: "plain"), server)
         addStandInProtectedItem(service: server, account: "bob")
+        let staged = KeychainItemOwner.stagedAccount("bob")
 
         XCTAssertThrowsError(try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
@@ -500,7 +501,10 @@ final class LegacyItemKeychainTests: XCTestCase {
             deleteLegacy: { throw WriteError() }
         ))
 
-        XCTAssertEqual(storedValue(service: server, account: "bob"), "secret")
+        XCTAssertNil(storedValue(service: server, account: "bob"))
+        XCTAssertEqual(storedValue(service: server, account: staged), "new")
+        XCTAssertTrue(protectedItemExists(service: server, account: staged))
+        XCTAssertEqual(plugin.readProtectedCredentials(server, context: LAContext()).credentials?.password, "new")
         XCTAssertTrue(plugin.checkCredentialsExist(server))
     }
 
@@ -570,9 +574,11 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(plugin.checkCredentialsExist(server))
     }
 
-    func testFailedPlainRemovalKeepsEarlierProtectedData() throws {
+    func testFailedPlainRemovalAfterRetiringOccupiedDataSlotKeepsStagedProtectedData() throws {
         try plugin.storeDataInKeychain("plain", dataKey)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
+        defer { try? plugin.deleteProtectedData(dataKey) }
 
         XCTAssertThrowsError(try plugin.storeProtectedDataReplacingExisting(
             "new",
@@ -581,7 +587,9 @@ final class LegacyItemKeychainTests: XCTestCase {
             deleteLegacy: { throw WriteError() }
         ))
 
-        XCTAssertEqual(storedValue(service: plugin.secureDataService, account: dataKey), "secret")
+        XCTAssertNil(storedValue(service: plugin.secureDataService, account: dataKey))
+        XCTAssertEqual(storedValue(service: plugin.secureDataService, account: staged), "new")
+        XCTAssertTrue(protectedItemExists(service: plugin.secureDataService, account: staged))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
 
@@ -707,9 +715,10 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(protectedItemExists(service: server, account: KeychainItemOwner.stagedAccount("bob")))
     }
 
-    func testFailedPlainRemovalOnSameUsernameLeavesNoStagedCopy() throws {
+    func testFailedPlainRemovalAfterRetiringOccupiedSlotLeavesStagedCopyAsStoredValue() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "bob", password: "plain"), server)
         addStandInProtectedItem(service: server, account: "bob")
+        let staged = KeychainItemOwner.stagedAccount("bob")
 
         XCTAssertThrowsError(try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
@@ -718,8 +727,9 @@ final class LegacyItemKeychainTests: XCTestCase {
             deleteLegacy: { throw WriteError() }
         ))
 
-        XCTAssertEqual(storedValue(service: server, account: "bob"), "secret")
-        XCTAssertFalse(protectedItemExists(service: server, account: KeychainItemOwner.stagedAccount("bob")))
+        XCTAssertNil(storedValue(service: server, account: "bob"))
+        XCTAssertTrue(protectedItemExists(service: server, account: staged))
+        XCTAssertEqual(storedValue(service: server, account: staged), "new")
     }
 
     func testStagedDataCopyCountsAsTheProtectedCopy() throws {

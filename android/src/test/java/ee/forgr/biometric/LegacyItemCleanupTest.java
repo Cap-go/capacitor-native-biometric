@@ -919,6 +919,13 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void suffixCredentialSnapshot_withoutOwnerMarker_doesNotThrowWhenCheckingSibling() {
+        prefs.edit().putString("secure_acct-username", "cipher").putString("acct-password", "p").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+    }
+
+    @Test
     public void replacedKey_overDataOwnedDashUsernamePayload_isNotTreatedAsCredentialSibling() {
         prefs
             .edit()
