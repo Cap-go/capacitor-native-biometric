@@ -603,12 +603,12 @@ public class NativeBiometric extends Plugin {
                 try {
                     getKeyStore().deleteEntry(KEY_ALIAS);
                 } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                    // Ignore — may not exist
+                    // Ignore, may not exist
                 }
                 try {
                     getKeyStore().deleteEntry("NativeBiometricSecure_" + KEY_ALIAS);
                 } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                    // Ignore — may not exist
+                    // Ignore, may not exist
                 }
 
                 call.resolve();
@@ -853,12 +853,12 @@ public class NativeBiometric extends Plugin {
             try {
                 getKeyStore().deleteEntry(keyAlias);
             } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                // Ignore — may not exist
+                // Ignore, may not exist
             }
             try {
                 getKeyStore().deleteEntry("NativeBiometricSecure_" + storageKey);
             } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                // Ignore — may not exist
+                // Ignore, may not exist
             }
             AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
 

@@ -1233,6 +1233,14 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
 
+    func testPendingPlainMarkerClearIsScopedByKind() throws {
+        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
+        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+    }
+
     func testInterruptedProtectedRewriteRemovesStalePlainDataOnRead() throws {
         try plugin.storeDataInKeychain("plain", dataKey)
         let staged = KeychainItemOwner.stagedAccount(dataKey)

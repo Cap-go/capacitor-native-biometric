@@ -1,0 +1,52 @@
+package ee.forgr.biometric;
+
+import android.content.SharedPreferences;
+
+/**
+ * Snapshot of a protected credential entry before its Keystore key is replaced for a new access-control model.
+ * Restores ciphertext and key-configuration preferences so a failed replacement can leave the earlier value readable.
+ */
+final class CredentialRegenerationBackup {
+
+    private static final String SECURE_VALIDITY_SUFFIX = "_validity";
+    private static final String SECURE_AUTH_SCHEME_SUFFIX = "_auth_scheme";
+    private static final String SECURE_ACCESS_CONTROL_SUFFIX = "_access_control";
+
+    final String ciphertext;
+    final int accessControl;
+    final int validityDuration;
+    final int authScheme;
+
+    CredentialRegenerationBackup(String ciphertext, int accessControl, int validityDuration, int authScheme) {
+        this.ciphertext = ciphertext;
+        this.accessControl = accessControl;
+        this.validityDuration = validityDuration;
+        this.authScheme = authScheme;
+    }
+
+    static CredentialRegenerationBackup capture(SharedPreferences prefs, String server) {
+        return new CredentialRegenerationBackup(
+            prefs.getString("secure_" + server, null),
+            prefs.getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0),
+            prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0),
+            prefs.getInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0)
+        );
+    }
+
+    void restorePreferences(SharedPreferences prefs, String server) {
+        SharedPreferences.Editor editor = prefs.edit();
+        if (ciphertext != null) {
+            editor.putString("secure_" + server, ciphertext);
+        } else {
+            editor.remove("secure_" + server);
+        }
+        editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
+        editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, validityDuration);
+        editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, authScheme);
+        editor.apply();
+    }
+
+    boolean hasRecoverableCiphertext() {
+        return ciphertext != null;
+    }
+}

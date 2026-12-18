@@ -380,8 +380,6 @@ final class LegacyItemCleanup {
             return;
         }
         if (!editor.commit()) {
-            java.util.Map<String, ?> after = prefs.getAll();
-            restoreFailedEdit(prefs, new java.util.HashSet<>(editor.mutatedKeys()), before, after, editor.intendedValues());
             throw new java.io.IOException("Failed to persist the change");
         }
     }

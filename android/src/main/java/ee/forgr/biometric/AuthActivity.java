@@ -53,6 +53,9 @@ public class AuthActivity extends AppCompatActivity {
     // ciphertext stored before belongs to a key that is gone and can no longer be decrypted.
     private boolean credentialKeyGenerated;
     private boolean deferCredentialKeyRegenerationUntilCommit;
+    private CredentialRegenerationBackup credentialRegenerationBackup;
+    private boolean credentialKeyRegenerationPrepared;
+    private boolean credentialEncryptPersisted;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -169,10 +172,12 @@ public class AuthActivity extends AppCompatActivity {
                     super.onAuthenticationError(errorCode, errString);
                     // Handle lockout cases explicitly
                     if (errorCode == BiometricPrompt.ERROR_LOCKOUT || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT) {
+                        restoreCredentialKeyAfterFailedRegeneration(getIntent().getStringExtra("server"));
                         int pluginErrorCode = convertToPluginErrorCode(errorCode);
                         finishActivity("error", pluginErrorCode, errString.toString());
                         return;
                     }
+                    restoreCredentialKeyAfterFailedRegeneration(getIntent().getStringExtra("server"));
                     int pluginErrorCode = convertToPluginErrorCode(errorCode);
                     finishActivity("error", pluginErrorCode, errString.toString());
                 }
@@ -589,7 +594,20 @@ public class AuthActivity extends AppCompatActivity {
         try {
             String server = getIntent().getStringExtra("server");
             int accessControl = getIntent().getIntExtra("accessControl", 2);
-            SecretKey key = getOrCreateCredentialKey(server, accessControl);
+            SecretKey key;
+            if (CredentialKeyRegenerationDefer.regenerationBeforeBiometricPrompt(deferCredentialKeyRegenerationUntilCommit)) {
+                SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+                credentialRegenerationBackup = CredentialRegenerationBackup.capture(prefs, server);
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                deleteCredentialKey(ks, server);
+                deferCredentialKeyRegenerationUntilCommit = false;
+                credentialKeyGenerated = true;
+                credentialKeyRegenerationPrepared = true;
+                key = createNewCredentialKey(server, accessControl, authValidityDuration);
+            } else {
+                key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
+            }
             Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
             try {
                 cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -599,12 +617,61 @@ public class AuthActivity extends AppCompatActivity {
                 KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
                 ks.load(null);
                 deleteCredentialKey(ks, server);
-                key = getOrCreateCredentialKey(server, accessControl);
+                key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
                 cipher.init(Cipher.ENCRYPT_MODE, key);
             }
             return new BiometricPrompt.CryptoObject(cipher);
         } catch (GeneralSecurityException | IOException e) {
+            restoreCredentialKeyAfterFailedRegeneration(getIntent().getStringExtra("server"));
             return null;
+        }
+    }
+
+    private SecretKey createNewCredentialKey(String server, int accessControl, int authValidityDuration)
+        throws GeneralSecurityException, IOException {
+        String alias = SECURE_KEY_PREFIX + server;
+        int effectiveAccessControl = resolveAccessControl(server, accessControl);
+        boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
+        SecretKey key;
+        try {
+            key = buildCredentialKey(alias, invalidatedByEnrollment, authValidityDuration);
+        } catch (ProviderException e) {
+            if (invalidatedByEnrollment) {
+                key = buildCredentialKey(alias, false, authValidityDuration);
+            } else {
+                throw new GeneralSecurityException("Keystore key generation failed", e);
+            }
+        }
+        storeAuthValidityDuration(server, authValidityDuration);
+        storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
+        if (accessControl > 0) {
+            storeAccessControl(server, accessControl);
+        }
+        return key;
+    }
+
+    private void restoreCredentialKeyAfterFailedRegeneration(String server) {
+        if (server == null || !credentialKeyRegenerationPrepared || credentialEncryptPersisted) {
+            return;
+        }
+        if (credentialRegenerationBackup == null || !credentialRegenerationBackup.hasRecoverableCiphertext()) {
+            credentialKeyRegenerationPrepared = false;
+            credentialKeyGenerated = false;
+            credentialRegenerationBackup = null;
+            return;
+        }
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            deleteCredentialKey(ks, server);
+            credentialRegenerationBackup.restorePreferences(getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE), server);
+            createNewCredentialKey(server, credentialRegenerationBackup.accessControl, credentialRegenerationBackup.validityDuration);
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best effort: preferences are restored even when key recreation fails.
+        } finally {
+            credentialKeyRegenerationPrepared = false;
+            credentialKeyGenerated = false;
+            credentialRegenerationBackup = null;
         }
     }
 
@@ -719,24 +786,8 @@ public class AuthActivity extends AppCompatActivity {
                 plaintext = json.toString().getBytes(StandardCharsets.UTF_8);
             }
 
-            int accessControl = getIntent().getIntExtra("accessControl", 2);
-            byte[] encrypted;
-            byte[] iv;
-            if (deferCredentialKeyRegenerationUntilCommit) {
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                deleteCredentialKey(ks, server);
-                deferCredentialKeyRegenerationUntilCommit = false;
-                SecretKey newKey = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
-                credentialKeyGenerated = true;
-                Cipher enc = Cipher.getInstance(AUTH_TRANSFORMATION);
-                enc.init(Cipher.ENCRYPT_MODE, newKey);
-                encrypted = enc.doFinal(plaintext);
-                iv = enc.getIV();
-            } else {
-                encrypted = cipher.doFinal(plaintext);
-                iv = cipher.getIV();
-            }
+            byte[] encrypted = cipher.doFinal(plaintext);
+            byte[] iv = cipher.getIV();
 
             byte[] combined = new byte[iv.length + encrypted.length];
             System.arraycopy(iv, 0, combined, 0, iv.length);
@@ -765,8 +816,12 @@ public class AuthActivity extends AppCompatActivity {
                 LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated)
             );
 
+            credentialEncryptPersisted = true;
+            credentialKeyRegenerationPrepared = false;
+            credentialRegenerationBackup = null;
             finishActivity();
         } catch (Exception e) {
+            restoreCredentialKeyAfterFailedRegeneration(getIntent().getStringExtra("server"));
             finishActivity("error", 0, "Failed to encrypt credentials: " + e.getMessage());
         }
     }

@@ -831,7 +831,7 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void failedCommitAfterKeyReplacement_restoresTheEarlierCiphertextInMemory() {
+    public void failedCommitAfterKeyReplacement_keepsTheCiphertextOfTheNewKey() {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
         LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
@@ -846,7 +846,7 @@ public class LegacyItemCleanupTest {
         }
 
         assertTrue(threw);
-        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+        assertEquals("new-ciphertext", prefs.getString("secure_example.com", null));
         assertTrue(LegacyItemCleanup.hasProtected(prefs, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS));
     }
 
@@ -960,7 +960,7 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void failedCommitAfterAsymmetricKeyReplacement_restoresTheEarlierPayloadInMemory() {
+    public void failedCommitAfterAsymmetricKeyReplacement_keepsTheNewPayloadInMemory() {
         prefs
             .edit()
             .putString("secure_data_token", "old-ciphertext")
@@ -981,8 +981,8 @@ public class LegacyItemCleanupTest {
         }
 
         assertTrue(threw);
-        assertEquals("old-ciphertext", prefs.getString("secure_data_token", null));
-        assertEquals(1, prefs.getInt("secure_data_token_access_control", -1));
+        assertEquals("new-ciphertext", prefs.getString("secure_data_token", null));
+        assertEquals(2, prefs.getInt("secure_data_token_access_control", -1));
     }
 
     @Test

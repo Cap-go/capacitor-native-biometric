@@ -562,7 +562,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             deleteProtected: deleteProtected ?? {
                 do {
                     try self.deleteProtectedData(key)
-                    KeychainPendingPlainReplacement.clear(account: self.dataAccount(key))
+                    KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
                 } catch let partial as LegacyItemMigration.PartialCleanup {
                     try self.markPendingPlainDataReplacement(key)
                     throw partial
@@ -1279,7 +1279,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             deleteProtected: deleteProtected ?? {
                 do {
                     try self.removeProtectedCredentialsReplacedByPlainWrite(server)
-                    KeychainPendingPlainReplacement.clear(account: server)
+                    KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
                 } catch let partial as LegacyItemMigration.PartialCleanup {
                     try self.markPendingPlainCredentialReplacement(server)
                     throw partial
