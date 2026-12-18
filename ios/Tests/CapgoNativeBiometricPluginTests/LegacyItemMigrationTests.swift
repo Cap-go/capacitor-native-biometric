@@ -1281,7 +1281,8 @@ final class LegacyItemKeychainTests: XCTestCase {
         let staged = KeychainItemOwner.stagedAccount(dataKey)
         addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
         deleteRow(service: secureDataService, account: dataKey)
-        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
+        try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: dataKey, kind: .data)
 
         XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
@@ -1343,7 +1344,8 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testPlainCredentialWriteToPendingServiceKeepsUnrelatedDataMarker() throws {
-        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
+        try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: dataKey, kind: .data)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
         try plugin.storeDataInKeychain("plain", dataKey)
 
@@ -1463,6 +1465,11 @@ final class LegacyItemKeychainTests: XCTestCase {
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
         plugin.plainUpdateCommittedMarkerWriter = { [self] _, _ in
             try self.plugin.deleteDataFromKeychain(self.dataKey)
+            self.addStandInProtectedItem(
+                service: self.plugin.dataService,
+                account: self.dataKey,
+                tag: KeychainItemOwner.credentialsTag
+            )
             throw WriteError()
         }
         defer { plugin.plainUpdateCommittedMarkerWriter = nil }

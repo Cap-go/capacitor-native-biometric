@@ -200,7 +200,7 @@ final class LegacyItemCleanup {
             return intendedValues;
         }
 
-        private static boolean valuesEqual(Object afterValue, Object intendedValue, boolean keyPresent) {
+        static boolean valuesEqual(Object afterValue, Object intendedValue, boolean keyPresent) {
             if (intendedValue == ABSENT) {
                 return !keyPresent;
             }
@@ -287,6 +287,46 @@ final class LegacyItemCleanup {
         return new TrackingEditor(prefs.edit());
     }
 
+    private static String payloadKeyForIntroducedMetadata(String name) {
+        if (!name.startsWith(SECURE_PREFIX)) {
+            return null;
+        }
+        for (String suffix : PROTECTED_METADATA_SUFFIXES) {
+            if (name.endsWith(suffix)) {
+                return name.substring(0, name.length() - suffix.length());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * True when a coupled payload key this edit also introduced was updated by another writer, so rollback must not
+     * remove the owner marker or metadata that belongs with the newer payload.
+     */
+    private static boolean coupledIntroducedKeyChangedByAnotherWriter(
+        String name,
+        java.util.Set<String> mutatedKeys,
+        java.util.Map<String, ?> after,
+        java.util.Map<String, Object> intendedValues
+    ) {
+        String coupledPayload = null;
+        if (name.startsWith(OWNER_PREFIX) && name.endsWith(OWNER_SUFFIX)) {
+            String key = name.substring(OWNER_PREFIX.length(), name.length() - OWNER_SUFFIX.length());
+            coupledPayload = SECURE_PREFIX + key;
+        } else {
+            coupledPayload = payloadKeyForIntroducedMetadata(name);
+        }
+        if (coupledPayload == null || !mutatedKeys.contains(coupledPayload)) {
+            return false;
+        }
+        Object payloadIntended = intendedValues.get(coupledPayload);
+        if (payloadIntended == null) {
+            return false;
+        }
+        Object payloadAfter = after.get(coupledPayload);
+        return !TrackingEditor.valuesEqual(payloadAfter, payloadIntended, after.containsKey(coupledPayload));
+    }
+
     private static void putRestoredValue(SharedPreferences.Editor restore, String key, Object value) {
         if (value instanceof String) {
             restore.putString(key, (String) value);
@@ -305,7 +345,7 @@ final class LegacyItemCleanup {
         }
     }
 
-    private static void restoreFailedEdit(
+    static void restoreFailedEdit(
         SharedPreferences prefs,
         java.util.Set<String> mutatedKeys,
         java.util.Map<String, ?> before,
@@ -328,6 +368,17 @@ final class LegacyItemCleanup {
             Object afterValue = after.get(name);
             if (!wasInBefore) {
                 if (after.containsKey(name)) {
+                    if (intendedValues != null) {
+                        Object intended = intendedValues.get(name);
+                        if (intended != null) {
+                            if (!TrackingEditor.valuesEqual(afterValue, intended, after.containsKey(name))) {
+                                continue;
+                            }
+                            if (coupledIntroducedKeyChangedByAnotherWriter(name, mutatedKeys, after, intendedValues)) {
+                                continue;
+                            }
+                        }
+                    }
                     restore.remove(name);
                 }
             } else if (afterValue == null || !java.util.Objects.equals(beforeValue, afterValue)) {
@@ -349,7 +400,27 @@ final class LegacyItemCleanup {
      * failure only the keys this editor changed are put back in memory and an IOException is thrown: the call is
      * rejected, concurrent saves are left alone, and the stored values stay as they were before the call.
      */
+    private static final java.util.WeakHashMap<SharedPreferences, Object> COMMIT_LOCKS = new java.util.WeakHashMap<>();
+
+    private static Object commitLock(SharedPreferences prefs) {
+        synchronized (COMMIT_LOCKS) {
+            Object lock = COMMIT_LOCKS.get(prefs);
+            if (lock == null) {
+                lock = new Object();
+                COMMIT_LOCKS.put(prefs, lock);
+            }
+            return lock;
+        }
+    }
+
     static void commitOrRestore(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before)
+        throws java.io.IOException {
+        synchronized (commitLock(prefs)) {
+            commitOrRestoreLocked(prefs, editor, before);
+        }
+    }
+
+    private static void commitOrRestoreLocked(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before)
         throws java.io.IOException {
         java.util.Set<String> mutatedKeys = new java.util.HashSet<>(editor.mutatedKeys());
         if (editor.commit()) {
@@ -410,12 +481,14 @@ final class LegacyItemCleanup {
      */
     static void commitPairedWithKey(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before, boolean keyReplaced)
         throws java.io.IOException {
-        if (!keyReplaced) {
-            commitOrRestore(prefs, editor, before);
-            return;
-        }
-        if (!editor.commit()) {
-            throw new java.io.IOException("Failed to persist the change");
+        synchronized (commitLock(prefs)) {
+            if (!keyReplaced) {
+                commitOrRestoreLocked(prefs, editor, before);
+                return;
+            }
+            if (!editor.commit()) {
+                throw new java.io.IOException("Failed to persist the change");
+            }
         }
     }
 

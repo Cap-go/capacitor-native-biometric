@@ -825,6 +825,28 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void rollbackDoesNotRemoveNewKeyWhenConcurrentWriterInstalledDifferentValue() {
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_example.com", "from-failed-write");
+        LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        java.util.Set<String> mutatedKeys = new java.util.HashSet<>(editor.mutatedKeys());
+        java.util.Map<String, Object> intended = new java.util.HashMap<>(editor.intendedValues());
+
+        prefs
+            .edit()
+            .putString("secure_example.com", "from-concurrent-write")
+            .putInt(LegacyItemCleanup.ownerKey("example.com"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .commit();
+        java.util.Map<String, ?> after = LegacyItemCleanup.snapshot(prefs);
+
+        LegacyItemCleanup.restoreFailedEdit(prefs, mutatedKeys, before, after, intended);
+
+        assertEquals("from-concurrent-write", prefs.getString("secure_example.com", null));
+        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("example.com"), -1));
+    }
+
+    @Test
     public void failedCommit_restoresPlainEntriesAndRemovesNewOnes() {
         prefs.edit().putString("data_token", "old-plain").putString("unrelated", "kept").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
