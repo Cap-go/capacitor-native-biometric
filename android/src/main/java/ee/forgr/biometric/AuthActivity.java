@@ -728,7 +728,7 @@ public class AuthActivity extends AppCompatActivity {
 
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
             java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-            SharedPreferences.Editor editor = prefs.edit();
+            LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
             editor.putString("secure_" + server, encoded);
             if ("setSecureData".equals(mode)) {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_DATA);

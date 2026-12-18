@@ -48,7 +48,13 @@ enum LegacyItemMigration {
                 }
                 try deleteLegacy()
             } catch {
-                if retired == 0 { try? removeAddedProtected() }
+                if retired == 0 {
+                    do {
+                        try removeAddedProtected()
+                    } catch let rollbackError {
+                        throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
+                    }
+                }
                 throw error
             }
         case .slotOccupied:
@@ -56,10 +62,14 @@ enum LegacyItemMigration {
             do {
                 let superseded = try supersededProtected(true)
                 for item in superseded { try deleteSuperseded(item) }
-                try deleteLegacy()
                 try deleteOccupiedSlot()
+                try deleteLegacy()
             } catch {
-                try? removeStaged()
+                do {
+                    try removeStaged()
+                } catch let rollbackError {
+                    throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
+                }
                 throw error
             }
             if (try? addToSlot()) != nil {
@@ -74,6 +84,15 @@ enum LegacyItemMigration {
         let underlying: Error
         var errorDescription: String? {
             return "Removing the earlier protected copies stopped part way (\(underlying.localizedDescription)). Repeat the write to finish."
+        }
+    }
+
+    /// Raised when a protected write could not be rolled back after an earlier step failed.
+    struct ProtectedWriteRollbackFailed: LocalizedError {
+        let cleanupError: Error
+        let rollbackError: Error
+        var errorDescription: String? {
+            return "The protected write failed (\(cleanupError.localizedDescription)) and the new protected copy could not be removed (\(rollbackError.localizedDescription))"
         }
     }
 

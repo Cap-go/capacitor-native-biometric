@@ -687,71 +687,16 @@ public class LegacyItemCleanupTest {
     }
 
     /** Editor whose disk write fails: commit() updates memory like the platform does, then reports failure. */
-    private static final class FailingDiskEditor implements SharedPreferences.Editor {
-
-        private final SharedPreferences.Editor delegate;
+    private static final class FailingDiskEditor extends LegacyItemCleanup.TrackingEditor {
 
         FailingDiskEditor(SharedPreferences.Editor delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public SharedPreferences.Editor putString(String key, String value) {
-            delegate.putString(key, value);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor putStringSet(String key, java.util.Set<String> values) {
-            delegate.putStringSet(key, values);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor putInt(String key, int value) {
-            delegate.putInt(key, value);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor putLong(String key, long value) {
-            delegate.putLong(key, value);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor putFloat(String key, float value) {
-            delegate.putFloat(key, value);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor putBoolean(String key, boolean value) {
-            delegate.putBoolean(key, value);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor remove(String key) {
-            delegate.remove(key);
-            return this;
-        }
-
-        @Override
-        public SharedPreferences.Editor clear() {
-            delegate.clear();
-            return this;
+            super(delegate);
         }
 
         @Override
         public boolean commit() {
-            delegate.commit();
+            super.commit();
             return false;
-        }
-
-        @Override
-        public void apply() {
-            delegate.apply();
         }
     }
 
@@ -770,7 +715,7 @@ public class LegacyItemCleanupTest {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
 
-        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("example.com-username", "u").putString("example.com-password", "p");
         LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
         LegacyItemCleanup.commitOrRestore(prefs, editor, before);
@@ -784,7 +729,7 @@ public class LegacyItemCleanupTest {
     public void plainCredentialWrite_failedCommitThrows() throws Exception {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
 
         LegacyItemCleanup.commitOrRestore(prefs, editor, before);
@@ -794,7 +739,7 @@ public class LegacyItemCleanupTest {
     public void plainCredentialWrite_failedCommitKeepsProtectedEntryReadable() {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("example.com-username", "u").putString("example.com-password", "p");
         LegacyItemCleanup.removeProtected(prefs, editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
 
@@ -824,7 +769,7 @@ public class LegacyItemCleanupTest {
             .putInt("secure_data_token_access_control", 1)
             .commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("data_token", "plain");
         LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_DATA);
 
@@ -846,7 +791,7 @@ public class LegacyItemCleanupTest {
     public void failedCommit_restoresPlainEntriesAndRemovesNewOnes() {
         prefs.edit().putString("data_token", "old-plain").putString("unrelated", "kept").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         // Protected write: payload, marker and metadata added, plain entry removed in the same edit.
         editor.putString("secure_data_token", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
@@ -873,7 +818,7 @@ public class LegacyItemCleanupTest {
     public void successfulCommit_keepsTheProtectedWrite() throws Exception {
         prefs.edit().putString("example.com-username", "u").putString("example.com-password", "p").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_example.com", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
         LegacyItemCleanup.removeCredentials(editor, "example.com");
@@ -889,7 +834,7 @@ public class LegacyItemCleanupTest {
     public void failedCommitAfterKeyReplacement_keepsTheCiphertextOfTheNewKey() {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("secure_example.com", "new-ciphertext");
         LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
 
@@ -910,7 +855,7 @@ public class LegacyItemCleanupTest {
     public void failedCommitWithTheSameKey_restoresTheEarlierCiphertext() {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("secure_example.com", "new-ciphertext");
 
         boolean threw = false;
@@ -928,7 +873,7 @@ public class LegacyItemCleanupTest {
     public void successfulCommitAfterKeyReplacement_keepsTheNewCiphertext() throws Exception {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_example.com", "new-ciphertext");
 
         LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
@@ -942,7 +887,7 @@ public class LegacyItemCleanupTest {
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
         // The key was generated for this write, but no protected value existed before it.
         assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "example.com", true));
-        SharedPreferences.Editor editor = new FailingDiskEditor(prefs.edit());
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("secure_example.com", "new-ciphertext");
         LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
         LegacyItemCleanup.removeCredentials(editor, "example.com");
@@ -987,6 +932,58 @@ public class LegacyItemCleanupTest {
         assertEquals(2, prefs.getInt("secure_example.com_access_control", -1));
         assertEquals(0, prefs.getInt("secure_example.com_validity", -1));
         assertTrue(LegacyItemCleanup.isKeyAliasRetained(prefs, "example.com"));
+    }
+
+    @Test
+    public void failedCommit_doesNotRollBackAnotherOperationsSave() {
+        prefs.edit().putString("data_token", "old-plain").commit();
+        java.util.Map<String, ?> plainBefore = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor plainEdit = new FailingDiskEditor(prefs.edit());
+        plainEdit.putString("data_token", "new-plain");
+
+        // Another write commits successfully after the plain edit took its snapshot.
+        SharedPreferences.Editor other = prefs.edit();
+        other.putString("secure_other.com", "other-ciphertext");
+        LegacyItemCleanup.markOwner(other, "other.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+        other.commit();
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitOrRestore(prefs, plainEdit, plainBefore);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("old-plain", prefs.getString("data_token", null));
+        assertEquals("other-ciphertext", prefs.getString("secure_other.com", null));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "other.com", LegacyItemCleanup.OWNER_CREDENTIALS));
+    }
+
+    @Test
+    public void failedCommitAfterAsymmetricKeyReplacement_keepsTheNewPayloadInMemory() {
+        prefs
+            .edit()
+            .putString("secure_data_token", "old-ciphertext")
+            .putInt("secure_data_token_access_control", 1)
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_data_token", "new-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.putInt("secure_data_token_access_control", 2);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("new-ciphertext", prefs.getString("secure_data_token", null));
+        assertEquals(2, prefs.getInt("secure_data_token_access_control", -1));
     }
 
     @Test

@@ -109,9 +109,26 @@ enum KeychainItemOwner {
     /// replaces. What marks a staged copy is its tag (stagedDataTag or stagedCredentialsTag), so an app key or
     /// username that ends with the suffix is still treated as a regular item.
     static let stagedSuffix = "\u{1F}capgo-staged"
+    private static let stagedAccountPrefix = "\u{1F}capgo-staged\u{1F}"
 
+    /// Staging account for new writes. A prefix form so a public key named like the old suffix account stays separate.
     static func stagedAccount(_ account: String) -> String {
+        return stagedAccountPrefix + account
+    }
+
+    /// Staging account used by earlier releases of this plugin (suffix form).
+    static func legacyStagedAccount(_ account: String) -> String {
         return account + stagedSuffix
+    }
+
+    /// Accounts that may hold a staged copy of the given canonical account, newest format first.
+    static func stagedAccounts(for canonical: String) -> [String] {
+        let modern = stagedAccount(canonical)
+        let legacy = legacyStagedAccount(canonical)
+        if modern == legacy {
+            return [modern]
+        }
+        return [modern, legacy]
     }
 
     /// True for a staged credential copy, from its tag.
@@ -123,8 +140,14 @@ enum KeychainItemOwner {
     /// reports its account unchanged, even when the name ends with the suffix.
     static func publicAccount(attributes: [String: Any]) -> String? {
         guard let account = attributes[kSecAttrAccount as String] as? String else { return nil }
-        guard isStagedCredential(attributes: attributes), account.hasSuffix(stagedSuffix) else { return account }
-        return String(account.dropLast(stagedSuffix.count))
+        guard isStagedCredential(attributes: attributes) else { return account }
+        if account.hasPrefix(stagedAccountPrefix) {
+            return String(account.dropFirst(stagedAccountPrefix.count))
+        }
+        if account.hasSuffix(stagedSuffix) {
+            return String(account.dropLast(stagedSuffix.count))
+        }
+        return account
     }
 
     /// The account a protected credential read should use among the items stored under a service.

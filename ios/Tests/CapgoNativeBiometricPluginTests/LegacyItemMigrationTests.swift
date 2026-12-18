@@ -91,7 +91,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     // Occupied slot: the new value is stored as a staged copy before anything is removed.
 
     private let occupiedSuccess = [
-        "add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "addToSlot", "removeStaged"
+        "add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "addToSlot", "removeStaged"
     ]
 
     func testOccupiedSlotIsReplacedOnlyAfterTheNewValueIsStaged() {
@@ -121,7 +121,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testOccupiedSlotIsKeptWhenPlainRemovalFails() {
         let result = runReplace(add: .slotOccupied, failAt: "deleteLegacy")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "removeStaged"])
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "removeStaged"])
     }
 
     func testOccupiedSlotIsKeptWhenItsRemovalFails() {
@@ -129,8 +129,59 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "removeStaged"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "removeStaged"]
         )
+    }
+
+    func testFailedAddedProtectedRollbackIsReported() {
+        struct RollbackFail: Error {}
+        var removeAddedCalled = false
+        do {
+            try LegacyItemMigration.replaceLegacy(
+                addProtected: { .added },
+                removeAddedProtected: {
+                    removeAddedCalled = true
+                    throw RollbackFail()
+                },
+                deleteLegacy: { throw StepError() },
+                supersededProtected: { _ in [] },
+                deleteSuperseded: { _ in },
+                addStaged: {},
+                removeStaged: {},
+                deleteOccupiedSlot: {},
+                addToSlot: {}
+            )
+            XCTFail("expected throw")
+        } catch let error as LegacyItemMigration.ProtectedWriteRollbackFailed {
+            XCTAssertTrue(error.cleanupError is StepError)
+            XCTAssertTrue(error.rollbackError is RollbackFail)
+            XCTAssertTrue(removeAddedCalled)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+
+    func testFailedStagedRollbackIsReportedOnOccupiedSlotPath() {
+        struct RollbackFail: Error {}
+        do {
+            try LegacyItemMigration.replaceLegacy(
+                addProtected: { .slotOccupied },
+                removeAddedProtected: {},
+                deleteLegacy: { throw StepError() },
+                supersededProtected: { _ in [] },
+                deleteSuperseded: { _ in },
+                addStaged: {},
+                removeStaged: { throw RollbackFail() },
+                deleteOccupiedSlot: {},
+                addToSlot: {}
+            )
+            XCTFail("expected throw")
+        } catch let error as LegacyItemMigration.ProtectedWriteRollbackFailed {
+            XCTAssertTrue(error.cleanupError is StepError)
+            XCTAssertTrue(error.rollbackError is RollbackFail)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
     }
 
     func testFailedMoveToSlotKeepsTheStagedCopyAsTheStoredValue() {
@@ -228,6 +279,13 @@ final class LegacyItemMigrationTests: XCTestCase {
             deleteLegacy: { throw StepError() }
         )
         XCTAssertTrue(mustFail)
+    }
+
+    func testStagedAccountUsesAPrefixPublicKeysCannotOccupy() {
+        let canonical = "token"
+        let otherKey = canonical + KeychainItemOwner.stagedSuffix
+        XCTAssertNotEqual(KeychainItemOwner.stagedAccount(canonical), otherKey)
+        XCTAssertNotEqual(KeychainItemOwner.stagedAccount(canonical), KeychainItemOwner.legacyStagedAccount(canonical))
     }
 
     func testDataServiceNamesAreReservedForCredentialCleanup() throws {
@@ -1163,6 +1221,16 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     // Partial protected cleanup keeps the plain write and reports it.
+
+    func testPartialCleanupKeepsPlainDataOnRead() throws {
+        try plugin.storeDataInKeychain("new", dataKey)
+        let staged = KeychainItemOwner.stagedAccount(dataAccount(dataKey))
+        addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
+        deleteRow(service: secureDataService, account: dataAccount(dataKey))
+
+        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertTrue(plugin.checkDataExist(dataKey))
+    }
 
     func testPartialProtectedCleanupKeepsThePlainWrite() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "old", password: "old-pw"), server)

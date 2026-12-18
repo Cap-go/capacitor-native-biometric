@@ -463,12 +463,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         context: LAContext,
         afterSelection: (() -> Void)?
     ) -> (status: OSStatus, value: String?) {
-        let staged = KeychainItemOwner.stagedAccount(dataAccount(key))
-        let stagedLookup = slotAttributes(service: secureDataService, account: staged)
-        let stagedOwned = stagedLookup.status == errSecSuccess
-            && KeychainItemOwner.isTagged(attributes: stagedLookup.attributes ?? [:], tag: KeychainItemOwner.stagedDataTag)
+        var stagedAccountToRead: String?
+        for staged in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
+            let stagedLookup = slotAttributes(service: secureDataService, account: staged)
+            if stagedLookup.status == errSecSuccess,
+               KeychainItemOwner.isTagged(attributes: stagedLookup.attributes ?? [:], tag: KeychainItemOwner.stagedDataTag) {
+                stagedAccountToRead = staged
+                break
+            }
+        }
         afterSelection?()
-        if stagedOwned {
+        if let staged = stagedAccountToRead {
             let read = readProtectedValue(account: staged, tag: KeychainItemOwner.stagedDataTag, context: context)
             if read.status != errSecItemNotFound { return read }
         }
@@ -765,15 +770,19 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 // A staged copy left by an earlier write is superseded by the new value at the slot. Only a row with
                 // the staged data tag is one: a credential or the data of another key at that account is left alone.
                 guard !stagedInUse else { return [] }
-                let lookup = self.slotAttributes(service: self.secureDataService, account: staged)
-                switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes, staged: true) {
-                case .removable:
-                    return [staged]
-                case .absent, .kept:
-                    return []
-                case .unknown(let status):
-                    throw KeychainError.unhandledError(status: status)
+                var superseded: [String] = []
+                for stagedAccount in KeychainItemOwner.stagedAccounts(for: slot) {
+                    let lookup = self.slotAttributes(service: self.secureDataService, account: stagedAccount)
+                    switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes, staged: true) {
+                    case .removable:
+                        superseded.append(stagedAccount)
+                    case .absent, .kept:
+                        break
+                    case .unknown(let status):
+                        throw KeychainError.unhandledError(status: status)
+                    }
                 }
+                return superseded
             },
             deleteSuperseded: { _ in try self.deleteProtectedDataItem(account: staged, staged: true) },
             addStaged: {
@@ -820,9 +829,30 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     func removeLegacyDataIfProtected(_ key: String) -> Bool {
         return LegacyItemMigration.removeLegacyIfProtected(
-            protectedExists: { self.checkOwnedProtectedDataExist(key) },
+            protectedExists: { self.shouldRejectPlainDataReadBecauseProtectedExists(key) },
             deleteLegacy: { try? self.deleteDataFromKeychain(key) }
         )
+    }
+
+    /// True when a protected data copy blocks a plain read. Keeps the plain copy when only a staged protected copy
+    /// remains after a partial protected cleanup left the newest plain value in place.
+    private func shouldRejectPlainDataReadBecauseProtectedExists(_ key: String) -> Bool {
+        guard checkOwnedProtectedDataExist(key) else { return false }
+        if checkDataExist(key) && plainDataWaitsForProtectedCleanupCompletion(key) {
+            return false
+        }
+        return true
+    }
+
+    private func plainDataWaitsForProtectedCleanupCompletion(_ key: String) -> Bool {
+        let slot = dataAccount(key)
+        let canonical = slotAttributes(service: secureDataService, account: slot)
+        if canonical.status == errSecSuccess,
+           let attributes = canonical.attributes,
+           KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.dataTag) {
+            return false
+        }
+        return stagedProtectedDataExists(key)
     }
 
     /// Removes the protected data item of a key, and its staged copy. Only items positively written as data are
@@ -839,11 +869,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             } else {
                 removed = try deleteTaggedProtectedDataItem(account: dataAccount(key), tag: KeychainItemOwner.dataTag)
             }
-            let stagedRemoved = try deleteTaggedProtectedDataItem(
-                account: KeychainItemOwner.stagedAccount(dataAccount(key)),
-                tag: KeychainItemOwner.stagedDataTag
-            )
-            removed = removed || stagedRemoved
+            for stagedAccount in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
+                let stagedRemoved = try deleteTaggedProtectedDataItem(account: stagedAccount, tag: KeychainItemOwner.stagedDataTag)
+                removed = removed || stagedRemoved
+            }
         } catch {
             // The first item is gone and cannot be restored, so the caller must not report a clean rollback.
             throw removed ? LegacyItemMigration.PartialCleanup(underlying: error) : error
@@ -889,12 +918,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// A staged copy of the key's data, known by its staged data tag.
     private func stagedProtectedDataExists(_ key: String) -> Bool {
-        return KeychainExistenceCheck.protectedItemExists(
-            service: secureDataService,
-            account: KeychainItemOwner.stagedAccount(dataAccount(key)),
-            generic: KeychainItemOwner.stagedDataTag,
-            returnAttributes: true
-        )
+        for account in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
+            if KeychainExistenceCheck.protectedItemExists(
+                service: secureDataService,
+                account: account,
+                generic: KeychainItemOwner.stagedDataTag,
+                returnAttributes: true
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /// True only for protected data positively written as data. Credentials stored under the same service and
@@ -915,10 +949,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         var obj = JSObject()
-        // A failed lookup counts as saved, as KeychainExistenceCheck does for items that need user interaction.
-        let protectedSaved = (try? checkProtectedCredentialsExist(server, includeAmbiguous: true)) ?? true
-        obj["isSaved"] = checkCredentialsExist(server) || protectedSaved
-        call.resolve(obj)
+        if checkCredentialsExist(server) {
+            obj["isSaved"] = true
+            call.resolve(obj)
+            return
+        }
+        do {
+            obj["isSaved"] = try checkProtectedCredentialsExist(server, includeAmbiguous: true)
+            call.resolve(obj)
+        } catch {
+            call.reject("Failed to check whether credentials are saved", nil, error)
+        }
     }
 
     func checkCredentialsExist(_ server: String) -> Bool {
@@ -1043,28 +1084,32 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     try self.storeProtectedCredentials(credentials, server, accessControl)
                     return .added
                 } catch KeychainError.duplicateItem {
-                    // Data of any kind (a data item, or a staged data copy that may be the only copy) is never replaced.
-                    let slotHoldsData = [KeychainItemOwner.dataTag, KeychainItemOwner.stagedDataTag].contains { tag in
-                        KeychainExistenceCheck.protectedItemExists(service: server, account: credentials.username, generic: tag)
-                    }
-                    guard !slotHoldsData else { throw KeychainError.duplicateItem }
-                    // The same service and account can hold plain data. Under the data service name, an untagged row
-                    // stored with default accessibility is data of an older version and is never replaced, and a lookup
-                    // that cannot tell what is stored fails the write before anything is staged or removed.
-                    if self.isReservedKeychainService(server) {
-                        let slot = self.slotAttributes(service: server, account: credentials.username)
-                        if server == self.dataService {
-                            switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: slot.status, attributes: slot.attributes) {
-                            case .removable:
-                                throw KeychainError.duplicateItem
-                            case .unknown(let status):
-                                throw KeychainError.unhandledError(status: status)
-                            case .kept, .absent:
-                                break
-                            }
-                        } else if slot.status != errSecSuccess && slot.status != errSecItemNotFound {
-                            throw KeychainError.unhandledError(status: slot.status)
+                    let slot = self.slotAttributes(service: server, account: credentials.username)
+                    if self.isReservedKeychainService(server) && server == self.secureDataService {
+                        switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: slot.status, attributes: slot.attributes) {
+                        case .kept:
+                            throw KeychainError.duplicateItem
+                        case .unknown(let status):
+                            throw KeychainError.unhandledError(status: status)
+                        case .absent, .removable:
+                            break
                         }
+                    } else if self.isReservedKeychainService(server) && server == self.dataService {
+                        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: slot.status, attributes: slot.attributes) {
+                        case .removable:
+                            throw KeychainError.duplicateItem
+                        case .unknown(let status):
+                            throw KeychainError.unhandledError(status: status)
+                        case .kept, .absent:
+                            break
+                        }
+                    } else if slot.status == errSecSuccess, let attributes = slot.attributes {
+                        if KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.dataTag)
+                            || KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.stagedDataTag) {
+                            throw KeychainError.duplicateItem
+                        }
+                    } else if slot.status != errSecSuccess && slot.status != errSecItemNotFound {
+                        throw KeychainError.unhandledError(status: slot.status)
                     }
                     // Reads prefer a staged copy of this username, so the item at the slot is shadowed by it and may be
                     // replaced without staging again, keeping the last stored value readable until the new one is stored.

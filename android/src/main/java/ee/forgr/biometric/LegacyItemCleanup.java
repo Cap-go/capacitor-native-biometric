@@ -156,45 +156,161 @@ final class LegacyItemCleanup {
     }
 
     /**
+     * Editor wrapper that records which keys each edit touches, so a failed commit only undoes that edit.
+     */
+    static class TrackingEditor implements SharedPreferences.Editor {
+
+        private final SharedPreferences.Editor delegate;
+        private final java.util.Set<String> mutatedKeys = new java.util.HashSet<>();
+
+        TrackingEditor(SharedPreferences.Editor delegate) {
+            this.delegate = delegate;
+        }
+
+        java.util.Set<String> mutatedKeys() {
+            return mutatedKeys;
+        }
+
+        private void touch(String key) {
+            if (key != null) {
+                mutatedKeys.add(key);
+            }
+        }
+
+        @Override
+        public TrackingEditor putString(String key, String value) {
+            touch(key);
+            delegate.putString(key, value);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor putStringSet(String key, java.util.Set<String> values) {
+            touch(key);
+            delegate.putStringSet(key, values);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor putInt(String key, int value) {
+            touch(key);
+            delegate.putInt(key, value);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor putLong(String key, long value) {
+            touch(key);
+            delegate.putLong(key, value);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor putFloat(String key, float value) {
+            touch(key);
+            delegate.putFloat(key, value);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor putBoolean(String key, boolean value) {
+            touch(key);
+            delegate.putBoolean(key, value);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor remove(String key) {
+            touch(key);
+            delegate.remove(key);
+            return this;
+        }
+
+        @Override
+        public TrackingEditor clear() {
+            mutatedKeys.add("*clear*");
+            delegate.clear();
+            return this;
+        }
+
+        @Override
+        public boolean commit() {
+            return delegate.commit();
+        }
+
+        @Override
+        public void apply() {
+            delegate.apply();
+        }
+    }
+
+    static TrackingEditor trackEdit(SharedPreferences prefs) {
+        return new TrackingEditor(prefs.edit());
+    }
+
+    private static void putRestoredValue(SharedPreferences.Editor restore, String key, Object value) {
+        if (value instanceof String) {
+            restore.putString(key, (String) value);
+        } else if (value instanceof Integer) {
+            restore.putInt(key, (Integer) value);
+        } else if (value instanceof Long) {
+            restore.putLong(key, (Long) value);
+        } else if (value instanceof Boolean) {
+            restore.putBoolean(key, (Boolean) value);
+        } else if (value instanceof Float) {
+            restore.putFloat(key, (Float) value);
+        } else if (value instanceof java.util.Set) {
+            @SuppressWarnings("unchecked")
+            java.util.Set<String> set = (java.util.Set<String>) value;
+            restore.putStringSet(key, set);
+        }
+    }
+
+    private static void restoreFailedEdit(
+        SharedPreferences prefs,
+        java.util.Set<String> mutatedKeys,
+        java.util.Map<String, ?> before,
+        java.util.Map<String, ?> after
+    ) {
+        if (mutatedKeys.contains("*clear*")) {
+            SharedPreferences.Editor restore = prefs.edit();
+            restore.clear();
+            for (java.util.Map.Entry<String, ?> entry : before.entrySet()) {
+                putRestoredValue(restore, entry.getKey(), entry.getValue());
+            }
+            restore.apply();
+            return;
+        }
+        SharedPreferences.Editor restore = prefs.edit();
+        for (String name : mutatedKeys) {
+            boolean wasInBefore = before.containsKey(name);
+            Object beforeValue = before.get(name);
+            Object afterValue = after.get(name);
+            if (!wasInBefore) {
+                if (after.containsKey(name)) {
+                    restore.remove(name);
+                }
+            } else if (afterValue == null || !java.util.Objects.equals(beforeValue, afterValue)) {
+                putRestoredValue(restore, name, beforeValue);
+            }
+        }
+        restore.apply();
+    }
+
+    /**
      * Commits an edit and reports success only once it is on disk. Callers delete Keystore keys and report success
      * only after this returns. commit() updates the in-memory preferences even when the disk write fails, so on
-     * failure every entry that differs from the snapshot is put back in memory (or removed when it was absent) and an
-     * IOException is thrown: the call is rejected and the stored values stay as they were before it.
+     * failure only the keys this editor changed are put back in memory and an IOException is thrown: the call is
+     * rejected, concurrent saves are left alone, and the stored values stay as they were before the call.
      */
-    static void commitOrRestore(SharedPreferences prefs, SharedPreferences.Editor editor, java.util.Map<String, ?> before)
+    static void commitOrRestore(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before)
         throws java.io.IOException {
+        java.util.Set<String> mutatedKeys = new java.util.HashSet<>(editor.mutatedKeys());
         if (editor.commit()) {
             return;
         }
         java.util.Map<String, ?> after = prefs.getAll();
-        SharedPreferences.Editor restore = prefs.edit();
-        for (String name : after.keySet()) {
-            if (!before.containsKey(name)) {
-                restore.remove(name);
-            }
-        }
-        for (java.util.Map.Entry<String, ?> entry : before.entrySet()) {
-            Object value = entry.getValue();
-            if (value == null || value.equals(after.get(entry.getKey()))) {
-                continue;
-            }
-            if (value instanceof String) {
-                restore.putString(entry.getKey(), (String) value);
-            } else if (value instanceof Integer) {
-                restore.putInt(entry.getKey(), (Integer) value);
-            } else if (value instanceof Long) {
-                restore.putLong(entry.getKey(), (Long) value);
-            } else if (value instanceof Boolean) {
-                restore.putBoolean(entry.getKey(), (Boolean) value);
-            } else if (value instanceof Float) {
-                restore.putFloat(entry.getKey(), (Float) value);
-            } else if (value instanceof java.util.Set) {
-                @SuppressWarnings("unchecked")
-                java.util.Set<String> set = (java.util.Set<String>) value;
-                restore.putStringSet(entry.getKey(), set);
-            }
-        }
-        restore.apply();
+        restoreFailedEdit(prefs, mutatedKeys, before, after);
         throw new java.io.IOException("Failed to persist the change");
     }
 
@@ -214,12 +330,8 @@ final class LegacyItemCleanup {
      * decrypted again. A failed commit then keeps the new ciphertext in memory, paired with the new key (the next
      * successful write puts it on disk), and still throws so the call is rejected.
      */
-    static void commitPairedWithKey(
-        SharedPreferences prefs,
-        SharedPreferences.Editor editor,
-        java.util.Map<String, ?> before,
-        boolean keyReplaced
-    ) throws java.io.IOException {
+    static void commitPairedWithKey(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before, boolean keyReplaced)
+        throws java.io.IOException {
         if (!keyReplaced) {
             commitOrRestore(prefs, editor, before);
             return;

@@ -204,7 +204,7 @@ final class KeychainItemOwnerTests: XCTestCase {
     }
 
     func testCredentialReadDoesNotTreatAnUntaggedSuffixedUsernameAsAStagedCopy() {
-        let literal = KeychainItemOwner.stagedAccount("user")
+        let literal = KeychainItemOwner.legacyStagedAccount("user")
         XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: [item("user"), item(literal)], reserved: false), "user")
     }
 
