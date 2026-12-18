@@ -1224,9 +1224,9 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testPartialCleanupKeepsPlainDataOnRead() throws {
         try plugin.storeDataInKeychain("new", dataKey)
-        let staged = KeychainItemOwner.stagedAccount(dataAccount(dataKey))
+        let staged = KeychainItemOwner.stagedAccount(dataKey)
         addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
-        deleteRow(service: secureDataService, account: dataAccount(dataKey))
+        deleteRow(service: secureDataService, account: dataKey)
 
         XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
