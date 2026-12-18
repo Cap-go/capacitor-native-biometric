@@ -189,7 +189,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertFalse(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "addToSlot"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "addToSlot"]
         )
     }
 
