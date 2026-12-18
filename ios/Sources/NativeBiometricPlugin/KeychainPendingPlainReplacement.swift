@@ -40,7 +40,7 @@ enum KeychainPendingPlainReplacement {
         }
     }
 
-    fileprivate static let credentialsUsernameTag = Data("capgo.pending-plain.credentials.username".utf8)
+    static let credentialsUsernameTag = Data("capgo.pending-plain.credentials.username".utf8)
 
     /// True when the keychain item is a pending plain-replacement marker, not a credential payload.
     static func isMarkerItem(attributes: [String: Any]) -> Bool {
