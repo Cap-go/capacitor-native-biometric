@@ -357,13 +357,26 @@ final class LegacyItemCleanup {
     private static boolean hasCredentialSiblingInSnapshot(java.util.Map<String, ?> snapshot, String secureName) {
         if (secureName.endsWith(USERNAME_SUFFIX)) {
             String base = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
-            return snapshot.get(credentialPasswordKey(base)) instanceof String;
+            String serverKey = base.startsWith(SECURE_PREFIX) ? base.substring(SECURE_PREFIX.length()) : base;
+            if (recordedOwner(snapshot, serverKey) == OWNER_DATA) {
+                return false;
+            }
+            return snapshot.get(credentialPasswordKey(serverKey)) instanceof String;
         }
         if (secureName.endsWith(PASSWORD_SUFFIX)) {
             String base = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
-            return snapshot.get(credentialUsernameKey(base)) instanceof String;
+            String serverKey = base.startsWith(SECURE_PREFIX) ? base.substring(SECURE_PREFIX.length()) : base;
+            if (recordedOwner(snapshot, serverKey) == OWNER_DATA) {
+                return false;
+            }
+            return snapshot.get(credentialUsernameKey(serverKey)) instanceof String;
         }
         return false;
+    }
+
+    private static Integer recordedOwner(java.util.Map<String, ?> snapshot, String key) {
+        Object recorded = snapshot.get(ownerKey(key));
+        return recorded instanceof Integer ? (Integer) recorded : null;
     }
 
     /**

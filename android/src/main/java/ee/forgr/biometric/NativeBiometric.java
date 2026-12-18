@@ -600,15 +600,9 @@ public class NativeBiometric extends Plugin {
                 LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
                 LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-                try {
-                    getKeyStore().deleteEntry(KEY_ALIAS);
-                } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                    // Ignore, may not exist
-                }
-                try {
-                    getKeyStore().deleteEntry("NativeBiometricSecure_" + KEY_ALIAS);
-                } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                    // Ignore, may not exist
+                if (!deleteKeystoreAliasesIfPresent(KEY_ALIAS, "NativeBiometricSecure_" + KEY_ALIAS)) {
+                    call.reject("Preferences were removed but the Keystore key could not be deleted");
+                    return;
                 }
 
                 call.resolve();
@@ -850,15 +844,9 @@ public class NativeBiometric extends Plugin {
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-            try {
-                getKeyStore().deleteEntry(keyAlias);
-            } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                // Ignore, may not exist
-            }
-            try {
-                getKeyStore().deleteEntry("NativeBiometricSecure_" + storageKey);
-            } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException e) {
-                // Ignore, may not exist
+            if (!deleteKeystoreAliasesIfPresent(keyAlias, "NativeBiometricSecure_" + storageKey)) {
+                call.reject("Preferences were removed but the Keystore key could not be deleted");
+                return;
             }
             AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
 
@@ -1053,6 +1041,23 @@ public class NativeBiometric extends Plugin {
             keyStore.load(null);
         }
         return keyStore;
+    }
+
+    private boolean deleteKeystoreAliasesIfPresent(String... aliases) {
+        boolean removedAll = true;
+        for (String alias : aliases) {
+            if (alias == null) {
+                continue;
+            }
+            try {
+                if (getKeyStore().containsAlias(alias)) {
+                    getKeyStore().deleteEntry(alias);
+                }
+            } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | IOException e) {
+                removedAll = false;
+            }
+        }
+        return removedAll;
     }
 
     private Key getAESKey(String KEY_ALIAS)

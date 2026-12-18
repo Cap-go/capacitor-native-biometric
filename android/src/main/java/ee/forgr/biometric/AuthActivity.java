@@ -54,6 +54,7 @@ public class AuthActivity extends AppCompatActivity {
     private boolean credentialKeyGenerated;
     private CredentialRegenerationBackup credentialRegenerationBackup;
     private boolean credentialKeyRegenerationPrepared;
+    private boolean credentialKeyRegeneratedForEncrypt;
     private boolean credentialEncryptPersisted;
     private int maxAttempts;
     private int counter = 0;
@@ -438,8 +439,6 @@ public class AuthActivity extends AppCompatActivity {
                 )
             ) {
                 recoverCredentialKeyFromLegacyScheme(server, ks);
-            } else if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ks)) {
-                return (SecretKey) ks.getKey(alias, null);
             } else {
                 return (SecretKey) ks.getKey(alias, null);
             }
@@ -590,12 +589,20 @@ public class AuthActivity extends AppCompatActivity {
         }
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
         credentialRegenerationBackup = CredentialRegenerationBackup.capture(prefs, server);
+        credentialKeyRegenerationPrepared = true;
+    }
+
+    private void ensureCredentialKeyRegeneratedForEncrypt(String server, int accessControl, int authValidityDuration)
+        throws GeneralSecurityException, IOException {
+        if (!credentialKeyRegenerationPrepared || credentialKeyRegeneratedForEncrypt) {
+            return;
+        }
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         deleteCredentialKey(ks, server);
         credentialKeyGenerated = true;
-        credentialKeyRegenerationPrepared = true;
         createNewCredentialKey(server, accessControl, authValidityDuration);
+        credentialKeyRegeneratedForEncrypt = true;
     }
 
     private BiometricPrompt.CryptoObject createCredentialEncryptCryptoObject() {
@@ -604,6 +611,7 @@ public class AuthActivity extends AppCompatActivity {
             int accessControl = getIntent().getIntExtra("accessControl", 2);
             SecretKey key;
             prepareCredentialKeyRegenerationForEncrypt(server, accessControl, authValidityDuration);
+            ensureCredentialKeyRegeneratedForEncrypt(server, accessControl, authValidityDuration);
             key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
             Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
             try {
@@ -634,7 +642,11 @@ public class AuthActivity extends AppCompatActivity {
             key = buildCredentialKey(alias, invalidatedByEnrollment, authValidityDuration);
         } catch (ProviderException e) {
             if (invalidatedByEnrollment) {
-                key = buildCredentialKey(alias, false, authValidityDuration);
+                try {
+                    key = buildCredentialKey(alias, false, authValidityDuration);
+                } catch (ProviderException retryError) {
+                    throw new GeneralSecurityException("Keystore key generation failed", retryError);
+                }
             } else {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
@@ -648,25 +660,32 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private void restoreCredentialKeyAfterFailedRegeneration(String server) {
-        if (server == null || !credentialKeyRegenerationPrepared || credentialEncryptPersisted) {
+        if (server == null || credentialEncryptPersisted) {
             return;
         }
-        if (credentialRegenerationBackup == null || !credentialRegenerationBackup.hasRecoverableCiphertext()) {
-            credentialKeyRegenerationPrepared = false;
-            credentialKeyGenerated = false;
-            credentialRegenerationBackup = null;
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        if (!credentialKeyRegenerationPrepared && !credentialKeyRegeneratedForEncrypt) {
             return;
         }
         try {
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            deleteCredentialKey(ks, server);
-            credentialRegenerationBackup.restorePreferences(getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE), server);
-            createNewCredentialKey(server, credentialRegenerationBackup.accessControl, credentialRegenerationBackup.validityDuration);
+            if (credentialKeyRegeneratedForEncrypt) {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                deleteCredentialKey(ks, server);
+            }
+            if (
+                credentialRegenerationBackup != null &&
+                credentialRegenerationBackup.hasRecoverableCiphertext() &&
+                credentialRegenerationBackup.canRestorePreferences(prefs, server)
+            ) {
+                credentialRegenerationBackup.restorePreferences(prefs, server);
+                createNewCredentialKey(server, credentialRegenerationBackup.accessControl, credentialRegenerationBackup.validityDuration);
+            }
         } catch (GeneralSecurityException | IOException ignored) {
-            // Best effort: preferences are restored even when key recreation fails.
+            // Best effort recovery only.
         } finally {
             credentialKeyRegenerationPrepared = false;
+            credentialKeyRegeneratedForEncrypt = false;
             credentialKeyGenerated = false;
             credentialRegenerationBackup = null;
         }
@@ -815,6 +834,7 @@ public class AuthActivity extends AppCompatActivity {
 
             credentialEncryptPersisted = true;
             credentialKeyRegenerationPrepared = false;
+            credentialKeyRegeneratedForEncrypt = false;
             credentialRegenerationBackup = null;
             finishActivity();
         } catch (Exception e) {
@@ -921,6 +941,7 @@ public class AuthActivity extends AppCompatActivity {
                 String server = getIntent().getStringExtra("server");
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
                 prepareCredentialKeyRegenerationForEncrypt(server, accessControl, authValidityDuration);
+                ensureCredentialKeyRegeneratedForEncrypt(server, accessControl, authValidityDuration);
                 Cipher cipher = createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
                 encryptAndStoreCredentials(cipher);
             } else {

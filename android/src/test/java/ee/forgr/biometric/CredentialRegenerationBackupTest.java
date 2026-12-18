@@ -51,4 +51,19 @@ public class CredentialRegenerationBackupTest {
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
         assertFalse(backup.hasRecoverableCiphertext());
     }
+
+    @Test
+    public void canRestorePreferences_isFalseAfterPlainCredentialsSave() {
+        prefs.edit().putString("secure_example.com", "old").commit();
+        CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
+        prefs.edit().remove("secure_example.com").putString("example.com-username", "u").putString("example.com-password", "p").commit();
+        assertFalse(backup.canRestorePreferences(prefs, "example.com"));
+    }
+
+    @Test
+    public void canRestorePreferences_isTrueWhileCiphertextMatchesBackup() {
+        prefs.edit().putString("secure_example.com", "old").commit();
+        CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
+        assertTrue(backup.canRestorePreferences(prefs, "example.com"));
+    }
 }

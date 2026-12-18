@@ -919,6 +919,18 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void replacedKey_overDataOwnedDashUsernamePayload_isNotTreatedAsCredentialSibling() {
+        prefs
+            .edit()
+            .putString("secure_data_token-username", "plain")
+            .putString("data_token-password", "other")
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "data_token-username", true));
+    }
+
+    @Test
     public void plainWrite_keepsTheKeyConfigurationWhileAnotherServersPlainCredentialsUseTheAlias() {
         storeProtectedCredentials();
         // Plain credentials of server NativeBiometricSecure_example.com use the Keystore alias of example.com's protected key.

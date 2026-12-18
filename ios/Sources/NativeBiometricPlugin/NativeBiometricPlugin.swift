@@ -330,6 +330,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try deleteCredentialsFromKeychain(server)
             // An explicit delete for this server also removes untagged protected items of older versions.
             try deleteProtectedCredentials(server, includeAmbiguous: true)
+            try clearPendingPlainCredentialsMarkerAfterReplacement(server)
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -527,6 +528,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             try deleteDataFromKeychain(key)
             try deleteProtectedData(key, includingUntagged: true)
+            try clearPendingPlainDataMarkerAfterReplacement(dataAccount(key))
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -560,10 +562,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return { try self.deleteDataFromKeychain(key) }
             },
             deleteProtected: {
-                var markedPartialPlain = false
-                if self.checkOwnedProtectedDataExist(key) {
+                let logicalAccount = self.dataAccount(key)
+                let hadMarker = KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data)
+                var createdMarker = false
+                if self.checkOwnedProtectedDataExist(key) && !hadMarker {
                     try self.markPendingPlainDataReplacement(key)
-                    markedPartialPlain = true
+                    createdMarker = true
                 }
                 do {
                     if let deleteProtected {
@@ -571,14 +575,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     } else {
                         try self.deleteProtectedData(key)
                     }
-                    if markedPartialPlain {
-                        KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
-                    }
+                    try self.clearPendingPlainDataMarkerAfterReplacement(logicalAccount)
                 } catch let partial as LegacyItemMigration.PartialCleanup {
                     throw partial
                 } catch {
-                    if markedPartialPlain {
-                        KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
+                    if createdMarker {
+                        KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
                     }
                     throw error
                 }
@@ -592,6 +594,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func markPendingPlainCredentialReplacement(_ server: String) throws {
         try KeychainPendingPlainReplacement.mark(account: server, kind: .credentials)
+    }
+
+    private func clearPendingPlainDataMarkerAfterReplacement(_ logicalAccount: String) throws {
+        guard KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data) else { return }
+        KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
+        if KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data) {
+            throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
+        }
+    }
+
+    private func clearPendingPlainCredentialsMarkerAfterReplacement(_ server: String) throws {
+        guard KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) else { return }
+        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+        if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) {
+            throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
+        }
     }
 
     /// The plain data value of a key, read only when the slot holds plain data, so no prompt is shown. nil when there
@@ -1142,7 +1160,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             break
                         }
                     } else if slot.status == errSecSuccess, let attributes = slot.attributes {
-                        if KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.dataTag)
+                        if KeychainPendingPlainReplacement.isMarkerItem(attributes: attributes)
+                            || KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.dataTag)
                             || KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.stagedDataTag) {
                             throw KeychainError.duplicateItem
                         }
@@ -1295,10 +1314,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return { try self.deleteCredentialRow(server, username) }
             },
             deleteProtected: {
-                var markedPartialPlain = false
-                if try self.checkProtectedCredentialsExist(server) {
+                let hadMarker = KeychainPendingPlainReplacement.exists(account: server, kind: .credentials)
+                var createdMarker = false
+                if try self.checkProtectedCredentialsExist(server) && !hadMarker {
                     try self.markPendingPlainCredentialReplacement(server)
-                    markedPartialPlain = true
+                    createdMarker = true
                 }
                 do {
                     if let deleteProtected {
@@ -1306,13 +1326,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     } else {
                         try self.removeProtectedCredentialsReplacedByPlainWrite(server)
                     }
-                    if markedPartialPlain {
-                        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
-                    }
+                    try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
                 } catch let partial as LegacyItemMigration.PartialCleanup {
                     throw partial
                 } catch {
-                    if markedPartialPlain {
+                    if createdMarker {
                         KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
                     }
                     throw error

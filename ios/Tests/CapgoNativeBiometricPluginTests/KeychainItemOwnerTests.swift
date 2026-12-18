@@ -101,6 +101,19 @@ final class KeychainItemOwnerTests: XCTestCase {
         XCTAssertEqual(slot(errSecInteractionNotAllowed, nil), .unknown(errSecInteractionNotAllowed))
     }
 
+    func testModernStagedAccountRequiresBothDelimiters() {
+        let prefixOnly = KeychainItemOwner.stagedAccount("bob") + "extra"
+        XCTAssertEqual(
+            KeychainItemOwner.publicAccount(attributes: item(prefixOnly, tag: KeychainItemOwner.stagedCredentialsTag)),
+            prefixOnly
+        )
+        let legacy = "literal" + KeychainItemOwner.stagedSuffix
+        XCTAssertEqual(
+            KeychainItemOwner.publicAccount(attributes: item(legacy, tag: KeychainItemOwner.stagedCredentialsTag)),
+            "literal"
+        )
+    }
+
     func testStagedCopyIsRecognizedByItsTagNotItsAccountName() {
         let staged = KeychainItemOwner.stagedAccount("bob")
         XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item(staged, tag: KeychainItemOwner.stagedCredentialsTag)), "bob")

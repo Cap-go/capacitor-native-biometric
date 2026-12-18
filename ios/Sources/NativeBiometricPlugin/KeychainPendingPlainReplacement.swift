@@ -3,7 +3,7 @@ import Foundation
 /// Records that a plain write replaced a protected copy but protected cleanup only finished part way.
 /// Reads keep the newest plain value until protected cleanup completes.
 enum KeychainPendingPlainReplacement {
-    static let service = "CapgoNativeBiometricPendingPlain"
+    static var service = "CapgoNativeBiometricPendingPlain"
 
     enum Kind {
         case data

@@ -49,4 +49,25 @@ final class CredentialRegenerationBackup {
     boolean hasRecoverableCiphertext() {
         return ciphertext != null;
     }
+
+    /**
+     * False when another write (such as a plain save) changed preferences after this backup was taken, so restoring
+     * protected ciphertext and key metadata would overwrite the live value.
+     */
+    boolean canRestorePreferences(SharedPreferences prefs, String server) {
+        if (
+            prefs.contains(LegacyItemCleanup.credentialUsernameKey(server)) &&
+            prefs.contains(LegacyItemCleanup.credentialPasswordKey(server))
+        ) {
+            return false;
+        }
+        String currentCiphertext = prefs.getString("secure_" + server, null);
+        if (java.util.Objects.equals(currentCiphertext, ciphertext)) {
+            return true;
+        }
+        if (ciphertext == null && currentCiphertext == null) {
+            return true;
+        }
+        return false;
+    }
 }

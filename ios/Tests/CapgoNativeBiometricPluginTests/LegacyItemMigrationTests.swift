@@ -91,7 +91,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     // Occupied slot: the new value is stored as a staged copy before anything is removed.
 
     private let occupiedSuccess = [
-        "add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "addToSlot", "removeStaged"
+        "add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "addToSlot", "removeStaged"
     ]
 
     func testOccupiedSlotIsReplacedOnlyAfterTheNewValueIsStaged() {
@@ -121,7 +121,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testOccupiedSlotIsKeptWhenPlainRemovalFails() {
         let result = runReplace(add: .slotOccupied, failAt: "deleteLegacy")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy"])
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy"])
     }
 
     func testOccupiedSlotIsKeptWhenItsRemovalFails() {
@@ -129,8 +129,14 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot"]
         )
+    }
+
+    func testOccupiedSlotDeletionFailureKeepsPlainWithoutOtherProtectedRows() {
+        let result = runReplace(add: .slotOccupied, superseded: [], failAt: "deleteSlot")
+        XCTAssertTrue(result.threw)
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "deleteSlot", "removeStaged"])
     }
 
     func testFailedAddedProtectedRollbackIsReported() {
@@ -189,7 +195,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertFalse(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "addToSlot"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "addToSlot"]
         )
     }
 
@@ -315,17 +321,24 @@ final class LegacyItemKeychainTests: XCTestCase {
     private let plugin = NativeBiometricPlugin()
     private var server = ""
     private var dataKey = ""
+    private var pendingPlainService = ""
 
     override func setUpWithError() throws {
         let suffix = UUID().uuidString
         server = "legacy-test-\(suffix).example.com"
         dataKey = "legacy-test-key-\(suffix)"
+        pendingPlainService = "legacy-test-pending-plain-\(suffix)"
         plugin.dataService = "legacy-test-data-\(suffix)"
         plugin.secureDataService = "legacy-test-secure-\(suffix)"
+        KeychainPendingPlainReplacement.service = pendingPlainService
         try requireKeychain()
     }
 
     override func tearDown() {
+        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
+        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
+        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+        KeychainPendingPlainReplacement.service = "CapgoNativeBiometricPendingPlain"
         try? plugin.deleteCredentialsFromKeychain(server)
         try? plugin.deleteProtectedCredentials(server)
         try? plugin.deleteDataFromKeychain(dataKey)
@@ -338,6 +351,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         for (cls, service) in [
             (kSecClassGenericPassword, plugin.dataService),
             (kSecClassGenericPassword, plugin.secureDataService),
+            (kSecClassGenericPassword, pendingPlainService),
             (kSecClassInternetPassword, plugin.dataService)
         ] {
             let attribute = cls == kSecClassInternetPassword ? kSecAttrServer : kSecAttrService
@@ -1236,7 +1250,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testPendingDataMarkerDoesNotRetagCredentialAtSameUsername() throws {
         addStandInProtectedItem(
-            service: KeychainPendingPlainReplacement.service,
+            service: pendingPlainService,
             account: dataKey,
             tag: KeychainItemOwner.credentialsTag,
             value: "password"
@@ -1244,34 +1258,34 @@ final class LegacyItemKeychainTests: XCTestCase {
         try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
 
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
-        let slot = plugin.slotAttributes(service: KeychainPendingPlainReplacement.service, account: dataKey)
+        let slot = plugin.slotAttributes(service: pendingPlainService, account: dataKey)
         XCTAssertEqual(slot.status, errSecSuccess)
         XCTAssertTrue(KeychainItemOwner.isCredentialOwned(attributes: slot.attributes ?? [:]))
     }
 
     func testProtectedCredentialsOnPendingServiceReportAsSaved() throws {
         addStandInProtectedItem(
-            service: KeychainPendingPlainReplacement.service,
+            service: pendingPlainService,
             account: "user",
             tag: KeychainItemOwner.credentialsTag,
             value: "password"
         )
-        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(KeychainPendingPlainReplacement.service, includeAmbiguous: true))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(pendingPlainService, includeAmbiguous: true))
     }
 
     func testCredentialCleanupDoesNotDeleteUnrelatedPendingDataMarker() throws {
         try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
         addStandInProtectedItem(
-            service: KeychainPendingPlainReplacement.service,
+            service: pendingPlainService,
             account: "other",
             tag: KeychainItemOwner.credentialsTag,
             value: "password"
         )
 
-        try plugin.deleteProtectedCredentials(KeychainPendingPlainReplacement.service, includeAmbiguous: true)
+        try plugin.deleteProtectedCredentials(pendingPlainService, includeAmbiguous: true)
 
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
-        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(KeychainPendingPlainReplacement.service, includeAmbiguous: true))
+        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(pendingPlainService, includeAmbiguous: true))
     }
 
     func testPlainCredentialWriteToPendingServiceKeepsUnrelatedDataMarker() throws {
@@ -1281,7 +1295,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         try plugin.storePlainCredentialsReplacingProtected(
             NativeBiometricPlugin.Credentials(username: "user", password: "pw"),
-            KeychainPendingPlainReplacement.service
+            pendingPlainService
         )
 
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
