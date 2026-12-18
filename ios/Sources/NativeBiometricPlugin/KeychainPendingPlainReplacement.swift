@@ -12,11 +12,20 @@ enum KeychainPendingPlainReplacement {
         fileprivate var tag: Data {
             switch self {
             case .data:
-                return Data("capgo.pending-plain.data".utf8)
+                return Self.dataTag
             case .credentials:
-                return Data("capgo.pending-plain.credentials".utf8)
+                return Self.credentialsTag
             }
         }
+
+        fileprivate static let dataTag = Data("capgo.pending-plain.data".utf8)
+        fileprivate static let credentialsTag = Data("capgo.pending-plain.credentials".utf8)
+    }
+
+    /// True when the keychain item is a pending plain-replacement marker, not a credential payload.
+    static func isMarkerItem(attributes: [String: Any]) -> Bool {
+        guard let generic = attributes[kSecAttrGeneric as String] as? Data else { return false }
+        return generic == Kind.dataTag || generic == Kind.credentialsTag
     }
 
     static func mark(account: String, kind: Kind) throws {

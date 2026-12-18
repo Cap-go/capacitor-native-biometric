@@ -1007,6 +1007,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func checkProtectedCredentialsExist(_ server: String, includeAmbiguous: Bool = false) throws -> Bool {
+        if server == KeychainPendingPlainReplacement.service {
+            return false
+        }
         // Under a data service name only protected credential items count, not data.
         if isReservedKeychainService(server) {
             return try !protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous).isEmpty
@@ -1234,9 +1237,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return try checkProtectedCredentialsExist(server)
     }
 
-    /// Service names that hold data items. A credential server with one of these names must never match or delete them.
+    /// Service names that hold non-credential keychain rows. Credential cleanup under these names removes only
+    /// credential-tagged items per account, never the whole service (data rows and pending plain markers stay).
     func isReservedKeychainService(_ service: String) -> Bool {
-        return service == dataService || service == secureDataService
+        return service == dataService
+            || service == secureDataService
+            || service == KeychainPendingPlainReplacement.service
     }
 
     /// A plain write replaces any earlier protected item for the same server, so the latest write is the one that is read.

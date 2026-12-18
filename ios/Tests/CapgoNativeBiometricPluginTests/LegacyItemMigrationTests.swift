@@ -292,6 +292,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         let plugin = NativeBiometricPlugin()
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricData"))
         XCTAssertTrue(plugin.isReservedKeychainService("CapgoNativeBiometricSecureData"))
+        XCTAssertTrue(plugin.isReservedKeychainService(KeychainPendingPlainReplacement.service))
         XCTAssertFalse(plugin.isReservedKeychainService("example.com"))
     }
 
@@ -1231,6 +1232,36 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
+    }
+
+    func testCredentialCleanupDoesNotDeleteUnrelatedPendingDataMarker() throws {
+        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
+        addStandInProtectedItem(
+            service: KeychainPendingPlainReplacement.service,
+            account: "other",
+            tag: KeychainItemOwner.credentialsTag,
+            value: "password"
+        )
+
+        try plugin.deleteProtectedCredentials(KeychainPendingPlainReplacement.service, includeAmbiguous: true)
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+        XCTAssertFalse(try plugin.checkProtectedCredentialsExist(KeychainPendingPlainReplacement.service, includeAmbiguous: true))
+    }
+
+    func testPlainCredentialWriteToPendingServiceKeepsUnrelatedDataMarker() throws {
+        try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        try plugin.storeDataInKeychain("plain", dataKey)
+
+        try plugin.storePlainCredentialsReplacingProtected(
+            Credentials(username: "user", password: "pw"),
+            KeychainPendingPlainReplacement.service
+        )
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "plain")
     }
 
     func testPartialPlainMarkerSurvivesMarkBeforeProtectedDelete() throws {

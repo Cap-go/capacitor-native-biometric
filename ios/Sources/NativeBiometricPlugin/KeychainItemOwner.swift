@@ -176,6 +176,7 @@ enum KeychainItemOwner {
         var best: (rank: Int, account: String)?
         for item in items {
             guard let account = item[kSecAttrAccount as String] as? String else { continue }
+            if KeychainPendingPlainReplacement.isMarkerItem(attributes: item) { continue }
             var rank: Int
             if !reserved || isCredentialOwned(attributes: item) {
                 rank = 0
@@ -203,7 +204,10 @@ enum KeychainItemOwner {
             throw NativeBiometricPlugin.KeychainError.unhandledError(status: lookupStatus)
         }
         return (items ?? [])
-            .filter { !reserved || KeychainItemOwner.isProtectedCredentialItem(attributes: $0, includeAmbiguous: includeAmbiguous) }
+            .filter { item in
+                if KeychainPendingPlainReplacement.isMarkerItem(attributes: item) { return false }
+                return !reserved || KeychainItemOwner.isProtectedCredentialItem(attributes: item, includeAmbiguous: includeAmbiguous)
+            }
             .compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
@@ -212,6 +216,7 @@ enum KeychainItemOwner {
     /// and are ambiguous: protected credentials and protected data both used the same accessibility, so accessibility
     /// does not prove the kind. They only count when the caller opts in with includeAmbiguous, which explicit deletes do.
     static func isProtectedCredentialItem(attributes: [String: Any], includeAmbiguous: Bool = false) -> Bool {
+        if KeychainPendingPlainReplacement.isMarkerItem(attributes: attributes) { return false }
         if isCredentialOwned(attributes: attributes) { return true }
         if isOwnerTagged(attributes: attributes) { return false }
         guard includeAmbiguous else { return false }
