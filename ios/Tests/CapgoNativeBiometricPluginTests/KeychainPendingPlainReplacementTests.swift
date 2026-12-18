@@ -4,10 +4,25 @@ import XCTest
 final class KeychainPendingPlainReplacementTests: XCTestCase {
     private var service = ""
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         service = "pending-phase-test-\(UUID().uuidString)"
         KeychainPendingPlainReplacement.service = service
+        try requireKeychain()
+    }
+
+    private func requireKeychain() throws {
+        let probe = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "pending-phase-probe-\(UUID().uuidString)",
+            kSecValueData as String: Data("x".utf8)
+        ] as [String: Any]
+        let status = SecItemAdd(probe as CFDictionary, nil)
+        if status == errSecMissingEntitlement {
+            throw XCTSkip("Keychain is not available to this test host")
+        }
+        XCTAssertEqual(status, errSecSuccess)
+        SecItemDelete(probe as CFDictionary)
     }
 
     override func tearDown() {
