@@ -551,41 +551,49 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// (the previous plain value is put back, or the new one removed when there was none), so a rejected call leaves
     /// storage as it was. deleteProtected is a test seam.
     func storePlainDataReplacingProtected(_ value: String, _ key: String, deleteProtected: (() throws -> Void)? = nil) throws {
-        try LegacyItemMigration.writePlainReplacingProtected(
-            writePlain: {
-                if let previous = try self.plainDataValue(key) {
-                    try self.updateDataInKeychain(value, key)
-                    return { try self.updateDataInKeychain(previous, key) }
-                }
-                // No plain value (or a protected credential at the slot, which makes the add fail with duplicateItem).
-                try self.storeDataInKeychain(value, key)
-                return { try self.deleteDataFromKeychain(key) }
-            },
-            deleteProtected: {
-                let logicalAccount = self.dataAccount(key)
-                let hadMarker = KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data)
-                var createdMarker = false
-                if self.checkOwnedProtectedDataExist(key) && !hadMarker {
-                    try self.markPendingPlainDataReplacement(key)
-                    createdMarker = true
-                }
-                do {
+        let logicalAccount = self.dataAccount(key)
+        let hadMarker = KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data)
+        var createdMarker = false
+        var plainUpdateCommitted = false
+        if self.checkOwnedProtectedDataExist(key) && !hadMarker {
+            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: logicalAccount, kind: .data)
+            createdMarker = true
+        }
+        do {
+            try LegacyItemMigration.writePlainReplacingProtected(
+                writePlain: {
+                    if let previous = try self.plainDataValue(key) {
+                        try self.updateDataInKeychain(value, key)
+                        if createdMarker {
+                            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
+                            plainUpdateCommitted = true
+                        }
+                        return { try self.updateDataInKeychain(previous, key) }
+                    }
+                    try self.storeDataInKeychain(value, key)
+                    if createdMarker {
+                        try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
+                        plainUpdateCommitted = true
+                    }
+                    return { try self.deleteDataFromKeychain(key) }
+                },
+                deleteProtected: {
                     if let deleteProtected {
                         try deleteProtected()
                     } else {
                         try self.deleteProtectedData(key)
                     }
                     try self.clearPendingPlainDataMarkerAfterReplacement(logicalAccount)
-                } catch let partial as LegacyItemMigration.PartialCleanup {
-                    throw partial
-                } catch {
-                    if createdMarker {
-                        KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
-                    }
-                    throw error
                 }
+            )
+        } catch let partial as LegacyItemMigration.PartialCleanup {
+            throw partial
+        } catch {
+            if createdMarker && !plainUpdateCommitted {
+                KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
             }
-        )
+            throw error
+        }
     }
 
     private func markPendingPlainDataReplacement(_ key: String) throws {
@@ -1305,40 +1313,48 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteProtected: (() throws -> Void)? = nil
     ) throws {
         let username = credentials.username
-        try LegacyItemMigration.writePlainReplacingProtected(
-            writePlain: {
-                // Only the row of this username is touched. Other rows of the server stay as they are, as before.
-                if let previous = try self.plainCredentialPassword(server, username) {
-                    try self.updateCredentialRow(server, username, credentials.password)
-                    return { try self.updateCredentialRow(server, username, previous) }
-                }
-                try self.storeCredentialsInKeychain(credentials, server)
-                return { try self.deleteCredentialRow(server, username) }
-            },
-            deleteProtected: {
-                let hadMarker = KeychainPendingPlainReplacement.exists(account: server, kind: .credentials)
-                var createdMarker = false
-                if try self.checkProtectedCredentialsExist(server) && !hadMarker {
-                    try self.markPendingPlainCredentialReplacement(server)
-                    createdMarker = true
-                }
-                do {
+        let hadMarker = KeychainPendingPlainReplacement.exists(account: server, kind: .credentials)
+        var createdMarker = false
+        var plainUpdateCommitted = false
+        if try self.checkProtectedCredentialsExist(server) && !hadMarker {
+            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
+            createdMarker = true
+        }
+        do {
+            try LegacyItemMigration.writePlainReplacingProtected(
+                writePlain: {
+                    if let previous = try self.plainCredentialPassword(server, username) {
+                        try self.updateCredentialRow(server, username, credentials.password)
+                        if createdMarker {
+                            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
+                            plainUpdateCommitted = true
+                        }
+                        return { try self.updateCredentialRow(server, username, previous) }
+                    }
+                    try self.storeCredentialsInKeychain(credentials, server)
+                    if createdMarker {
+                        try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
+                        plainUpdateCommitted = true
+                    }
+                    return { try self.deleteCredentialRow(server, username) }
+                },
+                deleteProtected: {
                     if let deleteProtected {
                         try deleteProtected()
                     } else {
                         try self.removeProtectedCredentialsReplacedByPlainWrite(server)
                     }
                     try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
-                } catch let partial as LegacyItemMigration.PartialCleanup {
-                    throw partial
-                } catch {
-                    if createdMarker {
-                        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
-                    }
-                    throw error
                 }
+            )
+        } catch let partial as LegacyItemMigration.PartialCleanup {
+            throw partial
+        } catch {
+            if createdMarker && !plainUpdateCommitted {
+                KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
             }
-        )
+            throw error
+        }
     }
 
     /// The password of the plain credential row of one server and username, nil when there is none.

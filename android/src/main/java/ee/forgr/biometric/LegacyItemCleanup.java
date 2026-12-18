@@ -59,7 +59,29 @@ final class LegacyItemCleanup {
      * `secure_` can collide with protected entries, so they are left alone.
      */
     static boolean isCredentialServerAmbiguous(String server) {
-        return server.startsWith(DATA_KEY_PREFIX) || server.startsWith(SECURE_PREFIX);
+        return server.startsWith(SECURE_PREFIX);
+    }
+
+    /**
+     * True when a credential server name shares the plain data slot `data_<name>` with a plain data entry that is not
+     * owned as credential credentials, so plain credential cleanup must not guess.
+     */
+    static boolean isCredentialServerAmbiguous(SharedPreferences prefs, String server) {
+        if (server.startsWith(SECURE_PREFIX)) {
+            return true;
+        }
+        return credentialServerSharesPlainDataSlot(prefs, server);
+    }
+
+    private static boolean credentialServerSharesPlainDataSlot(SharedPreferences prefs, String server) {
+        if (!server.startsWith(DATA_KEY_PREFIX)) {
+            return false;
+        }
+        if (!(prefs.getAll().get(server) instanceof String)) {
+            return false;
+        }
+        Integer owner = recordedOwner(prefs.getAll(), server);
+        return owner == null || owner != OWNER_CREDENTIALS;
     }
 
     /** True when `name` ends in `-username` or `-password` and the matching sibling entry exists. */
@@ -82,8 +104,8 @@ final class LegacyItemCleanup {
     }
 
     /** Queues removal of the plain credential entries on an editor that also writes the protected entry. */
-    static void removeCredentials(SharedPreferences.Editor editor, String server) {
-        if (isCredentialServerAmbiguous(server)) {
+    static void removeCredentials(SharedPreferences prefs, SharedPreferences.Editor editor, String server) {
+        if (isCredentialServerAmbiguous(prefs, server)) {
             return;
         }
         editor.remove(credentialUsernameKey(server));
@@ -147,7 +169,7 @@ final class LegacyItemCleanup {
         // Entries written before the owner was recorded. Credential servers cannot start with data_ or secure_
         // (those are skipped), so an unmarked entry of a regular server is a credential entry. An unmarked entry
         // under a data_ name may belong to a credential server of that name, so it is never treated as data.
-        return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(key);
+        return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(prefs, key);
     }
 
     /** Copies the preferences before an edit, so a failed commit can put back what the edit changed in memory. */
@@ -465,11 +487,11 @@ final class LegacyItemCleanup {
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropCredentialsIfProtected(SharedPreferences prefs, String server) {
-        if (isCredentialServerAmbiguous(server) || !hasProtected(prefs, server, OWNER_CREDENTIALS)) {
+        if (isCredentialServerAmbiguous(prefs, server) || !hasProtected(prefs, server, OWNER_CREDENTIALS)) {
             return false;
         }
         SharedPreferences.Editor editor = prefs.edit();
-        removeCredentials(editor, server);
+        removeCredentials(prefs, editor, server);
         editor.apply();
         return true;
     }

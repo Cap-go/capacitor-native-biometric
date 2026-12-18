@@ -82,6 +82,14 @@ public class CredentialRegenerationBackupTest {
     }
 
     @Test
+    public void canRestorePreferences_refusesWhenMetadataSlotChanged() throws GeneralSecurityException {
+        prefs.edit().putString("secure_data_token", "old").putInt("secure_data_token_validity", 30).commit();
+        CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "data_token");
+        prefs.edit().putString("secure_data_token_validity", "other-item-ciphertext").commit();
+        assertFalse(backup.canRestorePreferences(prefs, "data_token"));
+    }
+
+    @Test
     public void capture_throwsWhenValidityKeyHoldsUnexpectedType() {
         prefs.edit().putString("secure_site_validity", "not-an-int").commit();
         boolean threw = false;

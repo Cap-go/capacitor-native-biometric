@@ -68,12 +68,30 @@ final class CredentialRegenerationBackup {
         } catch (GeneralSecurityException e) {
             return false;
         }
-        if (java.util.Objects.equals(currentCiphertext, ciphertext)) {
-            return true;
+        if (!java.util.Objects.equals(currentCiphertext, ciphertext)) {
+            if (ciphertext != null || currentCiphertext != null) {
+                return false;
+            }
         }
-        if (ciphertext == null && currentCiphertext == null) {
+        return metadataSnapshotMatches(prefs, server);
+    }
+
+    private boolean metadataSnapshotMatches(SharedPreferences prefs, String server) {
+        try {
+            if (
+                ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0) != accessControl
+            ) {
+                return false;
+            }
+            if (ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0) != validityDuration) {
+                return false;
+            }
+            if (ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0) != authScheme) {
+                return false;
+            }
             return true;
+        } catch (GeneralSecurityException e) {
+            return false;
         }
-        return false;
     }
 }

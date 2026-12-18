@@ -32,7 +32,7 @@ public class LegacyItemCleanupTest {
 
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("secure_example.com", "ciphertext");
-        LegacyItemCleanup.removeCredentials(editor, "example.com");
+        LegacyItemCleanup.removeCredentials(prefs, editor, "example.com");
         editor.commit();
 
         assertEquals("ciphertext", prefs.getString("secure_example.com", null));
@@ -154,7 +154,12 @@ public class LegacyItemCleanupTest {
 
     @Test
     public void ambiguousCredentialServers_areNotCleaned() {
-        prefs.edit().putString("data_accounts-username", "plain").putString("secure_data_accounts", "ciphertext").commit();
+        prefs
+            .edit()
+            .putString("data_accounts", "plain-data")
+            .putString("data_accounts-username", "plain")
+            .putString("secure_data_accounts", "ciphertext")
+            .commit();
 
         assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "data_accounts"));
         assertEquals("plain", prefs.getString("data_accounts-username", null));
@@ -212,8 +217,40 @@ public class LegacyItemCleanupTest {
 
     @Test
     public void ambiguousCredentialServer_isDetected() {
-        assertTrue(LegacyItemCleanup.isCredentialServerAmbiguous("data_token"));
+        assertFalse(LegacyItemCleanup.isCredentialServerAmbiguous(prefs, "data_example"));
+        prefs.edit().putString("data_token", "plain-data").commit();
+        assertTrue(LegacyItemCleanup.isCredentialServerAmbiguous(prefs, "data_token"));
         assertFalse(LegacyItemCleanup.isCredentialServerAmbiguous("example.com"));
+    }
+
+    @Test
+    public void dataPrefixedCredentialServer_retiresProtectedOnPlainCredentialWrite() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("secure_data_example", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_example", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("data_example-username", "u");
+        editor.putString("data_example-password", "p");
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_example", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+
+        assertNull(prefs.getString("secure_data_example", null));
+        assertEquals("u", prefs.getString("data_example-username", null));
+    }
+
+    @Test
+    public void dataPrefixedCredentialServer_retiresPlainPairWhenNoPlainDataSlotCollision() {
+        prefs.edit().putString("data_example-username", "u").putString("data_example-password", "p").commit();
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_example", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_example", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_example");
+        editor.commit();
+        assertNull(prefs.getString("data_example-username", null));
+        assertNull(prefs.getString("data_example-password", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_example", null));
     }
 
     @Test
@@ -821,7 +858,7 @@ public class LegacyItemCleanupTest {
         LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_example.com", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
-        LegacyItemCleanup.removeCredentials(editor, "example.com");
+        LegacyItemCleanup.removeCredentials(prefs, editor, "example.com");
 
         LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
@@ -889,7 +926,7 @@ public class LegacyItemCleanupTest {
         LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("secure_example.com", "new-ciphertext");
         LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
-        LegacyItemCleanup.removeCredentials(editor, "example.com");
+        LegacyItemCleanup.removeCredentials(prefs, editor, "example.com");
 
         boolean threw = false;
         try {

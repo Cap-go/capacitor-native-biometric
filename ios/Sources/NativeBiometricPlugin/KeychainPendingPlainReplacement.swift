@@ -39,14 +39,34 @@ enum KeychainPendingPlainReplacement {
         return generic == Kind.dataTag || generic == Kind.credentialsTag
     }
 
+    private static let markerBeforePlainUpdate = Data([1])
+    private static let markerAfterPlainUpdate = Data([2])
+
+    static func markBeforePlainReplacement(account: String, kind: Kind) throws {
+        try writeMarker(account: account, kind: kind, payload: markerBeforePlainUpdate)
+    }
+
+    static func markPlainUpdateCommitted(account: String, kind: Kind) throws {
+        try writeMarker(account: account, kind: kind, payload: markerAfterPlainUpdate)
+    }
+
+    static func isPlainUpdateCommitted(account: String, kind: Kind) -> Bool {
+        guard let payload = markerPayload(account: account, kind: kind) else { return false }
+        return payload == markerAfterPlainUpdate
+    }
+
     static func mark(account: String, kind: Kind) throws {
+        try markBeforePlainReplacement(account: account, kind: kind)
+    }
+
+    private static func writeMarker(account: String, kind: Kind, payload: Data) throws {
         let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: markerRowAccount,
             kSecAttrGeneric as String: kind.tag,
-            kSecValueData as String: Data([1])
+            kSecValueData as String: payload
         ]
         let add = SecItemAdd(query as CFDictionary, nil)
         if add == errSecDuplicateItem {
@@ -57,12 +77,27 @@ enum KeychainPendingPlainReplacement {
                     kSecAttrAccount as String: markerRowAccount,
                     kSecAttrGeneric as String: kind.tag
                 ] as CFDictionary,
-                [kSecValueData as String: Data([1])] as CFDictionary
+                [kSecValueData as String: payload] as CFDictionary
             )
             guard update == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: update) }
             return
         }
         guard add == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: add) }
+    }
+
+    private static func markerPayload(account: String, kind: Kind) -> Data? {
+        let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: markerRowAccount,
+            kSecAttrGeneric as String: kind.tag,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
     }
 
     static func clear(account: String, kind: Kind) {

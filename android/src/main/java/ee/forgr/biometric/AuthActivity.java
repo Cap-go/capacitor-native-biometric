@@ -119,7 +119,8 @@ public class AuthActivity extends AppCompatActivity {
             try {
                 authValidityDuration = getStoredAuthValidityDuration(server);
             } catch (GeneralSecurityException e) {
-                authValidityDuration = 0;
+                finishActivity("error", 0, "Stored credential metadata is invalid");
+                return;
             }
         }
 
@@ -712,6 +713,9 @@ public class AuthActivity extends AppCompatActivity {
             try {
                 cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
             } catch (InvalidKeyException e) {
+                if (e instanceof UserNotAuthenticatedException) {
+                    return new BiometricPrompt.CryptoObject(cipher);
+                }
                 // Key was created with incompatible parameters (e.g., time-based auth on older
                 // Android). Delete the unusable key and the encrypted data so the user can
                 // re-enroll credentials via setSecureCredentials.
@@ -825,7 +829,7 @@ public class AuthActivity extends AppCompatActivity {
                 LegacyItemCleanup.removeData(prefs, editor, server);
             } else {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
-                LegacyItemCleanup.removeCredentials(editor, server);
+                LegacyItemCleanup.removeCredentials(prefs, editor, server);
             }
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
