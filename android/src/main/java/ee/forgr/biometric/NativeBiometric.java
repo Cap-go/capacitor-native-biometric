@@ -426,34 +426,23 @@ public class NativeBiometric extends Plugin {
         } else {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-                java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-                LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
-                editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
-                LegacyItemCleanup.invalidateDisplacedOwner(editor, KEY_ALIAS + "-username");
-                editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
-                LegacyItemCleanup.invalidateDisplacedOwner(editor, KEY_ALIAS + "-password");
-                boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(prefs, KEY_ALIAS);
-                boolean ownedProtected =
-                    replaceProtected && LegacyItemCleanup.hasProtected(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
-                if (replaceProtected) {
-                    LegacyItemCleanup.removeProtected(prefs, editor, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
-                }
-                // Keystore keys of the replaced entry are deleted only once the write is on disk.
-                LegacyItemCleanup.commitOrRestore(prefs, editor, before);
-                boolean protectedStillPresent =
-                    replaceProtected && LegacyItemCleanup.hasProtected(prefs, KEY_ALIAS, LegacyItemCleanup.OWNER_CREDENTIALS);
-                if (
-                    ownedProtected &&
-                    !protectedStillPresent &&
-                    LegacyItemCleanup.shouldDeleteKeystoreAlias(
-                        prefs,
-                        true,
-                        KEY_ALIAS,
-                        AsymmetricSecureDataHelper.symmetricLegacyAlias(KEY_ALIAS)
-                    )
-                ) {
-                    AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), KEY_ALIAS);
-                }
+                final String serverAlias = KEY_ALIAS;
+                final String encryptedUsername = encryptString(username, KEY_ALIAS);
+                final String encryptedPassword = encryptString(password, KEY_ALIAS);
+                boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(prefs, serverAlias);
+                LegacyItemCleanup.commitPlainWriteReplacingProtected(
+                    getContext(),
+                    prefs,
+                    serverAlias,
+                    LegacyItemCleanup.OWNER_CREDENTIALS,
+                    replaceProtected,
+                    (ignoredPrefs, editor) -> {
+                        editor.putString(serverAlias + "-username", encryptedUsername);
+                        LegacyItemCleanup.invalidateDisplacedOwner(editor, serverAlias + "-username");
+                        editor.putString(serverAlias + "-password", encryptedPassword);
+                        LegacyItemCleanup.invalidateDisplacedOwner(editor, serverAlias + "-password");
+                    }
+                );
                 call.resolve();
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save credentials", e);
@@ -719,38 +708,16 @@ public class NativeBiometric extends Plugin {
         } else {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-                java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-                LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
-                editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
-                boolean ownedProtected = LegacyItemCleanup.hasProtected(prefs, storageKey, LegacyItemCleanup.OWNER_DATA);
-                LegacyItemCleanup.removeProtected(prefs, editor, storageKey, LegacyItemCleanup.OWNER_DATA);
-                // Keystore keys of the replaced entry are deleted only once the write is on disk.
-                LegacyItemCleanup.commitOrRestore(prefs, editor, before);
-                boolean protectedStillPresent = LegacyItemCleanup.hasProtected(prefs, storageKey, LegacyItemCleanup.OWNER_DATA);
-                if (
-                    ownedProtected &&
-                    !protectedStillPresent &&
-                    LegacyItemCleanup.shouldDeleteKeystoreAlias(
-                        prefs,
-                        true,
-                        storageKey,
-                        AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey)
-                    )
-                ) {
-                    AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
-                }
-                if (
-                    ownedProtected &&
-                    !protectedStillPresent &&
-                    LegacyItemCleanup.shouldDeleteKeystoreAlias(
-                        prefs,
-                        true,
-                        storageKey,
-                        AsymmetricSecureDataHelper.asymmetricAlias(storageKey)
-                    )
-                ) {
-                    AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
-                }
+                final String plainStorageKey = storageKey;
+                final String encryptedValue = encryptString(value, dataKeyAlias(key));
+                LegacyItemCleanup.commitPlainWriteReplacingProtected(
+                    getContext(),
+                    prefs,
+                    plainStorageKey,
+                    LegacyItemCleanup.OWNER_DATA,
+                    true,
+                    (ignoredPrefs, editor) -> editor.putString(plainStorageKey, encryptedValue)
+                );
                 call.resolve();
             } catch (GeneralSecurityException | IOException e) {
                 call.reject("Failed to save data", e);

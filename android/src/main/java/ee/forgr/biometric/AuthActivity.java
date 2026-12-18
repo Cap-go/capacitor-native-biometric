@@ -58,6 +58,7 @@ public class AuthActivity extends AppCompatActivity {
     private boolean credentialEncryptPersisted;
     /** True once the new ciphertext is on the in-memory preferences editor; keeps the replacement key if disk commit fails. */
     private boolean credentialCiphertextInstalledInPreferences;
+    private String credentialEncryptIntendedCiphertext;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -675,7 +676,16 @@ public class AuthActivity extends AppCompatActivity {
             return;
         }
         try {
-            if (credentialKeyRegeneratedForEncrypt) {
+            if (
+                credentialKeyRegeneratedForEncrypt &&
+                shouldDeleteReplacementCredentialKeyOnRestore(
+                    credentialEncryptPersisted,
+                    credentialCiphertextInstalledInPreferences,
+                    prefs,
+                    server,
+                    credentialEncryptIntendedCiphertext
+                )
+            ) {
                 KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
                 ks.load(null);
                 deleteCredentialKey(ks, server);
@@ -697,12 +707,28 @@ public class AuthActivity extends AppCompatActivity {
             credentialKeyGenerated = false;
             credentialRegenerationBackup = null;
             credentialCiphertextInstalledInPreferences = false;
+            credentialEncryptIntendedCiphertext = null;
         }
     }
 
     /** Package-visible for unit tests. */
-    static boolean shouldDeleteReplacementCredentialKeyOnRestore(boolean encryptPersisted, boolean ciphertextInstalledInPreferences) {
-        return !(encryptPersisted || ciphertextInstalledInPreferences);
+    static boolean shouldDeleteReplacementCredentialKeyOnRestore(
+        boolean encryptPersisted,
+        boolean ciphertextInstalledInPreferences,
+        SharedPreferences prefs,
+        String server,
+        String intendedCiphertext
+    ) {
+        if (encryptPersisted || ciphertextInstalledInPreferences) {
+            return false;
+        }
+        if (server != null && intendedCiphertext != null && prefs != null) {
+            String stored = prefs.getString("secure_" + server, null);
+            if (intendedCiphertext.equals(stored)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private BiometricPrompt.CryptoObject createCredentialDecryptCryptoObject() {
@@ -827,6 +853,7 @@ public class AuthActivity extends AppCompatActivity {
             System.arraycopy(encrypted, 0, combined, iv.length, encrypted.length);
 
             String encoded = Base64.encodeToString(combined, Base64.DEFAULT);
+            credentialEncryptIntendedCiphertext = encoded;
 
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
             java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);

@@ -194,7 +194,7 @@ A staged copy is recognized by its owner tag in the keychain item, not by its ac
 Downgrading: an older plugin version does not know staged copies, and rewriting a value there does not remove one. After re-upgrading, a leftover staged copy could take precedence over the value written during the downgrade. Before downgrading, with this version still installed:
 
 1. If the app still needs a stored value, read it and keep it (in memory, or ask the user to enter it again later).
-2. Call `deleteCredentials` or `deleteData` for that server or key. This removes the staged copy along with the other copies.
+2. Call `deleteCredentials` or `deleteData` for that server or key. This removes the staged copy along with the other copies. If the server is `CapgoNativeBiometricSecureData`, `deleteCredentials` also removes untagged protected items of other keys, so retain those values in step 1 too.
 3. After installing the older version, write the value again with it.
 
 ## Installation (Only supports Capacitor 7)

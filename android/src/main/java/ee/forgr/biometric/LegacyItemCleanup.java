@@ -1,6 +1,7 @@
 package ee.forgr.biometric;
 
 import android.content.SharedPreferences;
+import java.security.GeneralSecurityException;
 
 /**
  * Keeps a single copy of each stored secret. Once a value lives in the biometric-protected
@@ -169,7 +170,7 @@ final class LegacyItemCleanup {
         // Entries written before the owner was recorded. Credential servers cannot start with data_ or secure_
         // (those are skipped), so an unmarked entry of a regular server is a credential entry. An unmarked entry
         // under a data_ name may belong to a credential server of that name, so it is never treated as data.
-        return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(prefs, key);
+        return owner == OWNER_CREDENTIALS && !isCredentialServerAmbiguous(prefs, key) && !key.startsWith(DATA_KEY_PREFIX);
     }
 
     /** Copies the preferences before an edit, so a failed commit can put back what the edit changed in memory. */
@@ -410,6 +411,54 @@ final class LegacyItemCleanup {
                 COMMIT_LOCKS.put(prefs, lock);
             }
             return lock;
+        }
+    }
+
+    @FunctionalInterface
+    interface PlainWriteEditor {
+        void apply(SharedPreferences prefs, TrackingEditor editor) throws GeneralSecurityException;
+    }
+
+    /**
+     * Applies a plain write, commits preferences, and deletes replaced Keystore keys under the same lock as the
+     * ownership check and commit.
+     */
+    static void commitPlainWriteReplacingProtected(
+        android.content.Context context,
+        SharedPreferences prefs,
+        String key,
+        int owner,
+        boolean replaceProtected,
+        PlainWriteEditor writeEditor
+    ) throws java.io.IOException, GeneralSecurityException {
+        synchronized (commitLock(prefs)) {
+            java.util.Map<String, ?> before = snapshot(prefs);
+            boolean ownedProtected = replaceProtected && hasProtected(prefs, key, owner);
+            LegacyItemCleanup.TrackingEditor editor = trackEdit(prefs);
+            writeEditor.apply(prefs, editor);
+            if (replaceProtected) {
+                removeProtected(prefs, editor, key, owner);
+            }
+            commitOrRestoreLocked(prefs, editor, before);
+            deleteReplacedKeystoreKeysIfUnused(context, prefs, key, owner, ownedProtected);
+        }
+    }
+
+    static void deleteReplacedKeystoreKeysIfUnused(
+        android.content.Context context,
+        SharedPreferences prefs,
+        String key,
+        int owner,
+        boolean ownedProtected
+    ) {
+        if (!ownedProtected || hasProtected(prefs, key, owner)) {
+            return;
+        }
+        if (shouldDeleteKeystoreAlias(prefs, true, key, AsymmetricSecureDataHelper.symmetricLegacyAlias(key))) {
+            AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(context, key);
+        }
+        if (owner == OWNER_DATA && shouldDeleteKeystoreAlias(prefs, true, key, AsymmetricSecureDataHelper.asymmetricAlias(key))) {
+            AsymmetricSecureDataHelper.deleteAsymmetricKey(context, key);
         }
     }
 

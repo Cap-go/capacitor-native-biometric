@@ -388,7 +388,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("plain", key)
         add(service: secureService, tag: KeychainItemOwner.credentialsTag)
 
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(key))
         XCTAssertTrue(plugin.checkDataExist(key))
     }
 
@@ -396,7 +396,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("plain", key)
         add(service: secureService, tag: KeychainItemOwner.dataTag)
 
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(key))
         XCTAssertFalse(plugin.checkDataExist(key))
     }
 
@@ -633,7 +633,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try addLegacyProtectedCredential(service: secureService, account: key)
 
         XCTAssertFalse(plugin.checkOwnedProtectedDataExist(key))
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(key))
         try plugin.deleteProtectedData(key)
 
         XCTAssertTrue(plugin.checkDataExist(key))
@@ -744,12 +744,12 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("other-plain", bystander)
         try addLegacyProtectedCredential(service: secureService, account: bystander)
 
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(key))
         XCTAssertFalse(plugin.checkDataExist(key))
         XCTAssertTrue(plugin.checkOwnedProtectedDataExist(key))
 
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(key))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(key))
 
         XCTAssertFalse(plugin.checkDataExist(key))
         XCTAssertTrue(plugin.checkOwnedProtectedDataExist(key))
@@ -763,8 +763,8 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("plain", key)
         try addLegacyProtectedCredential(service: secureService, account: key)
 
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(key))
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(key))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(key))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(key))
 
         XCTAssertTrue(plugin.checkDataExist(key))
         XCTAssertTrue(exists(service: secureService))

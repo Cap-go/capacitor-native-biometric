@@ -22,6 +22,13 @@ enum KeychainPendingPlainReplacement {
         fileprivate static let credentialsTag = Data("capgo.pending-plain.credentials".utf8)
     }
 
+    enum MarkerPhase {
+        case absent
+        case uncommitted
+        case committed
+        case unreadable
+    }
+
     /// Keychain account for the marker row. Logical account names (data keys, credential servers) may also be used
     /// as credential usernames under `service`, so markers never share a service/account pair with user credentials.
     private static func markerAccount(logicalAccount: String, kind: Kind) -> String {
@@ -51,12 +58,41 @@ enum KeychainPendingPlainReplacement {
     }
 
     static func isPlainUpdateCommitted(account: String, kind: Kind) -> Bool {
-        guard let payload = markerPayload(account: account, kind: kind) else { return false }
-        return payload == markerAfterPlainUpdate
+        switch markerPhase(account: account, kind: kind) {
+        case .committed:
+            return true
+        case .absent, .uncommitted, .unreadable:
+            return false
+        }
     }
 
     static func mark(account: String, kind: Kind) throws {
         try markBeforePlainReplacement(account: account, kind: kind)
+    }
+
+    static func markerPhase(account: String, kind: Kind) -> MarkerPhase {
+        let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: markerRowAccount,
+            kSecAttrGeneric as String: kind.tag,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecItemNotFound:
+            return .absent
+        case errSecSuccess:
+            guard let payload = item as? Data else { return .unreadable }
+            if payload == markerAfterPlainUpdate { return .committed }
+            if payload == markerBeforePlainUpdate { return .uncommitted }
+            return .unreadable
+        default:
+            return .unreadable
+        }
     }
 
     private static func writeMarker(account: String, kind: Kind, payload: Data) throws {
@@ -85,21 +121,6 @@ enum KeychainPendingPlainReplacement {
         guard add == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: add) }
     }
 
-    private static func markerPayload(account: String, kind: Kind) -> Data? {
-        let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: markerRowAccount,
-            kSecAttrGeneric as String: kind.tag,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnData as String: true
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-        return item as? Data
-    }
-
     static func clear(account: String, kind: Kind) {
         let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
         let query: [String: Any] = [
@@ -112,15 +133,11 @@ enum KeychainPendingPlainReplacement {
     }
 
     static func exists(account: String, kind: Kind) -> Bool {
-        let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: markerRowAccount,
-            kSecAttrGeneric as String: kind.tag,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
-        return status == errSecSuccess
+        switch markerPhase(account: account, kind: kind) {
+        case .absent:
+            return false
+        case .uncommitted, .committed, .unreadable:
+            return true
+        }
     }
 }

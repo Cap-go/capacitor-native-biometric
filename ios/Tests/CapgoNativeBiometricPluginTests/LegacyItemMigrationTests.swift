@@ -437,7 +437,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
 
         XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: dataKey, kind: .data))
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(dataKey))
     }
 
     func testCredentialsReadIgnoresDataItemsWithTheSameServiceName() throws {
@@ -463,7 +463,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     func testDataReadKeepsPlainItemWhenNoProtectedItemExists() throws {
         try plugin.storeDataInKeychain("value", dataKey)
 
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
 
@@ -471,7 +471,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("value", dataKey)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
 
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertFalse(plugin.checkDataExist(dataKey))
         XCTAssertTrue(plugin.checkProtectedDataExist(dataKey))
     }
@@ -771,7 +771,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         defer { try? plugin.deleteProtectedData(dataKey) }
 
         XCTAssertTrue(plugin.checkOwnedProtectedDataExist(dataKey))
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertFalse(plugin.checkDataExist(dataKey))
     }
 
@@ -1284,7 +1284,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
         try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: dataKey, kind: .data)
 
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
 
@@ -1355,7 +1355,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         )
 
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "plain")
     }
 
@@ -1392,7 +1392,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         }
 
         XCTAssertTrue(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: dataKey, kind: .data))
-        XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "newer")
     }
 
@@ -1560,7 +1560,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         addStandInProtectedItem(service: secureDataService, account: staged, tag: KeychainItemOwner.stagedDataTag, value: "staged")
         deleteRow(service: secureDataService, account: dataKey)
 
-        XCTAssertTrue(plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertFalse(plugin.checkDataExist(dataKey))
     }
 

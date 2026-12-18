@@ -511,6 +511,23 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void unmarkedDataPrefixedPayload_notCredentialOwnedOnImplicitCleanup() {
+        prefs.edit().putString("secure_data_token", "token-ciphertext").commit();
+
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS));
+        assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "data_token"));
+        assertEquals("token-ciphertext", prefs.getString("secure_data_token", null));
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("data_token-username", "u");
+        editor.putString("data_token-password", "p");
+        LegacyItemCleanup.removeProtected(prefs, editor, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+
+        assertEquals("token-ciphertext", prefs.getString("secure_data_token", null));
+    }
+
+    @Test
     public void pendingProtectedWrite_blocksAliasDeletionUntilItEnds() {
         SharedPreferences.Editor seed = prefs.edit();
         seed.putString("secure_example.com", "ciphertext");

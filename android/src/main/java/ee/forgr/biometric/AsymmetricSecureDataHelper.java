@@ -168,7 +168,6 @@ final class AsymmetricSecureDataHelper {
         boolean keyReplaced = false;
         if (ks.containsAlias(alias) && accessControl > 0 && storedAccessControl != accessControl) {
             ks.deleteEntry(alias);
-            prefs.edit().remove("secure_" + storageKey).apply();
             keyReplaced = true;
         }
 
@@ -180,7 +179,6 @@ final class AsymmetricSecureDataHelper {
                 return new KeyPairCreation(entry, keyReplaced);
             } catch (KeyPermanentlyInvalidatedException e) {
                 ks.deleteEntry(alias);
-                prefs.edit().remove("secure_" + storageKey).remove(secureFormatKey(storageKey)).apply();
                 keyReplaced = true;
             }
         }
@@ -200,7 +198,7 @@ final class AsymmetricSecureDataHelper {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        return new KeyPairCreation(requirePrivateKeyEntry(ks, alias), true);
+        return new KeyPairCreation(requirePrivateKeyEntry(ks, alias), keyReplaced);
     }
 
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)
