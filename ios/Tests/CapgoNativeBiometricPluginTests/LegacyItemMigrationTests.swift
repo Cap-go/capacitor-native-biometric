@@ -1375,7 +1375,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testFailedProtectedCleanupBeforeDeletionClearsNewPendingPlainMarkerForCredentials() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
-        addStandInProtectedItem(service: plugin.secureDataService, account: server, tag: KeychainItemOwner.credentialsTag)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
 
         XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
             NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
