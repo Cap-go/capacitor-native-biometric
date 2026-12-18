@@ -560,12 +560,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return { try self.deleteDataFromKeychain(key) }
             },
             deleteProtected: deleteProtected ?? {
+                var markedPartialPlain = false
+                if self.checkOwnedProtectedDataExist(key) {
+                    try self.markPendingPlainDataReplacement(key)
+                    markedPartialPlain = true
+                }
                 do {
                     try self.deleteProtectedData(key)
                     KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
                 } catch let partial as LegacyItemMigration.PartialCleanup {
-                    try self.markPendingPlainDataReplacement(key)
                     throw partial
+                } catch {
+                    if markedPartialPlain {
+                        KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
+                    }
+                    throw error
                 }
             }
         )
@@ -1277,12 +1286,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return { try self.deleteCredentialRow(server, username) }
             },
             deleteProtected: deleteProtected ?? {
+                var markedPartialPlain = false
+                if try self.checkProtectedCredentialsExist(server) {
+                    try self.markPendingPlainCredentialReplacement(server)
+                    markedPartialPlain = true
+                }
                 do {
                     try self.removeProtectedCredentialsReplacedByPlainWrite(server)
                     KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
                 } catch let partial as LegacyItemMigration.PartialCleanup {
-                    try self.markPendingPlainCredentialReplacement(server)
                     throw partial
+                } catch {
+                    if markedPartialPlain {
+                        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+                    }
+                    throw error
                 }
             }
         )

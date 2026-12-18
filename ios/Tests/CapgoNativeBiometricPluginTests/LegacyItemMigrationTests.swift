@@ -91,7 +91,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     // Occupied slot: the new value is stored as a staged copy before anything is removed.
 
     private let occupiedSuccess = [
-        "add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "addToSlot", "removeStaged"
+        "add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "addToSlot", "removeStaged"
     ]
 
     func testOccupiedSlotIsReplacedOnlyAfterTheNewValueIsStaged() {
@@ -121,7 +121,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testOccupiedSlotIsKeptWhenPlainRemovalFails() {
         let result = runReplace(add: .slotOccupied, failAt: "deleteLegacy")
         XCTAssertTrue(result.threw)
-        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy"])
+        XCTAssertEqual(result.steps, ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy"])
     }
 
     func testOccupiedSlotIsKeptWhenItsRemovalFails() {
@@ -129,7 +129,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertTrue(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot"]
         )
     }
 
@@ -189,7 +189,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertFalse(result.threw)
         XCTAssertEqual(
             result.steps,
-            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteSlot", "deleteLegacy", "addToSlot"]
+            ["add", "addStaged", "listSupersededKeepStaged", "delete:old", "deleteLegacy", "deleteSlot", "addToSlot"]
         )
     }
 
@@ -1231,6 +1231,22 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertFalse(plugin.removeLegacyDataIfProtected(dataKey))
         XCTAssertTrue(plugin.checkDataExist(dataKey))
+    }
+
+    func testPartialPlainMarkerSurvivesMarkBeforeProtectedDelete() throws {
+        try plugin.storeDataInKeychain("new", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected(
+            "newer",
+            dataKey,
+            deleteProtected: { throw LegacyItemMigration.PartialCleanup(underlying: WriteError()) }
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "newer")
     }
 
     func testPendingPlainMarkerClearIsScopedByKind() throws {

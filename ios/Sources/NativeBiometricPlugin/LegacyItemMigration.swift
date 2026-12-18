@@ -22,7 +22,7 @@ enum LegacyItemMigration {
     ///   the newest protected copy and stays: the call rejects, the write is recoverable by repeating it, and the
     ///   remaining items are retired by that retry.
     /// - slotOccupied: the new value is first stored as a staged copy next to the earlier item. Then the superseded
-    ///   items, the occupied canonical row and the plain item are removed in that order. A failure there removes only
+    ///   items, the plain item and the occupied canonical row are removed in that order. A failure there removes only
     ///   the staged copy when nothing irrecoverable was removed yet; once the occupied slot or a superseded item is
     ///   gone, the staged copy stays as the newest readable protected value. Last, the value moves from the staged copy
     ///   to the slot. If that add fails, the staged copy stays as the stored value, reads find it, and the next write
@@ -67,9 +67,9 @@ enum LegacyItemMigration {
                     try deleteSuperseded(item)
                     retired += 1
                 }
+                try deleteLegacy()
                 try deleteOccupiedSlot()
                 retired += 1
-                try deleteLegacy()
             } catch {
                 if retired == 0 {
                     do {

@@ -52,7 +52,6 @@ public class AuthActivity extends AppCompatActivity {
     // Set when this activity generated a new credential key. A key is only generated when none is usable, so any
     // ciphertext stored before belongs to a key that is gone and can no longer be decrypted.
     private boolean credentialKeyGenerated;
-    private boolean deferCredentialKeyRegenerationUntilCommit;
     private CredentialRegenerationBackup credentialRegenerationBackup;
     private boolean credentialKeyRegenerationPrepared;
     private boolean credentialEncryptPersisted;
@@ -439,15 +438,7 @@ public class AuthActivity extends AppCompatActivity {
                 )
             ) {
                 recoverCredentialKeyFromLegacyScheme(server, ks);
-            } else if (getStoredAuthValidityDuration(server) != authValidityDuration) {
-                // If the caller asked for a different auth model than the one the existing key was
-                // generated with (per-operation vs. time-based validity window), the key must be
-                // regenerated so the new setUserAuthenticationParameters() take effect — Keystore
-                // does not allow changing these parameters on an existing key.
-                deferCredentialKeyRegenerationUntilCommit = true;
-                return (SecretKey) ks.getKey(alias, null);
-            } else if (accessControl > 0 && getStoredAccessControl(server) != accessControl) {
-                deferCredentialKeyRegenerationUntilCommit = true;
+            } else if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ks)) {
                 return (SecretKey) ks.getKey(alias, null);
             } else {
                 return (SecretKey) ks.getKey(alias, null);
@@ -595,13 +586,14 @@ public class AuthActivity extends AppCompatActivity {
             String server = getIntent().getStringExtra("server");
             int accessControl = getIntent().getIntExtra("accessControl", 2);
             SecretKey key;
-            if (CredentialKeyRegenerationDefer.regenerationBeforeBiometricPrompt(deferCredentialKeyRegenerationUntilCommit)) {
+            KeyStore ksProbe = KeyStore.getInstance("AndroidKeyStore");
+            ksProbe.load(null);
+            if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ksProbe)) {
                 SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
                 credentialRegenerationBackup = CredentialRegenerationBackup.capture(prefs, server);
                 KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
                 ks.load(null);
                 deleteCredentialKey(ks, server);
-                deferCredentialKeyRegenerationUntilCommit = false;
                 credentialKeyGenerated = true;
                 credentialKeyRegenerationPrepared = true;
                 key = createNewCredentialKey(server, accessControl, authValidityDuration);
@@ -867,11 +859,30 @@ public class AuthActivity extends AppCompatActivity {
      * error); returns false if a BiometricPrompt is required (window expired or never started),
      * in which case the caller should continue with the prompt-without-CryptoObject flow.
      */
+    private boolean credentialKeyNeedsRegenerationForEncrypt(String server, int accessControl, int authValidityDuration, KeyStore ks)
+        throws GeneralSecurityException, IOException {
+        String alias = SECURE_KEY_PREFIX + server;
+        if (!ks.containsAlias(alias)) {
+            return false;
+        }
+        return CredentialKeyRegeneration.needsRegenerationForExistingAlias(
+            getStoredAuthValidityDuration(server),
+            authValidityDuration,
+            getStoredAccessControl(server),
+            accessControl
+        );
+    }
+
     private boolean tryWithoutPrompt() {
         try {
             if (isSecureWriteMode()) {
                 String server = getIntent().getStringExtra("server");
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ks)) {
+                    return false;
+                }
                 Cipher cipher = createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
                 encryptAndStoreCredentials(cipher);
             } else {
@@ -922,6 +933,11 @@ public class AuthActivity extends AppCompatActivity {
 
     private Cipher createCredentialCipherForEncrypt(String server, int accessControl, int authValidityDuration)
         throws GeneralSecurityException, IOException {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ks)) {
+            throw new UserNotAuthenticatedException("Credential key must be regenerated with a biometric prompt");
+        }
         SecretKey key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
         Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
         try {
@@ -931,8 +947,6 @@ public class AuthActivity extends AppCompatActivity {
                 throw e;
             }
             // KeyPermanentlyInvalidatedException (biometric enrollment changed) — delete and recreate.
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
             deleteCredentialKey(ks, server);
             key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
             cipher.init(Cipher.ENCRYPT_MODE, key);

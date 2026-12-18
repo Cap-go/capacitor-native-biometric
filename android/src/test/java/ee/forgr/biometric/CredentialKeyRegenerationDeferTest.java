@@ -5,15 +5,11 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
-/**
- * Documents that deferred credential key regeneration must finish before {@code BiometricPrompt}
- * authenticates the encrypt cipher, not after the prompt in the commit path.
- */
+/** Regeneration must be detected before choosing the encrypt cipher, not after encrypt starts. */
 public class CredentialKeyRegenerationDeferTest {
 
     @Test
-    public void deferredRegenerationBelongsInEncryptCryptoObjectPath() {
-        assertTrue(CredentialKeyRegenerationDefer.regenerationBeforeBiometricPrompt(true));
-        assertFalse(CredentialKeyRegenerationDefer.regenerationBeforeBiometricPrompt(false));
+    public void regenerationIsRequiredBeforeEncryptWhenAccessControlChanges() {
+        assertTrue(CredentialKeyRegeneration.needsRegenerationForExistingAlias(0, 0, 2, 1));
     }
 }
