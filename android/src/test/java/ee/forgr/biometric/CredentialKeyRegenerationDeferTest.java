@@ -12,4 +12,10 @@ public class CredentialKeyRegenerationDeferTest {
     public void regenerationIsRequiredBeforeEncryptWhenAccessControlChanges() {
         assertTrue(CredentialKeyRegeneration.needsRegenerationForExistingAlias(0, 0, 2, 1));
     }
+
+    @Test
+    public void validityWindowRetryMustRegenerateWhenAuthValidityDurationChanges() {
+        assertTrue(CredentialKeyRegeneration.needsRegenerationForExistingAlias(0, 30, 2, 2));
+        assertTrue(CredentialKeyRegeneration.needsRegenerationForExistingAlias(30, 0, 2, 2));
+    }
 }

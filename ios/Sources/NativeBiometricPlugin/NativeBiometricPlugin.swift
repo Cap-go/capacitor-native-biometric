@@ -559,15 +559,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 try self.storeDataInKeychain(value, key)
                 return { try self.deleteDataFromKeychain(key) }
             },
-            deleteProtected: deleteProtected ?? {
+            deleteProtected: {
                 var markedPartialPlain = false
                 if self.checkOwnedProtectedDataExist(key) {
                     try self.markPendingPlainDataReplacement(key)
                     markedPartialPlain = true
                 }
                 do {
-                    try self.deleteProtectedData(key)
-                    KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
+                    if let deleteProtected {
+                        try deleteProtected()
+                    } else {
+                        try self.deleteProtectedData(key)
+                    }
+                    if markedPartialPlain {
+                        KeychainPendingPlainReplacement.clear(account: self.dataAccount(key), kind: .data)
+                    }
                 } catch let partial as LegacyItemMigration.PartialCleanup {
                     throw partial
                 } catch {
@@ -1285,15 +1291,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 try self.storeCredentialsInKeychain(credentials, server)
                 return { try self.deleteCredentialRow(server, username) }
             },
-            deleteProtected: deleteProtected ?? {
+            deleteProtected: {
                 var markedPartialPlain = false
                 if try self.checkProtectedCredentialsExist(server) {
                     try self.markPendingPlainCredentialReplacement(server)
                     markedPartialPlain = true
                 }
                 do {
-                    try self.removeProtectedCredentialsReplacedByPlainWrite(server)
-                    KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+                    if let deleteProtected {
+                        try deleteProtected()
+                    } else {
+                        try self.removeProtectedCredentialsReplacedByPlainWrite(server)
+                    }
+                    if markedPartialPlain {
+                        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+                    }
                 } catch let partial as LegacyItemMigration.PartialCleanup {
                     throw partial
                 } catch {

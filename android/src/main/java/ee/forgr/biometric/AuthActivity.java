@@ -581,25 +581,30 @@ public class AuthActivity extends AppCompatActivity {
         editor.apply();
     }
 
+    private void prepareCredentialKeyRegenerationForEncrypt(String server, int accessControl, int authValidityDuration)
+        throws GeneralSecurityException, IOException {
+        KeyStore ksProbe = KeyStore.getInstance("AndroidKeyStore");
+        ksProbe.load(null);
+        if (!credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ksProbe)) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        credentialRegenerationBackup = CredentialRegenerationBackup.capture(prefs, server);
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        deleteCredentialKey(ks, server);
+        credentialKeyGenerated = true;
+        credentialKeyRegenerationPrepared = true;
+        createNewCredentialKey(server, accessControl, authValidityDuration);
+    }
+
     private BiometricPrompt.CryptoObject createCredentialEncryptCryptoObject() {
         try {
             String server = getIntent().getStringExtra("server");
             int accessControl = getIntent().getIntExtra("accessControl", 2);
             SecretKey key;
-            KeyStore ksProbe = KeyStore.getInstance("AndroidKeyStore");
-            ksProbe.load(null);
-            if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ksProbe)) {
-                SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-                credentialRegenerationBackup = CredentialRegenerationBackup.capture(prefs, server);
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                deleteCredentialKey(ks, server);
-                credentialKeyGenerated = true;
-                credentialKeyRegenerationPrepared = true;
-                key = createNewCredentialKey(server, accessControl, authValidityDuration);
-            } else {
-                key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
-            }
+            prepareCredentialKeyRegenerationForEncrypt(server, accessControl, authValidityDuration);
+            key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
             Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
             try {
                 cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -915,6 +920,7 @@ public class AuthActivity extends AppCompatActivity {
             if (isSecureWriteMode()) {
                 String server = getIntent().getStringExtra("server");
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
+                prepareCredentialKeyRegenerationForEncrypt(server, accessControl, authValidityDuration);
                 Cipher cipher = createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
                 encryptAndStoreCredentials(cipher);
             } else {
