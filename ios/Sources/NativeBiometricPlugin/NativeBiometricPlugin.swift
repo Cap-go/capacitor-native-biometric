@@ -507,7 +507,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private func assignPendingPlainCredentialUsernameAfterPlainWrite(
         logicalServer: String,
         username: String,
-        undoPlain: () throws -> Void,
+        undoPlain: @escaping () throws -> Void,
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
         markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
@@ -521,15 +521,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } catch {
             do {
                 try undoPlain()
-                try restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+                try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
             } catch let rollbackError {
                 throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
             }
             throw error
         }
-        return {
+        return { [self] in
             try undoPlain()
-            try restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+            try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
         }
     }
 
