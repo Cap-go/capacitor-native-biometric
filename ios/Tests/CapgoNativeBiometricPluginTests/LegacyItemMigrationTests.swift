@@ -1498,6 +1498,53 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
     }
 
+    func testPlainCredentialWriteRollbackRestoresPriorAuthoritativeUsername() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "A", password: "pw-a"), server)
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "B", password: "pw-b"), server)
+        try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(logicalServer: server, username: "B")
+        addStandInProtectedItem(service: server, account: "A", tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "A", password: "pw-a-new"),
+            server,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(KeychainPendingPlainReplacement.pendingPlainCredentialUsername(logicalServer: server), "B")
+        XCTAssertEqual(internetPasswordRows(server)["A"], "pw-a")
+        XCTAssertEqual(internetPasswordRows(server)["B"], "pw-b")
+    }
+
+    func testProtectedCredentialWriteRejectsUsernameMarkerOccupyingCanonicalSlot() throws {
+        let markerAtSlot: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: server,
+            kSecAttrAccount as String: "user",
+            kSecAttrGeneric as String: KeychainPendingPlainReplacement.credentialsUsernameTag,
+            kSecValueData as String: Data("marker".utf8)
+        ]
+        XCTAssertEqual(SecItemAdd(markerAtSlot as CFDictionary, nil), errSecSuccess)
+        defer {
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: server,
+                kSecAttrAccount as String: "user"
+            ] as CFDictionary)
+        }
+
+        XCTAssertThrowsError(try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "user", password: "pw"),
+            server,
+            2
+        )) { error in
+            guard case NativeBiometricPlugin.KeychainError.duplicateItem = error else {
+                return XCTFail("Expected duplicateItem, got \(error)")
+            }
+        }
+    }
+
     func testPendingUsernameMarkerFailureRollsBackPlainCredentialWrite() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
         addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)

@@ -512,6 +512,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         kind: KeychainPendingPlainReplacement.Kind,
         markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
     ) throws -> () throws -> Void {
+        let usernameMarkerBefore = KeychainPendingPlainReplacement.pendingPlainCredentialUsername(logicalServer: logicalServer)
         do {
             if let pendingPlainCredentialUsernameWriter {
                 try pendingPlainCredentialUsernameWriter(logicalServer, username)
@@ -522,14 +523,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             do {
                 try undoPlain()
                 try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+                try KeychainPendingPlainReplacement.restorePendingPlainCredentialUsername(
+                    logicalServer: logicalServer,
+                    previousUsername: usernameMarkerBefore
+                )
             } catch let rollbackError {
                 throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
             }
             throw error
         }
+        let previousUsernameMarker = usernameMarkerBefore
         return { [self] in
             try undoPlain()
             try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+            try KeychainPendingPlainReplacement.restorePendingPlainCredentialUsername(
+                logicalServer: logicalServer,
+                previousUsername: previousUsernameMarker
+            )
         }
     }
 

@@ -40,10 +40,12 @@ enum KeychainPendingPlainReplacement {
         }
     }
 
+    fileprivate static let credentialsUsernameTag = Data("capgo.pending-plain.credentials.username".utf8)
+
     /// True when the keychain item is a pending plain-replacement marker, not a credential payload.
     static func isMarkerItem(attributes: [String: Any]) -> Bool {
         guard let generic = attributes[kSecAttrGeneric as String] as? Data else { return false }
-        return generic == Kind.dataTag || generic == Kind.credentialsTag
+        return generic == Kind.dataTag || generic == Kind.credentialsTag || generic == credentialsUsernameTag
     }
 
     private static let markerBeforePlainUpdate = Data([1])
@@ -141,8 +143,6 @@ enum KeychainPendingPlainReplacement {
         }
     }
 
-    private static let credentialsUsernameTag = Data("capgo.pending-plain.credentials.username".utf8)
-
     private static func usernameMarkerAccount(logicalServer: String) -> String {
         "capgo.pending-username.credentials.\(logicalServer)"
     }
@@ -199,5 +199,14 @@ enum KeychainPendingPlainReplacement {
             kSecAttrGeneric as String: credentialsUsernameTag
         ]
         SecItemDelete(query as CFDictionary)
+    }
+
+    /// Restores the pending plain credential username marker to an earlier value, or clears it when absent before.
+    static func restorePendingPlainCredentialUsername(logicalServer: String, previousUsername: String?) throws {
+        if let previousUsername {
+            try setPendingPlainCredentialUsername(logicalServer: logicalServer, username: previousUsername)
+        } else {
+            clearPendingPlainCredentialUsername(logicalServer: logicalServer)
+        }
     }
 }

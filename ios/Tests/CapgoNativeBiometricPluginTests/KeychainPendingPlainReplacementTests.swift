@@ -31,6 +31,18 @@ final class KeychainPendingPlainReplacementTests: XCTestCase {
         super.tearDown()
     }
 
+    func testIsMarkerItemRecognizesUsernameMarkerTag() {
+        XCTAssertTrue(KeychainPendingPlainReplacement.isMarkerItem(attributes: [
+            kSecAttrGeneric as String: KeychainPendingPlainReplacement.credentialsUsernameTag
+        ]))
+        XCTAssertTrue(KeychainPendingPlainReplacement.isMarkerItem(attributes: [
+            kSecAttrGeneric as String: Data("capgo.pending-plain.credentials".utf8)
+        ]))
+        XCTAssertFalse(KeychainPendingPlainReplacement.isMarkerItem(attributes: [
+            kSecAttrGeneric as String: Data("capgo.native-biometric.credentials".utf8)
+        ]))
+    }
+
     func testPlainUpdateCommittedUpgradesMarkerPayload() throws {
         try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: "account", kind: .data)
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: "account", kind: .data))
