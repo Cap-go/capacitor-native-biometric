@@ -1498,6 +1498,48 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
     }
 
+    func testPendingUsernameMarkerFailureRollsBackPlainCredentialWrite() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        plugin.pendingPlainCredentialUsernameWriter = { _, _ in throw WriteError() }
+        defer { plugin.pendingPlainCredentialUsernameWriter = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
+            server,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(internetPasswordRows(server)["user"], "plain")
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
+        XCTAssertNil(KeychainPendingPlainReplacement.pendingPlainCredentialUsername(logicalServer: server))
+
+        let insertServer = server + "-insert"
+        addStandInProtectedItem(service: insertServer, account: "other", tag: KeychainItemOwner.credentialsTag)
+        defer {
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: insertServer
+            ] as CFDictionary)
+            SecItemDelete([
+                kSecClass as String: kSecClassInternetPassword,
+                kSecAttrServer as String: insertServer
+            ] as CFDictionary)
+        }
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "other", password: "new-pw"),
+            insertServer,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertTrue(internetPasswordRows(insertServer).isEmpty)
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: insertServer, kind: .credentials))
+    }
+
     func testPlainMarkerCommitFailureRollbackFailureRetainsDataMarker() throws {
         try plugin.storeDataInKeychain("plain", dataKey)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)

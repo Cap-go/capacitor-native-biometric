@@ -353,6 +353,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `deletePlainCredentialRows` after protected credential cleanup in unit tests.
     var plainCredentialSiblingDeletion: ((String, String) throws -> Void)?
 
+    /// Replaces `setPendingPlainCredentialUsername` in unit tests to simulate username marker write failures.
+    var pendingPlainCredentialUsernameWriter: ((String, String) throws -> Void)?
+
     private enum PlainReplacementMarkerSnapshot {
         case absent
         case uncommittedBeforePlainUpdate
@@ -498,6 +501,35 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
             }
             throw error
+        }
+    }
+
+    private func assignPendingPlainCredentialUsernameAfterPlainWrite(
+        logicalServer: String,
+        username: String,
+        undoPlain: () throws -> Void,
+        account: String,
+        kind: KeychainPendingPlainReplacement.Kind,
+        markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
+    ) throws -> () throws -> Void) {
+        do {
+            if let pendingPlainCredentialUsernameWriter {
+                try pendingPlainCredentialUsernameWriter(logicalServer, username)
+            } else {
+                try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(logicalServer: logicalServer, username: username)
+            }
+        } catch {
+            do {
+                try undoPlain()
+                try restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+            } catch let rollbackError {
+                throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
+            }
+            throw error
+        }
+        return {
+            try undoPlain()
+            try restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
         }
     }
 
@@ -1550,15 +1582,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             kind: .credentials,
                             undo: undoPlain
                         )
-                        try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(logicalServer: server, username: username)
-                        return {
-                            try undoPlain()
-                            try self.restorePlainReplacementMarker(
-                                account: server,
-                                kind: .credentials,
-                                to: markerSnapshotOnPlainRollback
-                            )
-                        }
+                        return try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
+                            logicalServer: server,
+                            username: username,
+                            undoPlain: undoPlain,
+                            account: server,
+                            kind: .credentials,
+                            markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback
+                        )
                     }
                     try self.storeCredentialsInKeychain(credentials, server)
                     let undoPlain = { try self.deleteCredentialRow(server, username) }
@@ -1568,15 +1599,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         kind: .credentials,
                         undo: undoPlain
                     )
-                    try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(logicalServer: server, username: username)
-                    return {
-                        try undoPlain()
-                        try self.restorePlainReplacementMarker(
-                            account: server,
-                            kind: .credentials,
-                            to: markerSnapshotOnPlainRollback
-                        )
-                    }
+                    return try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
+                        logicalServer: server,
+                        username: username,
+                        undoPlain: undoPlain,
+                        account: server,
+                        kind: .credentials,
+                        markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback
+                    )
                 },
                 deleteProtected: {
                     if let deleteProtected {
