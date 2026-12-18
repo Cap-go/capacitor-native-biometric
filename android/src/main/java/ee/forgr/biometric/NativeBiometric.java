@@ -429,13 +429,11 @@ public class NativeBiometric extends Plugin {
                 final String serverAlias = KEY_ALIAS;
                 final String encryptedUsername = encryptString(username, KEY_ALIAS);
                 final String encryptedPassword = encryptString(password, KEY_ALIAS);
-                boolean replaceProtected = !LegacyItemCleanup.isCredentialServerAmbiguous(prefs, serverAlias);
                 LegacyItemCleanup.commitPlainWriteReplacingProtected(
                     getContext(),
                     prefs,
                     serverAlias,
                     LegacyItemCleanup.OWNER_CREDENTIALS,
-                    replaceProtected,
                     (ignoredPrefs, editor) -> {
                         editor.putString(serverAlias + "-username", encryptedUsername);
                         LegacyItemCleanup.invalidateDisplacedOwner(editor, serverAlias + "-username");
@@ -676,8 +674,6 @@ public class NativeBiometric extends Plugin {
                 try {
                     SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                     java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-                    Object existingProtected = before.get("secure_" + storageKey);
-                    boolean hadProtectedPayload = existingProtected instanceof String;
                     AsymmetricSecureDataHelper.EncryptResult encrypted = AsymmetricSecureDataHelper.encryptAndEncode(
                         getContext(),
                         storageKey,
@@ -685,16 +681,25 @@ public class NativeBiometric extends Plugin {
                         accessControl
                     );
                     String encoded = encrypted.encoded;
-                    boolean keyReplaced = encrypted.keyReplaced && hadProtectedPayload;
+                    boolean keyReplaced = LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(
+                        before,
+                        storageKey,
+                        encrypted.keyReplaced
+                    );
                     LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
                     editor.putString("secure_" + storageKey, encoded);
                     LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
-                    LegacyItemCleanup.removeData(prefs, editor, storageKey);
                     // Success is reported, and the old Keystore key deleted, only once the write is on disk.
-                    LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, keyReplaced);
+                    LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+                        prefs,
+                        editor,
+                        before,
+                        keyReplaced,
+                        (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey)
+                    );
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
                     ) {
@@ -715,7 +720,6 @@ public class NativeBiometric extends Plugin {
                     prefs,
                     plainStorageKey,
                     LegacyItemCleanup.OWNER_DATA,
-                    true,
                     (ignoredPrefs, editor) -> editor.putString(plainStorageKey, encryptedValue)
                 );
                 call.resolve();

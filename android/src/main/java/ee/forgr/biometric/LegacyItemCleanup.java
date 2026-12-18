@@ -428,10 +428,10 @@ final class LegacyItemCleanup {
         SharedPreferences prefs,
         String key,
         int owner,
-        boolean replaceProtected,
         PlainWriteEditor writeEditor
     ) throws java.io.IOException, GeneralSecurityException {
         synchronized (commitLock(prefs)) {
+            boolean replaceProtected = owner != OWNER_CREDENTIALS || !isCredentialServerAmbiguous(prefs, key);
             java.util.Map<String, ?> before = snapshot(prefs);
             boolean ownedProtected = replaceProtected && hasProtected(prefs, key, owner);
             LegacyItemCleanup.TrackingEditor editor = trackEdit(prefs);
@@ -496,22 +496,29 @@ final class LegacyItemCleanup {
         return !hasCredentialSiblingInSnapshot(before, name);
     }
 
+    private static String storageKeyFromSecurePayloadName(String secureName) {
+        if (secureName.startsWith(SECURE_PREFIX)) {
+            return secureName.substring(SECURE_PREFIX.length());
+        }
+        return secureName;
+    }
+
     private static boolean hasCredentialSiblingInSnapshot(java.util.Map<String, ?> snapshot, String secureName) {
         if (secureName.endsWith(USERNAME_SUFFIX)) {
-            String base = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
-            String serverKey = base.startsWith(SECURE_PREFIX) ? base.substring(SECURE_PREFIX.length()) : base;
-            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, serverKey))) {
+            String siblingBase = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
+            String storageKey = storageKeyFromSecurePayloadName(secureName);
+            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
                 return false;
             }
-            return snapshot.get(credentialPasswordKey(serverKey)) instanceof String;
+            return snapshot.get(credentialPasswordKey(siblingBase)) instanceof String;
         }
         if (secureName.endsWith(PASSWORD_SUFFIX)) {
-            String base = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
-            String serverKey = base.startsWith(SECURE_PREFIX) ? base.substring(SECURE_PREFIX.length()) : base;
-            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, serverKey))) {
+            String siblingBase = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
+            String storageKey = storageKeyFromSecurePayloadName(secureName);
+            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
                 return false;
             }
-            return snapshot.get(credentialUsernameKey(serverKey)) instanceof String;
+            return snapshot.get(credentialUsernameKey(siblingBase)) instanceof String;
         }
         return false;
     }
@@ -528,17 +535,72 @@ final class LegacyItemCleanup {
      * decrypted again. A failed commit then keeps the new ciphertext in memory, paired with the new key (the next
      * successful write puts it on disk), and still throws so the call is rejected.
      */
+    @FunctionalInterface
+    interface PlainRemovalEditor {
+        void apply(SharedPreferences prefs, TrackingEditor editor);
+    }
+
+    /**
+     * Commits only the protected payload and metadata, then removes the plain copy on a separate commit so a failed
+     * protected save with an irrecoverable key does not drop the plain copy from disk.
+     */
+    static void commitProtectedPairedWithKeyThenRemovePlain(
+        SharedPreferences prefs,
+        TrackingEditor protectedEditor,
+        java.util.Map<String, ?> before,
+        boolean keyReplaced,
+        PlainRemovalEditor removePlain
+    ) throws java.io.IOException {
+        synchronized (commitLock(prefs)) {
+            commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced);
+            java.util.Map<String, ?> afterProtected = snapshot(prefs);
+            TrackingEditor plainEditor = trackEdit(prefs);
+            removePlain.apply(prefs, plainEditor);
+            commitOrRestoreLocked(prefs, plainEditor, afterProtected);
+        }
+    }
+
     static void commitPairedWithKey(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before, boolean keyReplaced)
         throws java.io.IOException {
         synchronized (commitLock(prefs)) {
-            if (!keyReplaced) {
-                commitOrRestoreLocked(prefs, editor, before);
-                return;
-            }
-            if (!editor.commit()) {
-                throw new java.io.IOException("Failed to persist the change");
-            }
+            commitPairedWithKeyLocked(prefs, editor, before, keyReplaced);
         }
+    }
+
+    private static void commitPairedWithKeyLocked(
+        SharedPreferences prefs,
+        TrackingEditor editor,
+        java.util.Map<String, ?> before,
+        boolean keyReplaced
+    ) throws java.io.IOException {
+        if (!keyReplaced) {
+            commitOrRestoreLocked(prefs, editor, before);
+            return;
+        }
+        if (!editor.commit()) {
+            throw new java.io.IOException("Failed to persist the change");
+        }
+    }
+
+    /**
+     * True when a failed asymmetric commit must keep the new ciphertext because the predecessor cannot be decrypted
+     * again. A symmetric or timed-AES predecessor stays restorable when only the RSA wrapper was added or rotated.
+     */
+    static boolean asymmetricWriteInvalidatesPredecessor(
+        java.util.Map<String, ?> before,
+        String storageKey,
+        boolean rsaPredecessorInvalidated
+    ) {
+        String secureName = SECURE_PREFIX + storageKey;
+        if (!(before.get(secureName) instanceof String)) {
+            return false;
+        }
+        Object format = before.get(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
+        boolean predecessorAsymmetric = format instanceof Integer && (Integer) format == AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC;
+        if (predecessorAsymmetric) {
+            return rsaPredecessorInvalidated;
+        }
+        return false;
     }
 
     /** True when plain credentials of a server named exactly like the alias exist. They use the server name as their Keystore alias. */

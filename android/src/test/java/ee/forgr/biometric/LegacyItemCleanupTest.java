@@ -998,7 +998,7 @@ public class LegacyItemCleanupTest {
     public void suffixCredentialSnapshot_withoutOwnerMarker_doesNotThrowWhenCheckingSibling() {
         prefs.edit().putString("secure_acct-username", "cipher").putString("acct-password", "p").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
     }
 
     @Test
@@ -1090,5 +1090,60 @@ public class LegacyItemCleanupTest {
         assertFalse(prefs.contains("secure_example.com_access_control"));
         assertFalse(prefs.contains("secure_example.com_validity"));
         assertFalse(LegacyItemCleanup.isKeyAliasRetained(prefs, "example.com"));
+    }
+
+    @Test
+    public void credentialSiblingSnapshot_usesSecurePrefixedSiblingNotPlainServerPair() {
+        prefs
+            .edit()
+            .putString("example-username", "plain-u")
+            .putString("example-password", "plain-p")
+            .putString("secure_example-username", "protected-cipher")
+            .commit();
+
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "example-username", LegacyItemCleanup.OWNER_CREDENTIALS));
+    }
+
+    @Test
+    public void asymmetricInvalidation_keepsSymmetricPredecessorRestorableOnFailure() {
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_data_token", "timed-cipher");
+        before.put(AsymmetricSecureDataHelper.secureFormatKey("data_token"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
+        before.put("secure_data_token_validity", 30);
+
+        assertFalse(LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, "data_token", true));
+    }
+
+    @Test
+    public void asymmetricInvalidation_marksAsymmetricPredecessorLostWhenRsaRotates() {
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_data_token", "rsa-cipher");
+        before.put(AsymmetricSecureDataHelper.secureFormatKey("data_token"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
+
+        assertTrue(LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, "data_token", true));
+        assertFalse(LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, "data_token", false));
+    }
+
+    @Test
+    public void protectedCommitFailure_preservesPlainCredentialsWhenKeyReplaced() throws java.io.IOException {
+        prefs.edit().putString("example.com-username", "plain-u").putString("example.com-password", "plain-p").commit();
+        storeProtectedCredentials();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor protectedEditor = new FailingDiskEditor(prefs.edit());
+        protectedEditor.putString("secure_example.com", "new-cipher");
+        LegacyItemCleanup.markOwner(protectedEditor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(prefs, protectedEditor, before, true, (prefsArg, plainEditor) ->
+                LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, "example.com")
+            );
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("plain-u", prefs.getString("example.com-username", null));
+        assertEquals("plain-p", prefs.getString("example.com-password", null));
     }
 }

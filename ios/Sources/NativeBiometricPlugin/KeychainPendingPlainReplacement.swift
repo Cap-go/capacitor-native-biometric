@@ -140,4 +140,64 @@ enum KeychainPendingPlainReplacement {
             return true
         }
     }
+
+    private static let credentialsUsernameTag = Data("capgo.pending-plain.credentials.username".utf8)
+
+    private static func usernameMarkerAccount(logicalServer: String) -> String {
+        "capgo.pending-username.credentials.\(logicalServer)"
+    }
+
+    /// Records which plain credential username is authoritative for a server during an incomplete replacement.
+    static func setPendingPlainCredentialUsername(logicalServer: String, username: String) throws {
+        let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: rowAccount,
+            kSecAttrGeneric as String: credentialsUsernameTag,
+            kSecValueData as String: Data(username.utf8)
+        ]
+        let add = SecItemAdd(query as CFDictionary, nil)
+        if add == errSecDuplicateItem {
+            let update = SecItemUpdate(
+                [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: service,
+                    kSecAttrAccount as String: rowAccount,
+                    kSecAttrGeneric as String: credentialsUsernameTag
+                ] as CFDictionary,
+                [kSecValueData as String: Data(username.utf8)] as CFDictionary
+            )
+            guard update == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: update) }
+            return
+        }
+        guard add == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: add) }
+    }
+
+    static func pendingPlainCredentialUsername(logicalServer: String) -> String? {
+        let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: rowAccount,
+            kSecAttrGeneric as String: credentialsUsernameTag,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        guard let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func clearPendingPlainCredentialUsername(logicalServer: String) {
+        let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: rowAccount,
+            kSecAttrGeneric as String: credentialsUsernameTag
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
 }

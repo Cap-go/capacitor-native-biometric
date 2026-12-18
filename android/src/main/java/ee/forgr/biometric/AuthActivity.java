@@ -861,10 +861,8 @@ public class AuthActivity extends AppCompatActivity {
             editor.putString("secure_" + server, encoded);
             if ("setSecureData".equals(mode)) {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_DATA);
-                LegacyItemCleanup.removeData(prefs, editor, server);
             } else {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
-                LegacyItemCleanup.removeCredentials(prefs, editor, server);
             }
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
@@ -873,7 +871,14 @@ public class AuthActivity extends AppCompatActivity {
             if (keyReplaced) {
                 credentialCiphertextInstalledInPreferences = true;
             }
-            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, keyReplaced);
+            final boolean secureDataMode = "setSecureData".equals(mode);
+            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(prefs, editor, before, keyReplaced, (prefsArg, plainEditor) -> {
+                if (secureDataMode) {
+                    LegacyItemCleanup.removeData(prefsArg, plainEditor, server);
+                } else {
+                    LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, server);
+                }
+            });
 
             credentialEncryptPersisted = true;
             credentialCiphertextInstalledInPreferences = false;

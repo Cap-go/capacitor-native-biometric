@@ -1595,4 +1595,39 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(stored.username, "new")
         XCTAssertEqual(stored.password, "new-pw")
     }
+
+    func testProtectedCredentialWriteCommitsMarkerBeforePlainLegacyRemoval() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "user", password: "protected"),
+            server,
+            2,
+            deleteLegacy: { try self.plugin.deletePlainLegacyFinishingProtectedCredentialWrite(self.server) }
+        )
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials))
+        XCTAssertFalse(plugin.checkCredentialsExist(server))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
+    }
+
+    func testPostCleanupSiblingDeletionFailurePrefersNewUsernameOnRead() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "old", password: "old-pw"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+        plugin.plainCredentialSiblingDeletion = { _, _ in throw WriteError() }
+        defer { plugin.plainCredentialSiblingDeletion = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "new", password: "new-pw"),
+            server
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+
+        let stored = try plugin.getCredentialsFromKeychain(server)
+        XCTAssertEqual(stored.username, "new")
+        XCTAssertEqual(stored.password, "new-pw")
+    }
 }
