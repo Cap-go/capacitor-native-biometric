@@ -554,7 +554,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let logicalAccount = self.dataAccount(key)
         let hadMarker = KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data)
         var createdMarker = false
-        var plainUpdateCommitted = false
         if self.checkOwnedProtectedDataExist(key) && !hadMarker {
             try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: logicalAccount, kind: .data)
             createdMarker = true
@@ -566,14 +565,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         try self.updateDataInKeychain(value, key)
                         if createdMarker {
                             try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
-                            plainUpdateCommitted = true
                         }
                         return { try self.updateDataInKeychain(previous, key) }
                     }
                     try self.storeDataInKeychain(value, key)
                     if createdMarker {
                         try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
-                        plainUpdateCommitted = true
                     }
                     return { try self.deleteDataFromKeychain(key) }
                 },
@@ -588,8 +585,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             )
         } catch let partial as LegacyItemMigration.PartialCleanup {
             throw partial
+        } catch let rollback as LegacyItemMigration.RollbackFailed {
+            throw rollback
         } catch {
-            if createdMarker && !plainUpdateCommitted {
+            if createdMarker {
                 KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
             }
             throw error
@@ -1315,7 +1314,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let username = credentials.username
         let hadMarker = KeychainPendingPlainReplacement.exists(account: server, kind: .credentials)
         var createdMarker = false
-        var plainUpdateCommitted = false
         if try self.checkProtectedCredentialsExist(server) && !hadMarker {
             try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
             createdMarker = true
@@ -1327,14 +1325,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         try self.updateCredentialRow(server, username, credentials.password)
                         if createdMarker {
                             try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
-                            plainUpdateCommitted = true
                         }
                         return { try self.updateCredentialRow(server, username, previous) }
                     }
                     try self.storeCredentialsInKeychain(credentials, server)
                     if createdMarker {
                         try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
-                        plainUpdateCommitted = true
                     }
                     return { try self.deleteCredentialRow(server, username) }
                 },
@@ -1349,8 +1345,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             )
         } catch let partial as LegacyItemMigration.PartialCleanup {
             throw partial
+        } catch let rollback as LegacyItemMigration.RollbackFailed {
+            throw rollback
         } catch {
-            if createdMarker && !plainUpdateCommitted {
+            if createdMarker {
                 KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
             }
             throw error

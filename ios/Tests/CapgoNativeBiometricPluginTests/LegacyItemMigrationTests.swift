@@ -1343,6 +1343,8 @@ final class LegacyItemKeychainTests: XCTestCase {
         try plugin.storeDataInKeychain("new", dataKey)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
 
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+
         XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected(
             "newer",
             dataKey,
@@ -1353,6 +1355,80 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
         XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "newer")
+    }
+
+    func testFailedProtectedCleanupBeforeDeletionClearsNewPendingPlainMarkerForData() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected(
+            "newer",
+            dataKey,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "plain")
+    }
+
+    func testFailedProtectedCleanupBeforeDeletionClearsNewPendingPlainMarkerForCredentials() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: plugin.secureDataService, account: server, tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
+            server,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
+        XCTAssertEqual(internetPasswordRows(server)["user"], "plain")
+    }
+
+    func testFailedPlainRollbackRetainsNewPendingPlainMarkerForCredentials() throws {
+        let credentials = NativeBiometricPlugin.Credentials(username: "user", password: "plain")
+        try plugin.storeCredentialsInKeychain(credentials, server)
+        addStandInProtectedItem(service: plugin.secureDataService, account: server, tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
+            server,
+            deleteProtected: {
+                try plugin.deleteCredentialRow(server, credentials.username)
+                throw WriteError()
+            }
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.RollbackFailed)
+        }
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: server, kind: .credentials))
+    }
+
+    func testFailedPlainRollbackRetainsNewPendingPlainMarkerForData() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected(
+            "newer",
+            dataKey,
+            deleteProtected: {
+                try plugin.deleteDataFromKeychain(dataKey)
+                addStandInProtectedItem(
+                    service: plugin.dataService,
+                    account: dataKey,
+                    tag: KeychainItemOwner.credentialsTag
+                )
+                throw WriteError()
+            }
+        )) { error in
+            XCTAssertTrue(error is LegacyItemMigration.RollbackFailed)
+        }
+
+        XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
     }
 
     func testPendingPlainMarkerClearIsScopedByKind() throws {
