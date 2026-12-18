@@ -1416,10 +1416,10 @@ final class LegacyItemKeychainTests: XCTestCase {
             "newer",
             dataKey,
             deleteProtected: {
-                try plugin.deleteDataFromKeychain(dataKey)
-                addStandInProtectedItem(
-                    service: plugin.dataService,
-                    account: dataKey,
+                try self.plugin.deleteDataFromKeychain(self.dataKey)
+                self.addStandInProtectedItem(
+                    service: self.plugin.dataService,
+                    account: self.dataKey,
                     tag: KeychainItemOwner.credentialsTag
                 )
                 throw WriteError()
