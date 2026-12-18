@@ -1124,7 +1124,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return lookup.status != errSecItemNotFound
     }
 
-    /// Removes every plain credential row for one server, optionally keeping one username.
+    /// Removes other plain credential rows for one server after protected cleanup finishes, keeping one username.
     func deletePlainCredentialRows(forServer server: String, exceptUsername: String? = nil) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassInternetPassword,
@@ -1468,7 +1468,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try LegacyItemMigration.writePlainReplacingProtected(
                 writePlain: {
                     if let previous = try self.plainCredentialPassword(server, username) {
-                        try self.deletePlainCredentialRows(forServer: server, exceptUsername: username)
                         try self.updateCredentialRow(server, username, credentials.password)
                         let undoPlain = { try self.updateCredentialRow(server, username, previous) }
                         try self.commitPlainReplacementMarkerIfNeeded(
@@ -1486,7 +1485,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             )
                         }
                     }
-                    try self.deletePlainCredentialRows(forServer: server, exceptUsername: username)
                     try self.storeCredentialsInKeychain(credentials, server)
                     let undoPlain = { try self.deleteCredentialRow(server, username) }
                     try self.commitPlainReplacementMarkerIfNeeded(
@@ -1510,6 +1508,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     } else {
                         try self.removeProtectedCredentialsReplacedByPlainWrite(server)
                     }
+                    try self.deletePlainCredentialRows(forServer: server, exceptUsername: username)
                     try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
                 }
             )
