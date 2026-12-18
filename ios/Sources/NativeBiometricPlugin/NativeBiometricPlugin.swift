@@ -385,6 +385,20 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return "\(prefix)\(bundle)"
     }
 
+    private func internetPasswordItemQuery(server: String, account: String? = nil) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server
+        ]
+        if let account {
+            query[kSecAttrAccount as String] = account
+        }
+        if let group = Self.defaultInternetPasswordAccessGroup {
+            query[kSecAttrAccessGroup as String] = group
+        }
+        return query
+    }
+
     private func internetPasswordSearchQuery(
         server: String,
         account: String? = nil,
@@ -392,23 +406,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         returnAttributes: Bool = false,
         returnData: Bool = false
     ) -> [String: Any] {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassInternetPassword,
-            kSecAttrServer as String: server,
-            kSecAttrSynchronizable as String: false,
-            kSecMatchLimit as String: matchLimit
-        ]
-        if let account {
-            query[kSecAttrAccount as String] = account
-        }
+        var query = internetPasswordItemQuery(server: server, account: account)
+        query[kSecMatchLimit as String] = matchLimit
         if returnAttributes {
             query[kSecReturnAttributes as String] = true
         }
         if returnData {
             query[kSecReturnData as String] = true
-        }
-        if let group = Self.defaultInternetPasswordAccessGroup {
-            query[kSecAttrAccessGroup as String] = group
         }
         return query
     }
@@ -1204,7 +1208,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Removes other plain credential rows for one server after protected cleanup finishes, keeping one username.
     func deletePlainCredentialRows(forServer server: String, exceptUsername: String? = nil) throws {
-        var query = internetPasswordSearchQuery(server: server, matchLimit: kSecMatchLimitAll, returnAttributes: true)
+        let query = internetPasswordSearchQuery(server: server, matchLimit: kSecMatchLimitAll, returnAttributes: true)
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return }
@@ -1622,22 +1626,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Updates the password of one plain credential row (server and username).
     func updateCredentialRow(_ server: String, _ username: String, _ password: String) throws {
         guard let data = password.data(using: .utf8) else { throw KeychainError.unexpectedPasswordData }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassInternetPassword,
-            kSecAttrServer as String: server,
-            kSecAttrAccount as String: username
-        ]
+        let query = internetPasswordItemQuery(server: server, account: username)
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
 
     /// Removes one plain credential row (server and username).
     func deleteCredentialRow(_ server: String, _ username: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassInternetPassword,
-            kSecAttrServer as String: server,
-            kSecAttrAccount as String: username
-        ]
+        let query = internetPasswordItemQuery(server: server, account: username)
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError.unhandledError(status: status) }
     }
@@ -1647,7 +1643,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw KeychainError.unexpectedPasswordData
         }
 
-        var query = internetPasswordSearchQuery(server: server, account: credentials.username)
+        var query = internetPasswordItemQuery(server: server, account: credentials.username)
         query[kSecValueData as String] = passwordData
 
         let status = SecItemAdd(query as CFDictionary, nil)
