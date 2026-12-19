@@ -384,6 +384,11 @@ final class LegacyItemCleanup {
         return null;
     }
 
+    /** String ciphertext at a secure_* key, including keys whose names resemble metadata suffixes. */
+    static boolean isSecureStringPayloadPreferenceEntry(String preferenceKey, Object value) {
+        return preferenceKey.startsWith(SECURE_PREFIX) && value instanceof String;
+    }
+
     /**
      * True when a coupled payload key this edit also introduced was updated by another writer, so rollback must not
      * remove the owner marker or metadata that belongs with the newer payload.

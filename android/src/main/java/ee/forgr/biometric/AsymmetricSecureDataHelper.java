@@ -319,7 +319,7 @@ final class AsymmetricSecureDataHelper {
         java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
         for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             String name = entry.getKey();
-            if (!isSecurePayloadPreferenceKey(name) || !(entry.getValue() instanceof String)) {
+            if (!LegacyItemCleanup.isSecureStringPayloadPreferenceEntry(name, entry.getValue())) {
                 continue;
             }
             String storageKey = name.substring("secure_".length());
@@ -328,10 +328,6 @@ final class AsymmetricSecureDataHelper {
             }
         }
         return keys;
-    }
-
-    private static boolean isSecurePayloadPreferenceKey(String preferenceKey) {
-        return LegacyItemCleanup.isProtectedPayloadPreferenceKey(preferenceKey);
     }
 
     private static boolean hasAsymmetricProtectedPayload(SharedPreferences prefs, String storageKey) {

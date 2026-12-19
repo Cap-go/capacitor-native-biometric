@@ -163,7 +163,7 @@ final class CredentialKeyRegeneration {
         java.util.Map<String, ?> all = prefs.getAll();
         for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
             String name = entry.getKey();
-            if (!LegacyItemCleanup.isProtectedPayloadPreferenceKey(name) || !(entry.getValue() instanceof String)) {
+            if (!LegacyItemCleanup.isSecureStringPayloadPreferenceEntry(name, entry.getValue())) {
                 continue;
             }
             String otherServer = name.substring("secure_".length());

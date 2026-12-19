@@ -356,6 +356,20 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void isAliasReservedByOtherProtectedServer_includesMetadataSuffixNamedAsymmetricDataKey() throws Exception {
+        String storageKey = "data_token_format";
+        String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(storageKey);
+        String stored = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload(storageKey, rotationAlias, "cipher");
+        prefs
+            .edit()
+            .putString("secure_" + storageKey, stored)
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .commit();
+        assertTrue(CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, rotationAlias, "other-server"));
+        assertFalse(CredentialKeyRegeneration.mayDeletePlainServerNameKeystoreAlias(prefs, rotationAlias));
+    }
+
+    @Test
     public void isAliasReservedByOtherProtectedServer_includesEmbeddedAsymmetricRotationAlias() throws Exception {
         String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias("token");
         String stored = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload("token", rotationAlias, "cipher");
