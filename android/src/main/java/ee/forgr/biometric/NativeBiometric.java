@@ -702,13 +702,6 @@ public class NativeBiometric extends Plugin {
                         (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
                         storageKey
                     );
-                    if (encrypted.aliasOverrideForCommit != null) {
-                        AsymmetricSecureDataHelper.persistAliasOverridePreference(
-                            getContext(),
-                            storageKey,
-                            encrypted.aliasOverrideForCommit
-                        );
-                    }
                     AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), encrypted);
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))

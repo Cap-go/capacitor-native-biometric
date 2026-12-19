@@ -815,7 +815,7 @@ public class AuthActivity extends AppCompatActivity {
                 finishActivity("error", 21, "No protected data found");
                 return;
             }
-            String value = AsymmetricSecureDataHelper.decryptPayload(result.getCryptoObject().getCipher(), encryptedData);
+            String value = AsymmetricSecureDataHelper.decryptPayload(result.getCryptoObject().getCipher(), encryptedData, server);
             Intent intent = new Intent();
             intent.putExtra("result", "success");
             intent.putExtra("value", value);
