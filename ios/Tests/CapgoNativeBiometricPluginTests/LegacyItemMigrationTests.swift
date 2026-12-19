@@ -121,6 +121,11 @@ final class LegacyItemMigrationTests: XCTestCase {
         let groupB = "TEAMAPP.group-b"
         let defaultCanonical: [String: Any] = [kSecAttrAccessGroup as String: groupA, kSecAttrAccount as String: "bob"]
         let foreignCanonical: [String: Any] = [kSecAttrAccessGroup as String: groupB, kSecAttrAccount as String: "bob"]
+        let stagedForeign: [String: Any] = [
+            kSecAttrAccessGroup as String: groupB,
+            kSecAttrAccount as String: KeychainItemOwner.stagedAccount("bob"),
+            kSecAttrGeneric as String: KeychainItemOwner.stagedCredentialsTag
+        ]
         let scopedDefault = NativeBiometricPlugin.slotLookupScopedToProtectedWriteGroup(
             (errSecSuccess, defaultCanonical),
             writeGroup: groupA,
@@ -131,8 +136,14 @@ final class LegacyItemMigrationTests: XCTestCase {
             writeGroup: groupA,
             defaultAccessGroup: groupA
         )
+        let scopedStagedForeign = NativeBiometricPlugin.slotLookupScopedToProtectedWriteGroup(
+            (errSecSuccess, stagedForeign),
+            writeGroup: groupA,
+            defaultAccessGroup: groupA
+        )
         XCTAssertEqual(scopedDefault.status, errSecSuccess)
         XCTAssertEqual(scopedForeign.status, errSecItemNotFound)
+        XCTAssertEqual(scopedStagedForeign.status, errSecItemNotFound)
     }
 
     func testFailedFirstSupersededRemovalLeavesThePlainItemAndRemovesTheAddedItem() {
