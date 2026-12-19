@@ -897,6 +897,13 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         ))
     }
 
+    func testProbeInstalledDefaultGenericPasswordAccessGroup() throws {
+        guard let group = NativeBiometricPlugin.probeInstalledDefaultGenericPasswordAccessGroup() else {
+            throw XCTSkip("Keychain default access group probe unavailable")
+        }
+        XCTAssertFalse(group.isEmpty)
+    }
+
     func testProtectedCredentialAccessGroupMatchesExplicitWriteGroup() {
         let defaultGroup = "TEAMAPP.example"
         XCTAssertTrue(KeychainItemOwner.protectedCredentialAccessGroupMatches(

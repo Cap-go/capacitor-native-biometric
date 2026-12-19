@@ -392,11 +392,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static var defaultInternetPasswordAccessGroup: String? {
-        defaultProtectedCredentialAccessGroup
+        resolveDefaultProtectedCredentialAccessGroup()
     }
 
-    /// App default access group for generic-password protected credentials (same entitlements as internet passwords).
-    static var defaultProtectedCredentialAccessGroup: String? {
+    private static var resolvedDefaultProtectedCredentialAccessGroupCache: String?
+    private static let defaultProtectedCredentialAccessGroupLock = NSLock()
+
+    /// Best-effort default group from bundle metadata (entitlements are not always copied into Info.plist).
+    static func defaultProtectedCredentialAccessGroupFromBundle() -> String? {
         if let groups = Bundle.main.object(forInfoDictionaryKey: "keychain-access-groups") as? [String],
            let first = groups.first,
            !first.isEmpty {
@@ -407,20 +410,77 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return "\(prefix)\(bundle)"
     }
 
+    /// App default access group for generic-password protected credentials, resolved from bundle metadata or Keychain.
+    static func resolveDefaultProtectedCredentialAccessGroup() -> String? {
+        if let cached = resolvedDefaultProtectedCredentialAccessGroupCache { return cached }
+        defaultProtectedCredentialAccessGroupLock.lock()
+        defer { defaultProtectedCredentialAccessGroupLock.unlock() }
+        if let cached = resolvedDefaultProtectedCredentialAccessGroupCache { return cached }
+        let resolved = defaultProtectedCredentialAccessGroupFromBundle()
+            ?? probeInstalledDefaultGenericPasswordAccessGroup()
+        if let resolved {
+            resolvedDefaultProtectedCredentialAccessGroupCache = resolved
+        }
+        return resolved
+    }
+
+    /// Installs a throwaway generic-password item and reads back the access group Keychain assigns by default.
+    static func probeInstalledDefaultGenericPasswordAccessGroup() -> String? {
+        let service = "capgo.default-access-group.probe.\(UUID().uuidString)"
+        let account = "capgo.default-access-group.probe"
+        let add: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data([0])
+        ]
+        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return nil }
+        defer {
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account
+            ] as CFDictionary)
+        }
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let attributes = item as? [String: Any],
+              let group = attributes[kSecAttrAccessGroup as String] as? String else {
+            return nil
+        }
+        return group
+    }
+
     private func accessGroupMatchesProtectedCredentialScope(itemGroup: String?, writeGroup: String?) -> Bool {
         KeychainItemOwner.protectedCredentialAccessGroupMatches(
             itemGroup: itemGroup,
             writeGroup: writeGroup,
-            defaultAccessGroup: Self.defaultProtectedCredentialAccessGroup
+            defaultAccessGroup: Self.resolveDefaultProtectedCredentialAccessGroup()
         )
     }
 
-    private func resolvedProtectedCredentialWriteAccessGroup(canonicalSlot: (status: OSStatus, attributes: [String: Any]?)) -> String? {
+    private func resolvedProtectedCredentialWriteAccessGroup(
+        service: String,
+        credentials: Credentials,
+        canonicalSlot: (status: OSStatus, attributes: [String: Any]?)
+    ) -> String? {
         if canonicalSlot.status == errSecSuccess,
            let group = canonicalSlot.attributes?[kSecAttrAccessGroup as String] as? String {
             return group
         }
-        return Self.defaultProtectedCredentialAccessGroup
+        let stagedSlot = slotAttributes(service: service, account: KeychainItemOwner.stagedAccount(credentials.username))
+        if stagedSlot.status == errSecSuccess,
+           let group = stagedSlot.attributes?[kSecAttrAccessGroup as String] as? String {
+            return group
+        }
+        return Self.resolveDefaultProtectedCredentialAccessGroup()
     }
 
     private func internetPasswordUnscopedSearchQuery(
@@ -1682,7 +1742,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws {
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let canonicalSlot = slotAttributes(service: server, account: credentials.username)
-        let protectedWriteAccessGroup = resolvedProtectedCredentialWriteAccessGroup(canonicalSlot: canonicalSlot)
+        let protectedWriteAccessGroup = resolvedProtectedCredentialWriteAccessGroup(
+            service: server,
+            credentials: credentials,
+            canonicalSlot: canonicalSlot
+        )
         let scopeSuperseded = protectedWriteAccessGroup != nil
         let removeOtherAccount = deleteOtherAccount ?? { account in
             let attributes = try self.protectedCredentialItemAttributes(
@@ -1877,7 +1941,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// A plain write replaces any earlier protected item for the same server in the plain row access group, so the
     /// latest write is the one that is read.
     func removeProtectedCredentialsReplacedByPlainWrite(_ server: String, matchingAccessGroup accessGroup: String? = nil) throws {
-        let writeGroup = accessGroup ?? Self.defaultProtectedCredentialAccessGroup
+        let writeGroup = accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
         try deleteProtectedCredentials(
             server,
             matchingAccessGroup: writeGroup,
