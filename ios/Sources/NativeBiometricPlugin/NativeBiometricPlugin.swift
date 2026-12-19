@@ -1754,6 +1754,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
         let protectedWriteAccessGroup = plainWriteGroup ?? defaultAccessGroup
         let scopePlainCleanup = protectedWriteAccessGroup != nil
+        let scopedLookupGroup = scopePlainCleanup ? protectedWriteAccessGroup : nil
         try LegacyItemMigration.replaceLegacy(
             addProtected: {
                 do {
@@ -1765,14 +1766,25 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     )
                     return .added
                 } catch KeychainError.duplicateItem {
-                    let lookup = self.slotAttributes(service: self.secureDataService, account: slot)
+                    let lookup = self.slotAttributes(
+                        service: self.secureDataService,
+                        account: slot,
+                        matchingAccessGroup: scopedLookupGroup
+                    )
                     switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
                     case .removable:
                         // Reads prefer a staged copy of this key, so the item at the slot is shadowed by it and may be
                         // replaced without staging again. The staged copy keeps the last stored value readable until the
                         // new item is stored (a failed add leaves it in place) and is retired as a superseded item.
-                        if self.stagedProtectedDataExists(key) {
-                            _ = try self.deleteProtectedDataItem(account: slot)
+                        if try self.stagedProtectedDataExists(
+                            key,
+                            matchingAccessGroup: protectedWriteAccessGroup,
+                            scopedToAccessGroup: scopePlainCleanup
+                        ) {
+                            _ = try self.deleteProtectedDataItem(
+                                account: slot,
+                                matchingAccessGroup: scopedLookupGroup
+                            )
                             try self.storeProtectedData(
                                 value,
                                 key,
@@ -1789,7 +1801,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                 }
             },
-            removeAddedProtected: { _ = try self.deleteProtectedDataItem(account: slot) },
+            removeAddedProtected: {
+                _ = try self.deleteProtectedDataItem(account: slot, matchingAccessGroup: scopedLookupGroup)
+            },
             deleteLegacy: { removed in
                 if let deleteLegacy {
                     try deleteLegacy(&removed)
@@ -1808,7 +1822,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 guard !stagedInUse else { return [] }
                 var superseded: [String] = []
                 for stagedAccount in KeychainItemOwner.stagedAccounts(for: slot) {
-                    let lookup = self.slotAttributes(service: self.secureDataService, account: stagedAccount)
+                    let lookup = self.slotAttributes(
+                        service: self.secureDataService,
+                        account: stagedAccount,
+                        matchingAccessGroup: scopedLookupGroup
+                    )
                     switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes, staged: true) {
                     case .removable:
                         superseded.append(stagedAccount)
@@ -1821,7 +1839,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return superseded
             },
             deleteSuperseded: { account in
-                try self.deleteProtectedDataItem(account: account, staged: true)
+                try self.deleteProtectedDataItem(
+                    account: account,
+                    staged: true,
+                    matchingAccessGroup: scopedLookupGroup
+                )
             },
             addStaged: {
                 // Any row at the staged account (another key's data, a credential) is kept: the add fails with
@@ -1836,9 +1858,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             },
             removeStaged: { _ in
-                _ = try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false)
+                _ = try self.deleteProtectedDataItem(
+                    account: staged,
+                    staged: true,
+                    failIfKept: false,
+                    matchingAccessGroup: scopedLookupGroup
+                )
             },
-            deleteOccupiedSlot: { try self.deleteProtectedDataItem(account: slot) },
+            deleteOccupiedSlot: {
+                try self.deleteProtectedDataItem(account: slot, matchingAccessGroup: scopedLookupGroup)
+            },
             addToSlot: {
                 try self.storeProtectedData(
                     value,
@@ -1854,8 +1883,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// .classifyProtectedDataSlot; staged selects the rules of a staged account). An item that is not this key's data
     /// is kept, or the call throws duplicateItem when failIfKept is set. A failed lookup throws.
     @discardableResult
-    func deleteProtectedDataItem(account: String, staged: Bool = false, failIfKept: Bool = true) throws -> Bool {
-        let lookup = slotAttributes(service: secureDataService, account: account)
+    func deleteProtectedDataItem(
+        account: String,
+        staged: Bool = false,
+        failIfKept: Bool = true,
+        matchingAccessGroup: String? = nil
+    ) throws -> Bool {
+        let lookup = slotAttributes(
+            service: secureDataService,
+            account: account,
+            matchingAccessGroup: matchingAccessGroup
+        )
         switch KeychainItemOwner.classifyProtectedDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes, staged: staged) {
         case .absent:
             return false
@@ -1933,19 +1971,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         scopedToAccessGroup: Bool
     ) throws -> Bool {
         for account in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
-            var query = KeychainItemOwner.query(
+            let lookup = slotAttributes(
                 service: secureDataService,
                 account: account,
-                tag: KeychainItemOwner.stagedDataTag
+                matchingAccessGroup: scopedToAccessGroup ? matchingAccessGroup : nil
             )
-            if scopedToAccessGroup, let matchingAccessGroup {
-                query[kSecAttrAccessGroup as String] = matchingAccessGroup
-            }
-            let status = SecItemCopyMatching(query as CFDictionary, nil)
-            if status == errSecSuccess {
+            switch KeychainItemOwner.classifyProtectedDataSlot(
+                lookupStatus: lookup.status,
+                attributes: lookup.attributes,
+                staged: true
+            ) {
+            case .removable:
                 return true
-            }
-            if status != errSecItemNotFound {
+            case .absent, .kept:
+                continue
+            case .unknown(let status):
                 throw KeychainError.unhandledError(status: status)
             }
         }
