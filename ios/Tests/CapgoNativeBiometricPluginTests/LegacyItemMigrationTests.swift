@@ -358,7 +358,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         var deleted = false
         let mustFail = LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { true },
-            deleteLegacy: { removed in deleted = true; removed = true }
+            deleteLegacy: { deleted = true }
         )
         XCTAssertTrue(mustFail)
         XCTAssertTrue(deleted)
@@ -368,7 +368,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         var deleted = false
         let mustFail = LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { false },
-            deleteLegacy: { removed in deleted = true; removed = true }
+            deleteLegacy: { deleted = true }
         )
         XCTAssertFalse(mustFail)
         XCTAssertFalse(deleted)
@@ -377,7 +377,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testReadStillFailsWhenPlainRemovalFails() throws {
         let mustFail = try LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { true },
-            deleteLegacy: { _ in throw StepError() }
+            deleteLegacy: { throw StepError() }
         )
         XCTAssertTrue(mustFail)
     }
@@ -401,7 +401,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         var deleted = false
         XCTAssertThrowsError(try LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { throw StepError() },
-            deleteLegacy: { removed in deleted = true; removed = true }
+            deleteLegacy: { deleted = true }
         ))
         XCTAssertFalse(deleted)
     }
