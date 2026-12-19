@@ -801,6 +801,14 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(plugin.checkDataExist(dataKey))
     }
 
+    func testPlainDataRowForUndoIgnoresCredentialAtPlainDataServiceSlot() throws {
+        addLegacyUntaggedProtectedCredential(service: plugin.dataService, account: dataKey, value: "credential-secret")
+        XCTAssertNil(try plugin.plainDataRowForUndo(dataKey))
+        try plugin.storeProtectedDataReplacingExisting("protected-value", dataKey, 2)
+        XCTAssertTrue(plugin.checkOwnedProtectedDataExist(dataKey))
+        XCTAssertFalse(plugin.checkDataExist(dataKey))
+    }
+
     func testSuccessfulProtectedDataWriteReplacesEarlierItemAndPlainCopy() throws {
         try plugin.storeDataInKeychain("plain", dataKey)
         addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)

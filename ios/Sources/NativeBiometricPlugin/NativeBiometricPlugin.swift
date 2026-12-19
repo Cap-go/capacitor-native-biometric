@@ -1383,34 +1383,19 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     func plainDataRowForUndo(_ key: String) throws -> PlainGenericDataRow? {
         let account = dataAccount(key)
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: dataService,
-            kSecAttrAccount as String: account,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnAttributes as String: true,
-            kSecReturnData as String: true,
-            kSecReturnPersistentRef as String: true,
-            kSecUseAuthenticationContext as String: context
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
-        guard let attributes = item as? [String: Any],
-              let valueData = attributes[kSecValueData as String] as? Data,
-              let value = String(data: valueData, encoding: .utf8)
-        else {
-            throw KeychainError.unexpectedPasswordData
-        }
-        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: status, attributes: attributes) {
+        let lookup = slotAttributes(service: dataService, account: account)
+        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
         case .absent, .kept:
             return nil
         case .unknown(let slotStatus):
             throw KeychainError.unhandledError(status: slotStatus)
         case .removable:
+            guard let attributes = lookup.attributes else {
+                throw KeychainError.unhandledError(status: errSecInternalError)
+            }
+            guard let value = try plainGenericDataPassword(account: account, attributes: attributes) else {
+                throw KeychainError.unexpectedPasswordData
+            }
             return PlainGenericDataRow(
                 service: dataService,
                 account: account,
@@ -1419,6 +1404,34 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 value: value
             )
         }
+    }
+
+    private func plainGenericDataPassword(account: String, attributes: [String: Any]) throws -> String? {
+        var query = KeychainItemOwner.deletionQuery(service: dataService, account: account, attributes: attributes)
+        query[kSecReturnData as String] = true
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            throw KeychainError.unhandledError(status: status)
+        }
+        let data: Data?
+        if let direct = item as? Data {
+            data = direct
+        } else if let payload = item as? [String: Any] {
+            data = payload[kSecValueData as String] as? Data
+        } else {
+            data = nil
+        }
+        guard let data, let value = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return value
     }
 
     func updatePlainDataRow(_ row: PlainGenericDataRow, value: String) throws {
