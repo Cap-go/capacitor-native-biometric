@@ -671,10 +671,11 @@ public class NativeBiometric extends Plugin {
 
                 startActivityForResult(call, intent, "setSecureDataResult");
             } else {
+                AsymmetricSecureDataHelper.EncryptResult encrypted = null;
                 try {
                     SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                     java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-                    AsymmetricSecureDataHelper.EncryptResult encrypted = AsymmetricSecureDataHelper.encryptAndEncode(
+                    encrypted = AsymmetricSecureDataHelper.encryptAndEncode(
                         getContext(),
                         storageKey,
                         value.getBytes(StandardCharsets.UTF_8),
@@ -692,6 +693,12 @@ public class NativeBiometric extends Plugin {
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
+                    if (encrypted.aliasOverrideForCommit != null) {
+                        editor.putString(
+                            AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(storageKey),
+                            encrypted.aliasOverrideForCommit
+                        );
+                    }
                     // Success is reported, and the old Keystore key deleted, only once the write is on disk.
                     LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
                         prefs,
@@ -701,7 +708,7 @@ public class NativeBiometric extends Plugin {
                         (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
                         storageKey
                     );
-                    AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), storageKey, encrypted);
+                    AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), encrypted);
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
                     ) {
@@ -709,7 +716,7 @@ public class NativeBiometric extends Plugin {
                     }
                     call.resolve();
                 } catch (GeneralSecurityException | IOException e) {
-                    AsymmetricSecureDataHelper.abortPendingAsymmetricRotation(getContext(), storageKey);
+                    AsymmetricSecureDataHelper.abortPendingAsymmetricRotation(getContext(), storageKey, encrypted);
                     call.reject("Failed to save data", e);
                 }
             }

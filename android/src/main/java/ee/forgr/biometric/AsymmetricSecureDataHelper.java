@@ -67,12 +67,56 @@ final class AsymmetricSecureDataHelper {
         final String encoded;
         final boolean keyReplaced;
         final String retireAliasAfterCommit;
+        final String aliasOverrideForCommit;
+        final boolean uncommittedStagedAliasCreated;
 
-        EncryptResult(String encoded, boolean keyReplaced, String retireAliasAfterCommit) {
+        EncryptResult(
+            String encoded,
+            boolean keyReplaced,
+            String retireAliasAfterCommit,
+            String aliasOverrideForCommit,
+            boolean uncommittedStagedAliasCreated
+        ) {
             this.encoded = encoded;
             this.keyReplaced = keyReplaced;
             this.retireAliasAfterCommit = retireAliasAfterCommit;
+            this.aliasOverrideForCommit = aliasOverrideForCommit;
+            this.uncommittedStagedAliasCreated = uncommittedStagedAliasCreated;
         }
+    }
+
+    static boolean requiresAsymmetricAccessControlRotation(SharedPreferences prefs, String storageKey, int accessControl) {
+        if (accessControl <= 0) {
+            return false;
+        }
+        int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
+        return storedAccessControl != accessControl;
+    }
+
+    static final class AccessControlRotationPlan {
+
+        final boolean rotate;
+        final String activeAlias;
+        final String stagedAlias;
+
+        AccessControlRotationPlan(boolean rotate, String activeAlias, String stagedAlias) {
+            this.rotate = rotate;
+            this.activeAlias = activeAlias;
+            this.stagedAlias = stagedAlias;
+        }
+    }
+
+    static AccessControlRotationPlan accessControlRotationPlan(
+        SharedPreferences prefs,
+        String storageKey,
+        int accessControl,
+        boolean activeAliasExists
+    ) {
+        String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
+        if (requiresAsymmetricAccessControlRotation(prefs, storageKey, accessControl) && activeAliasExists) {
+            return new AccessControlRotationPlan(true, activeAlias, stagedAsymmetricAlias(storageKey));
+        }
+        return new AccessControlRotationPlan(false, activeAlias, null);
     }
 
     static String stagedAsymmetricAlias(String storageKey) {
@@ -109,7 +153,9 @@ final class AsymmetricSecureDataHelper {
         return new EncryptResult(
             Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT),
             creation.keyReplaced,
-            creation.retireAliasAfterCommit
+            creation.retireAliasAfterCommit,
+            creation.aliasOverrideForCommit,
+            creation.uncommittedStagedAliasCreated
         );
     }
 
@@ -160,7 +206,7 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
-    static void finishPendingAsymmetricRotation(Context context, String storageKey, EncryptResult result) {
+    static void finishPendingAsymmetricRotation(Context context, EncryptResult result) {
         if (result.retireAliasAfterCommit == null) {
             return;
         }
@@ -170,17 +216,15 @@ final class AsymmetricSecureDataHelper {
             if (ks.containsAlias(result.retireAliasAfterCommit)) {
                 ks.deleteEntry(result.retireAliasAfterCommit);
             }
-            context
-                .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-                .edit()
-                .putString(asymmetricAliasOverrideKey(storageKey), stagedAsymmetricAlias(storageKey))
-                .apply();
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
     }
 
-    static void abortPendingAsymmetricRotation(Context context, String storageKey) {
+    static void abortPendingAsymmetricRotation(Context context, String storageKey, EncryptResult result) {
+        if (result == null || !result.uncommittedStagedAliasCreated) {
+            return;
+        }
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
@@ -212,28 +256,39 @@ final class AsymmetricSecureDataHelper {
         final KeyStore.PrivateKeyEntry entry;
         final boolean keyReplaced;
         final String retireAliasAfterCommit;
+        final String aliasOverrideForCommit;
+        final boolean uncommittedStagedAliasCreated;
 
-        KeyPairCreation(KeyStore.PrivateKeyEntry entry, boolean keyReplaced, String retireAliasAfterCommit) {
+        KeyPairCreation(
+            KeyStore.PrivateKeyEntry entry,
+            boolean keyReplaced,
+            String retireAliasAfterCommit,
+            String aliasOverrideForCommit,
+            boolean uncommittedStagedAliasCreated
+        ) {
             this.entry = entry;
             this.keyReplaced = keyReplaced;
             this.retireAliasAfterCommit = retireAliasAfterCommit;
+            this.aliasOverrideForCommit = aliasOverrideForCommit;
+            this.uncommittedStagedAliasCreated = uncommittedStagedAliasCreated;
         }
     }
 
     private static KeyPairCreation getOrCreateKeyPair(Context context, String storageKey, int accessControl)
         throws GeneralSecurityException, IOException {
-        String alias = asymmetricAlias(storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
 
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
-        int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
-        boolean keyReplaced = false;
-        String retireAliasAfterCommit = null;
-        if (ks.containsAlias(alias) && accessControl > 0 && storedAccessControl != accessControl) {
-            String staged = stagedAsymmetricAlias(storageKey);
-            int effectiveAccessControl = accessControl;
-            boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
+        String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
+        AccessControlRotationPlan rotationPlan = accessControlRotationPlan(prefs, storageKey, accessControl, ks.containsAlias(activeAlias));
+        if (rotationPlan.rotate) {
+            String staged = rotationPlan.stagedAlias;
+            boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && accessControl == 1;
+            boolean created = false;
+            if (activeAlias.equals(staged) && ks.containsAlias(staged)) {
+                ks.deleteEntry(staged);
+            }
             if (!ks.containsAlias(staged)) {
                 try {
                     generateKeyPair(staged, invalidatedByEnrollment);
@@ -248,25 +303,26 @@ final class AsymmetricSecureDataHelper {
                         throw new GeneralSecurityException("Keystore key generation failed", e);
                     }
                 }
+                created = true;
             }
-            keyReplaced = true;
-            retireAliasAfterCommit = alias;
-            return new KeyPairCreation(requirePrivateKeyEntry(ks, staged), keyReplaced, retireAliasAfterCommit);
+            return new KeyPairCreation(requirePrivateKeyEntry(ks, staged), true, activeAlias, staged, created);
         }
 
-        String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
+        boolean keyReplaced = false;
+        String retireAliasAfterCommit = null;
         if (ks.containsAlias(activeAlias)) {
             KeyStore.PrivateKeyEntry entry = requirePrivateKeyEntry(ks, activeAlias);
             try {
                 Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
                 probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
-                return new KeyPairCreation(entry, keyReplaced, retireAliasAfterCommit);
+                return new KeyPairCreation(entry, keyReplaced, retireAliasAfterCommit, null, false);
             } catch (KeyPermanentlyInvalidatedException e) {
                 ks.deleteEntry(activeAlias);
                 keyReplaced = true;
             }
         }
 
+        int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
         int effectiveAccessControl = accessControl > 0 ? accessControl : storedAccessControl;
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         try {
@@ -282,7 +338,7 @@ final class AsymmetricSecureDataHelper {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        return new KeyPairCreation(requirePrivateKeyEntry(ks, activeAlias), keyReplaced, retireAliasAfterCommit);
+        return new KeyPairCreation(requirePrivateKeyEntry(ks, activeAlias), keyReplaced, retireAliasAfterCommit, null, false);
     }
 
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)

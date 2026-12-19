@@ -484,15 +484,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func ownedProtectedDataMigrationLookup(_ key: String) -> OwnedProtectedDataMigrationLookup {
+        if checkOwnedProtectedDataExist(key) {
+            return .owned
+        }
         let slot = dataAccount(key)
         let canonical = slotAttributes(service: secureDataService, account: slot)
         switch canonical.status {
         case errSecItemNotFound:
             break
         case errSecSuccess:
-            if let attributes = canonical.attributes, KeychainItemOwner.isCanonicalDataItem(attributes: attributes) {
-                return .owned
-            }
+            break
         default:
             return .unknown(.unhandledError(status: canonical.status))
         }
@@ -502,10 +503,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             case errSecItemNotFound:
                 continue
             case errSecSuccess:
-                if let attributes = staged.attributes,
-                   KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.stagedDataTag) {
-                    return .owned
-                }
+                continue
             default:
                 return .unknown(.unhandledError(status: staged.status))
             }
@@ -518,7 +516,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         switch KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data) {
         case .unreadable:
             return .rejectPlainReadKeepLegacy(KeychainError.unhandledError(status: errSecDecode))
-        case .committed, .uncommitted, .absent:
+        case .committed:
+            return .allowPlainRead
+        case .uncommitted, .absent:
             switch ownedProtectedDataMigrationLookup(key) {
             case .owned:
                 return .rejectPlainReadDeleteLegacyIfPresent
@@ -537,7 +537,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         switch KeychainPendingPlainReplacement.markerPhase(account: server, kind: .credentials) {
         case .unreadable:
             return .rejectPlainReadKeepLegacy(KeychainError.unhandledError(status: errSecDecode))
-        case .committed, .uncommitted, .absent:
+        case .committed:
+            return .allowPlainRead
+        case .uncommitted, .absent:
             if try checkProtectedCredentialsExist(server) {
                 return .rejectPlainReadDeleteLegacyIfPresent
             }
@@ -759,7 +761,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 stagedAccountToRead = staged
                 break
             }
-            if stagedLookup.status != errSecItemNotFound {
+            if stagedLookup.status != errSecItemNotFound, stagedLookup.status != errSecSuccess {
                 return (stagedLookup.status, nil)
             }
         }
