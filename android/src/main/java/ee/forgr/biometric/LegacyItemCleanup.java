@@ -590,7 +590,7 @@ final class LegacyItemCleanup {
             beginProtectedWrite(protectedStorageKey);
             try {
                 removePlain.apply(prefs, protectedEditor);
-                commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced);
+                commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced, protectedStorageKey);
             } finally {
                 endProtectedWrite(protectedStorageKey);
             }
@@ -600,7 +600,7 @@ final class LegacyItemCleanup {
     static void commitPairedWithKey(SharedPreferences prefs, TrackingEditor editor, java.util.Map<String, ?> before, boolean keyReplaced)
         throws java.io.IOException {
         synchronized (commitLock(prefs)) {
-            commitPairedWithKeyLocked(prefs, editor, before, keyReplaced);
+            commitPairedWithKeyLocked(prefs, editor, before, keyReplaced, null);
         }
     }
 
@@ -621,7 +621,8 @@ final class LegacyItemCleanup {
         SharedPreferences prefs,
         TrackingEditor editor,
         java.util.Map<String, ?> before,
-        boolean keyReplaced
+        boolean keyReplaced,
+        String protectedStorageKey
     ) throws java.io.IOException {
         if (!keyReplaced) {
             commitOrRestoreLocked(prefs, editor, before);
@@ -630,7 +631,9 @@ final class LegacyItemCleanup {
         if (!editor.commit()) {
             java.util.Map<String, ?> after = snapshot(prefs);
             java.util.Map<String, Object> intended = editor.intendedValues();
-            String payloadKey = primarySecurePayloadKey(editor.mutatedKeys());
+            String payloadKey = protectedStorageKey != null
+                ? SECURE_PREFIX + protectedStorageKey
+                : primarySecurePayloadKey(editor.mutatedKeys());
             restoreFailedEdit(prefs, editor.mutatedKeys(), before, after, intended);
             Object retainedPayload = payloadKey == null ? null : intended.get(payloadKey);
             boolean retainPayload = retainedPayload instanceof String;
@@ -667,6 +670,9 @@ final class LegacyItemCleanup {
     ) {
         String secureName = SECURE_PREFIX + storageKey;
         if (!(before.get(secureName) instanceof String)) {
+            return false;
+        }
+        if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(before, storageKey))) {
             return false;
         }
         Object validity = before.get("secure_" + storageKey + "_validity");

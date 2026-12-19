@@ -1104,6 +1104,60 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(internetPasswordRows(server), ["old": "new-pw"])
     }
 
+    func testFailedProtectedCleanupRestoresEachPortDistinctCredentialRow() throws {
+        let username = "port-user"
+        defer {
+            for port in [443, 8443] {
+                SecItemDelete([
+                    kSecClass as String: kSecClassInternetPassword,
+                    kSecAttrServer as String: server,
+                    kSecAttrAccount as String: username,
+                    kSecAttrPort as String: port
+                ] as CFDictionary)
+            }
+        }
+        for (port, password) in [(443, "pw-443"), (8443, "pw-8443")] {
+            let item: [String: Any] = [
+                kSecClass as String: kSecClassInternetPassword,
+                kSecAttrServer as String: server,
+                kSecAttrAccount as String: username,
+                kSecAttrPort as String: port,
+                kSecValueData as String: Data(password.utf8)
+            ]
+            XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+        }
+        addStandInProtectedItem(service: server, account: username, tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: username, password: "attempt"),
+            server,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(internetPasswordPassword(server: server, account: username, port: 443), "pw-443")
+        XCTAssertEqual(internetPasswordPassword(server: server, account: username, port: 8443), "pw-8443")
+    }
+
+    private func internetPasswordPassword(server: String, account: String, port: Int) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server,
+            kSecAttrAccount as String: account,
+            kSecAttrPort as String: port,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let password = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return password
+    }
+
     // The canonical data read only returns the key's own data.
 
     func testDataReadForAKeyEqualToAnotherKeysStagedAccountDoesNotReturnThatStagedCopy() {

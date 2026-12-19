@@ -670,6 +670,15 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
+    private SecretKey requireCredentialKeyAfterRegeneration(KeyStore ks, String server) throws GeneralSecurityException {
+        String alias = SECURE_KEY_PREFIX + server;
+        SecretKey key = (SecretKey) ks.getKey(alias, null);
+        if (key == null) {
+            throw new GeneralSecurityException("Credential key missing after regeneration");
+        }
+        return key;
+    }
+
     private void restoreCredentialKeyAfterFailedRegeneration(String server) {
         if (server == null || credentialEncryptPersisted || credentialCiphertextInstalledInPreferences) {
             return;
@@ -1028,10 +1037,17 @@ public class AuthActivity extends AppCompatActivity {
         throws GeneralSecurityException, IOException {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        if (credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ks)) {
+        if (
+            !credentialKeyRegeneratedForEncrypt && credentialKeyNeedsRegenerationForEncrypt(server, accessControl, authValidityDuration, ks)
+        ) {
             throw new UserNotAuthenticatedException("Credential key must be regenerated with a biometric prompt");
         }
-        SecretKey key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
+        SecretKey key;
+        if (credentialKeyRegeneratedForEncrypt) {
+            key = requireCredentialKeyAfterRegeneration(ks, server);
+        } else {
+            key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
+        }
         Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
         try {
             cipher.init(Cipher.ENCRYPT_MODE, key);

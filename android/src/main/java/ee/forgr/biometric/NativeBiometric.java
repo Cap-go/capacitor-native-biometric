@@ -701,6 +701,7 @@ public class NativeBiometric extends Plugin {
                         (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
                         storageKey
                     );
+                    AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), storageKey, encrypted);
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
                     ) {
@@ -708,6 +709,7 @@ public class NativeBiometric extends Plugin {
                     }
                     call.resolve();
                 } catch (GeneralSecurityException | IOException e) {
+                    AsymmetricSecureDataHelper.abortPendingAsymmetricRotation(getContext(), storageKey);
                     call.reject("Failed to save data", e);
                 }
             }

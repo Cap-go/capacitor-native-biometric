@@ -13,6 +13,22 @@ enum KeychainItemOwner {
     static let stagedCredentialsTag = Data("capgo.native-biometric.staged-credentials".utf8)
 
     /// Query for an item that carries the given tag.
+    /// Deletes the exact generic-password row described by a prior attribute lookup.
+    static func deletionQuery(service: String, account: String, attributes: [String: Any]) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        if let group = attributes[kSecAttrAccessGroup as String] as? String {
+            query[kSecAttrAccessGroup as String] = group
+        }
+        if let generic = attributes[kSecAttrGeneric as String] as? Data {
+            query[kSecAttrGeneric as String] = generic
+        }
+        return query
+    }
+
     static func query(
         service: String,
         account: String? = nil,
@@ -197,6 +213,21 @@ enum KeychainItemOwner {
         reserved: Bool,
         includeAmbiguous: Bool
     ) throws -> [String] {
+        try protectedCredentialItems(
+            lookupStatus: lookupStatus,
+            items: items,
+            reserved: reserved,
+            includeAmbiguous: includeAmbiguous
+        )
+        .compactMap { $0[kSecAttrAccount as String] as? String }
+    }
+
+    static func protectedCredentialItems(
+        lookupStatus: OSStatus,
+        items: [[String: Any]]?,
+        reserved: Bool,
+        includeAmbiguous: Bool
+    ) throws -> [[String: Any]] {
         if lookupStatus == errSecItemNotFound { return [] }
         guard lookupStatus == errSecSuccess else {
             throw NativeBiometricPlugin.KeychainError.unhandledError(status: lookupStatus)
@@ -206,7 +237,6 @@ enum KeychainItemOwner {
                 if KeychainPendingPlainReplacement.isMarkerItem(attributes: item) { return false }
                 return !reserved || KeychainItemOwner.isProtectedCredentialItem(attributes: item, includeAmbiguous: includeAmbiguous)
             }
-            .compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
     /// Whether the keychain item that the attributes describe is a protected credential stored under a data service name.

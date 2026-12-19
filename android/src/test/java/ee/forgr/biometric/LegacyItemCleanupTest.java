@@ -1125,6 +1125,16 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void asymmetricInvalidation_ignoresStaleAsymmetricFormatWhenOwnerIsCredentials() {
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_acct-username", "rsa-cipher");
+        before.put(AsymmetricSecureDataHelper.secureFormatKey("acct-username"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
+        before.put(LegacyItemCleanup.ownerKey("acct-username"), LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        assertFalse(LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, "acct-username", true));
+    }
+
+    @Test
     public void replacesEarlierCiphertext_falseWhenBothProtectedCredentialSuffixSiblingsExist() {
         prefs
             .edit()
