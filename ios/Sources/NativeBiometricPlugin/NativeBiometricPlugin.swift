@@ -671,7 +671,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func classifyOwnedProtectedDataSlot(service: String, account: String, staged: Bool) -> OwnedProtectedDataSlotClassification {
-        let lookup = slotAttributes(service: service, account: account)
+        classifyOwnedProtectedDataSlot(
+            lookup: slotAttributes(service: service, account: account),
+            staged: staged
+        )
+    }
+
+    private func classifyOwnedProtectedDataSlot(
+        lookup: (status: OSStatus, attributes: [String: Any]?),
+        staged: Bool
+    ) -> OwnedProtectedDataSlotClassification {
         switch lookup.status {
         case errSecItemNotFound:
             return .absent
@@ -734,31 +743,40 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case .committed:
             return .allowPlainRead
         case .uncommitted:
-            switch ownedProtectedDataMigrationLookup(key) {
-            case .owned:
+            let scope = try plainDataLegacyProtectedCheckScope(key)
+            if try checkProtectedOwnedDataExist(
+                key,
+                matchingAccessGroup: scope.group,
+                scopedToAccessGroup: scope.scoped
+            ) {
                 return .rejectPlainReadWithoutDeletingPlain
-            case .absent:
-                if stagedProtectedDataWithoutCanonicalData(key) {
-                    return .rejectPlainReadWithoutDeletingPlain
-                }
-                return .allowPlainRead
-            case .unknown(let error):
-                return .rejectPlainReadKeepLegacy(error)
             }
+            if try stagedProtectedDataWithoutCanonicalData(
+                key,
+                matchingAccessGroup: scope.group,
+                scopedToAccessGroup: scope.scoped
+            ) {
+                return .rejectPlainReadWithoutDeletingPlain
+            }
+            return .allowPlainRead
         case .absent:
-            switch ownedProtectedDataMigrationLookup(key) {
-            case .owned:
-                let scope = try protectedDataPlainCleanupScope(key)
-                return .rejectPlainReadDeleteLegacyIfPresent(scope: scope)
-            case .absent:
-                if stagedProtectedDataWithoutCanonicalData(key) {
-                    let scope = try protectedDataPlainCleanupScope(key)
-                    return .rejectPlainReadDeleteLegacyIfPresent(scope: scope)
-                }
-                return .allowPlainRead
-            case .unknown(let error):
-                return .rejectPlainReadKeepLegacy(error)
+            let scope = try plainDataLegacyProtectedCheckScope(key)
+            let cleanupScope = PlainLegacyCleanupScope(accessGroup: scope.group, scoped: scope.scoped)
+            if try checkProtectedOwnedDataExist(
+                key,
+                matchingAccessGroup: scope.group,
+                scopedToAccessGroup: scope.scoped
+            ) {
+                return .rejectPlainReadDeleteLegacyIfPresent(scope: cleanupScope)
             }
+            if try stagedProtectedDataWithoutCanonicalData(
+                key,
+                matchingAccessGroup: scope.group,
+                scopedToAccessGroup: scope.scoped
+            ) {
+                return .rejectPlainReadDeleteLegacyIfPresent(scope: cleanupScope)
+            }
+            return .allowPlainRead
         }
     }
 
@@ -792,25 +810,57 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func plainDataLegacyProtectedCheckScope(_ key: String) throws -> (group: String?, scoped: Bool) {
+        if let row = try plainDataRowForUndo(key) {
+            let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+            return (group, group != nil)
+        }
+        if let group = Self.resolveDefaultProtectedCredentialAccessGroup() {
+            return (group, true)
+        }
+        return (nil, false)
+    }
+
     private func protectedDataPlainCleanupScope(_ key: String) throws -> PlainLegacyCleanupScope {
+        let scope = try plainDataLegacyProtectedCheckScope(key)
+        return PlainLegacyCleanupScope(accessGroup: scope.group, scoped: scope.scoped)
+    }
+
+    private func checkProtectedOwnedDataExist(
+        _ key: String,
+        matchingAccessGroup: String?,
+        scopedToAccessGroup: Bool
+    ) throws -> Bool {
         let slot = dataAccount(key)
-        let accounts = [slot] + KeychainItemOwner.stagedAccounts(for: slot)
-        for account in accounts {
-            switch classifyOwnedProtectedDataSlot(service: secureDataService, account: account, staged: account != slot) {
+        let canonicalLookup = slotAttributes(
+            service: secureDataService,
+            account: slot,
+            matchingAccessGroup: scopedToAccessGroup ? matchingAccessGroup : nil
+        )
+        switch classifyOwnedProtectedDataSlot(lookup: canonicalLookup, staged: false) {
+        case .owned:
+            return true
+        case .unknown(let error):
+            throw error
+        case .absent, .otherItem:
+            break
+        }
+        for stagedAccount in KeychainItemOwner.stagedAccounts(for: slot) {
+            let stagedLookup = slotAttributes(
+                service: secureDataService,
+                account: stagedAccount,
+                matchingAccessGroup: scopedToAccessGroup ? matchingAccessGroup : nil
+            )
+            switch classifyOwnedProtectedDataSlot(lookup: stagedLookup, staged: true) {
             case .owned:
-                let lookup = slotAttributes(service: secureDataService, account: account)
-                if lookup.status == errSecSuccess,
-                   let group = lookup.attributes?[kSecAttrAccessGroup as String] as? String {
-                    return PlainLegacyCleanupScope(accessGroup: group, scoped: true)
-                }
-                return PlainLegacyCleanupScope(accessGroup: nil, scoped: false)
+                return true
             case .unknown(let error):
                 throw error
             case .absent, .otherItem:
                 continue
             }
         }
-        return PlainLegacyCleanupScope(accessGroup: nil, scoped: false)
+        return false
     }
 
     private func plainCredentialLegacyProtectedCheckScope(
@@ -1716,16 +1766,53 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// True when only a staged protected copy remains at the canonical account and the plain row is stale.
-    private func stagedProtectedDataWithoutCanonicalData(_ key: String) -> Bool {
-        guard stagedProtectedDataExists(key) else { return false }
+    private func stagedProtectedDataWithoutCanonicalData(
+        _ key: String,
+        matchingAccessGroup: String?,
+        scopedToAccessGroup: Bool
+    ) throws -> Bool {
+        guard try stagedProtectedDataExists(key, matchingAccessGroup: matchingAccessGroup, scopedToAccessGroup: scopedToAccessGroup)
+        else { return false }
         let slot = dataAccount(key)
-        let canonical = slotAttributes(service: secureDataService, account: slot)
+        let canonical = slotAttributes(
+            service: secureDataService,
+            account: slot,
+            matchingAccessGroup: scopedToAccessGroup ? matchingAccessGroup : nil
+        )
         if canonical.status == errSecSuccess,
            let attributes = canonical.attributes,
            KeychainItemOwner.isCanonicalDataItem(attributes: attributes) {
             return false
         }
-        return canonical.status == errSecItemNotFound || canonical.status == errSecSuccess
+        if canonical.status != errSecSuccess && canonical.status != errSecItemNotFound {
+            throw KeychainError.unhandledError(status: canonical.status)
+        }
+        return true
+    }
+
+    private func stagedProtectedDataExists(
+        _ key: String,
+        matchingAccessGroup: String?,
+        scopedToAccessGroup: Bool
+    ) throws -> Bool {
+        for account in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
+            var query = KeychainItemOwner.query(
+                service: secureDataService,
+                account: account,
+                tag: KeychainItemOwner.stagedDataTag
+            )
+            if scopedToAccessGroup, let matchingAccessGroup {
+                query[kSecAttrAccessGroup as String] = matchingAccessGroup
+            }
+            let status = SecItemCopyMatching(query as CFDictionary, nil)
+            if status == errSecSuccess {
+                return true
+            }
+            if status != errSecItemNotFound {
+                throw KeychainError.unhandledError(status: status)
+            }
+        }
+        return false
     }
 
     /// Removes data-tagged protected copies for a plain write. Untagged legacy data without credential eligibility is

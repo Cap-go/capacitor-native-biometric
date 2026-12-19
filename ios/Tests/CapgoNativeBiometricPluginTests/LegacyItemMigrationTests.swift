@@ -1149,6 +1149,42 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new-plain")
     }
 
+    func testDataReadAllowsPlainWhenProtectedCopyIsInForeignAccessGroup() throws {
+        try plugin.storeDataInKeychain("plain-value", dataKey)
+        let foreignGroup = (NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup() ?? "TEAMAPP.test") + ".foreign"
+        addStandInProtectedItem(
+            service: secureDataService,
+            account: dataKey,
+            tag: KeychainItemOwner.dataTag,
+            value: "protected-foreign",
+            accessGroup: foreignGroup
+        )
+
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "plain-value")
+    }
+
+    func testPlainDataWriteThenReadSucceedsWhenForeignGroupProtectedRemains() throws {
+        let foreignGroup = (NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup() ?? "TEAMAPP.test") + ".foreign"
+        addStandInProtectedItem(
+            service: secureDataService,
+            account: dataKey,
+            tag: KeychainItemOwner.dataTag,
+            value: "protected-foreign",
+            accessGroup: foreignGroup
+        )
+
+        try plugin.storePlainDataReplacingProtected("plain-value", dataKey)
+
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "plain-value")
+        XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(
+            service: secureDataService,
+            account: dataKey,
+            generic: KeychainItemOwner.dataTag,
+            returnAttributes: true
+        ))
+    }
+
     // Credential writes: a staged data copy at the username's account is never replaced.
 
     func testCredentialWriteKeepsAStagedDataCopyAtTheUsernameAccount() {
