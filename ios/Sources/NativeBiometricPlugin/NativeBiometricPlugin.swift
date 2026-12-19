@@ -467,24 +467,66 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         )
     }
 
-    private func resolvedProtectedCredentialWriteAccessGroup(
-        service: String,
-        credentials: Credentials,
-        canonicalSlot: (status: OSStatus, attributes: [String: Any]?)
+    static func slotLookupScopedToProtectedWriteGroup(
+        _ lookup: (status: OSStatus, attributes: [String: Any]?),
+        writeGroup: String?,
+        defaultAccessGroup: String?
+    ) -> (status: OSStatus, attributes: [String: Any]?) {
+        guard writeGroup != nil else { return lookup }
+        guard lookup.status == errSecSuccess, let attributes = lookup.attributes else { return lookup }
+        let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
+        if KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: itemGroup,
+            writeGroup: writeGroup,
+            defaultAccessGroup: defaultAccessGroup
+        ) {
+            return lookup
+        }
+        return (errSecItemNotFound, nil)
+    }
+
+    static func resolveProtectedCredentialWriteAccessGroup(
+        plainCredentialAccessGroup: String?,
+        intendedWriteGroup: String?,
+        canonicalSlot: (status: OSStatus, attributes: [String: Any]?),
+        stagedSlot: (status: OSStatus, attributes: [String: Any]?),
+        defaultAccessGroup: String?
     ) -> String? {
-        if let plainGroup = try? plainCredentialRowForWrite(service, credentials.username)?.accessGroup {
-            return plainGroup
+        if let plainCredentialAccessGroup {
+            return plainCredentialAccessGroup
         }
-        if canonicalSlot.status == errSecSuccess,
-           let group = canonicalSlot.attributes?[kSecAttrAccessGroup as String] as? String {
+        if let group = accessGroupFromSlotMatchingWriteScope(
+            canonicalSlot,
+            writeGroup: intendedWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
+        ) {
             return group
         }
-        let stagedSlot = slotAttributes(service: service, account: KeychainItemOwner.stagedAccount(credentials.username))
-        if stagedSlot.status == errSecSuccess,
-           let group = stagedSlot.attributes?[kSecAttrAccessGroup as String] as? String {
+        if let group = accessGroupFromSlotMatchingWriteScope(
+            stagedSlot,
+            writeGroup: intendedWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
+        ) {
             return group
         }
-        return Self.resolveDefaultProtectedCredentialAccessGroup()
+        return intendedWriteGroup
+    }
+
+    private static func accessGroupFromSlotMatchingWriteScope(
+        _ slot: (status: OSStatus, attributes: [String: Any]?),
+        writeGroup: String?,
+        defaultAccessGroup: String?
+    ) -> String? {
+        guard slot.status == errSecSuccess, let attributes = slot.attributes else { return nil }
+        let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
+        guard KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: itemGroup,
+            writeGroup: writeGroup,
+            defaultAccessGroup: defaultAccessGroup
+        ) else {
+            return nil
+        }
+        return itemGroup ?? writeGroup
     }
 
     private func internetPasswordUnscopedSearchQuery(
@@ -1896,13 +1938,28 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteOtherAccount: ((String) throws -> Bool)? = nil
     ) throws {
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
-        let canonicalSlot = slotAttributes(service: server, account: credentials.username)
-        let protectedWriteAccessGroup = resolvedProtectedCredentialWriteAccessGroup(
-            service: server,
-            credentials: credentials,
-            canonicalSlot: canonicalSlot
+        let plainWriteGroup = try? plainCredentialRowForWrite(server, credentials.username)?.accessGroup
+        let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
+        let intendedWriteGroup = plainWriteGroup ?? defaultAccessGroup
+        let scopeWritesToGroup = intendedWriteGroup != nil
+        let canonicalSlot = Self.slotLookupScopedToProtectedWriteGroup(
+            slotAttributes(service: server, account: credentials.username),
+            writeGroup: intendedWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
         )
-        let scopeSuperseded = protectedWriteAccessGroup != nil
+        let stagedSlot = Self.slotLookupScopedToProtectedWriteGroup(
+            slotAttributes(service: server, account: staged.username),
+            writeGroup: intendedWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
+        let protectedWriteAccessGroup = Self.resolveProtectedCredentialWriteAccessGroup(
+            plainCredentialAccessGroup: plainWriteGroup,
+            intendedWriteGroup: intendedWriteGroup,
+            canonicalSlot: canonicalSlot,
+            stagedSlot: stagedSlot,
+            defaultAccessGroup: defaultAccessGroup
+        )
+        let scopeSuperseded = scopeWritesToGroup || protectedWriteAccessGroup != nil
         let removeOtherAccount = deleteOtherAccount ?? { account in
             let attributes = try self.protectedCredentialItemAttributes(
                 service: server,
@@ -1923,7 +1980,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     )
                     return .added
                 } catch KeychainError.duplicateItem {
-                    let slot = self.slotAttributes(service: server, account: credentials.username)
+                    let slot = Self.slotLookupScopedToProtectedWriteGroup(
+                        self.slotAttributes(service: server, account: credentials.username),
+                        writeGroup: intendedWriteGroup,
+                        defaultAccessGroup: defaultAccessGroup
+                    )
                     if self.isReservedKeychainService(server) && server == self.secureDataService {
                         switch KeychainItemOwner.classifyCredentialReplacementAtProtectedDataSlot(
                             lookupStatus: slot.status,
@@ -1954,12 +2015,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     } else if slot.status != errSecSuccess && slot.status != errSecItemNotFound {
                         throw KeychainError.unhandledError(status: slot.status)
                     }
-                    // Reads prefer a staged copy of this username, so the slot stays occupied until it is retired.
-                    _ = KeychainExistenceCheck.protectedItemExists(
-                        service: server,
-                        account: staged.username,
-                        generic: KeychainItemOwner.stagedCredentialsTag
-                    )
                     return .slotOccupied
                 }
             },
@@ -1984,15 +2039,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             deleteSuperseded: removeOtherAccount,
             addStaged: {
-                // Any row at the staged account (data under a data service name, or a credential stored under that
-                // literal username) is kept: the add fails with duplicateItem before anything is removed. An own staged
-                // copy never gets here, the slot is replaced directly in that case.
-                try self.storeProtectedCredentials(
+                try self.storeOrRecoverOwnedStagedProtectedCredentials(
                     staged,
-                    server,
-                    accessControl,
-                    staged: true,
-                    accessGroup: protectedWriteAccessGroup
+                    server: server,
+                    accessControl: accessControl,
+                    accessGroup: protectedWriteAccessGroup,
+                    intendedWriteGroup: intendedWriteGroup,
+                    defaultAccessGroup: defaultAccessGroup
                 )
             },
             removeStaged: { _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
@@ -2014,6 +2067,56 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             }
         )
+    }
+
+    /// Stores a staged credential copy, or overwrites an owned staged copy left from an interrupted earlier write.
+    private func storeOrRecoverOwnedStagedProtectedCredentials(
+        _ staged: Credentials,
+        server: String,
+        accessControl: Int,
+        accessGroup: String?,
+        intendedWriteGroup: String?,
+        defaultAccessGroup: String?
+    ) throws {
+        let lookup = Self.slotLookupScopedToProtectedWriteGroup(
+            slotAttributes(service: server, account: staged.username),
+            writeGroup: intendedWriteGroup ?? accessGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
+        switch KeychainItemOwner.classifyStagedSlot(
+            lookupStatus: lookup.status,
+            attributes: lookup.attributes,
+            tag: KeychainItemOwner.stagedCredentialsTag
+        ) {
+        case .absent:
+            try storeProtectedCredentials(
+                staged,
+                server,
+                accessControl,
+                staged: true,
+                accessGroup: accessGroup
+            )
+        case .removable:
+            guard let attributes = lookup.attributes,
+                  let passwordData = staged.password.data(using: .utf8)
+            else {
+                throw KeychainError.unexpectedPasswordData
+            }
+            let query = KeychainItemOwner.deletionQuery(
+                service: server,
+                account: staged.username,
+                attributes: attributes
+            )
+            let status = SecItemUpdate(
+                query as CFDictionary,
+                [kSecValueData as String: passwordData] as CFDictionary
+            )
+            guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+        case .kept:
+            throw KeychainError.duplicateItem
+        case .unknown(let status):
+            throw KeychainError.unhandledError(status: status)
+        }
     }
 
     /// Removes a staged credential copy: only a row with the staged credentials tag is one. Any other row at that

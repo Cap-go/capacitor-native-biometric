@@ -75,6 +75,34 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertEqual(result.steps, ["add", "listSuperseded", "deleteLegacy"])
     }
 
+    func testResolveProtectedCredentialWriteAccessGroupPrefersPlainGroup() {
+        let groupA = "TEAMAPP.group-a"
+        let groupB = "TEAMAPP.group-b"
+        let canonicalB: [String: Any] = [kSecAttrAccessGroup as String: groupB]
+        let resolved = NativeBiometricPlugin.resolveProtectedCredentialWriteAccessGroup(
+            plainCredentialAccessGroup: groupA,
+            intendedWriteGroup: groupA,
+            canonicalSlot: (errSecSuccess, canonicalB),
+            stagedSlot: (errSecItemNotFound, nil),
+            defaultAccessGroup: groupA
+        )
+        XCTAssertEqual(resolved, groupA)
+    }
+
+    func testResolveProtectedCredentialWriteAccessGroupIgnoresCanonicalOutsideIntendedGroup() {
+        let groupA = "TEAMAPP.group-a"
+        let groupB = "TEAMAPP.group-b"
+        let canonicalB: [String: Any] = [kSecAttrAccessGroup as String: groupB]
+        let resolved = NativeBiometricPlugin.resolveProtectedCredentialWriteAccessGroup(
+            plainCredentialAccessGroup: nil,
+            intendedWriteGroup: groupA,
+            canonicalSlot: (errSecSuccess, canonicalB),
+            stagedSlot: (errSecItemNotFound, nil),
+            defaultAccessGroup: groupA
+        )
+        XCTAssertEqual(resolved, groupA)
+    }
+
     func testFailedFirstSupersededRemovalLeavesThePlainItemAndRemovesTheAddedItem() {
         // The plain item is only touched after the protected items are retired, so it is never lost to this failure.
         let result = runReplace(add: .added, superseded: ["a", "b"], failAt: "delete:a")
@@ -382,7 +410,13 @@ final class LegacyItemKeychainTests: XCTestCase {
         ] as CFDictionary)
     }
 
-    private func addStandInProtectedItem(service: String, account: String, tag: Data? = nil, value: String = "secret") {
+    private func addStandInProtectedItem(
+        service: String,
+        account: String,
+        tag: Data? = nil,
+        value: String = "secret",
+        accessGroup: String? = nil
+    ) {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -391,6 +425,9 @@ final class LegacyItemKeychainTests: XCTestCase {
         ]
         if let tag = tag {
             query[kSecAttrGeneric as String] = tag
+        }
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
         }
         XCTAssertEqual(SecItemAdd(query as CFDictionary, nil), errSecSuccess)
     }
@@ -481,10 +518,10 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     private struct WriteError: Error {}
 
-    private func storedValue(service: String, account: String) -> String? {
+    private func storedValue(service: String, account: String, accessGroup: String? = nil) -> String? {
         let context = LAContext()
         context.interactionNotAllowed = true
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -492,6 +529,9 @@ final class LegacyItemKeychainTests: XCTestCase {
             kSecReturnData as String: true,
             kSecUseAuthenticationContext as String: context
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
@@ -1412,6 +1452,75 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
         XCTAssertNotEqual(storedValue(service: server, account: "bob"), "interrupted")
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
+    }
+
+    func testCredentialWriteOverLeftoverStageSucceedsAgainOnRetry() throws {
+        let staged = KeychainItemOwner.stagedAccount("bob")
+        addStandInProtectedItem(service: server, account: "bob", value: "interrupted")
+        addStandInProtectedItem(service: server, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "last stored")
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
+            server,
+            2
+        )
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "newer"),
+            server,
+            2
+        )
+
+        XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
+        XCTAssertFalse(protectedItemExists(service: server, account: staged))
+    }
+
+    func testProtectedCredentialWriteLeavesOtherAccessGroupRowUntouched() throws {
+        guard let defaultGroup = NativeBiometricPlugin.probeInstalledDefaultGenericPasswordAccessGroup() else {
+            throw XCTSkip("Keychain default access group probe unavailable")
+        }
+        let otherGroup = defaultGroup + ".other"
+        let otherStatus = addStandInProtectedItemStatus(
+            service: server,
+            account: "bob",
+            tag: KeychainItemOwner.credentialsTag,
+            value: "other-group-secret",
+            accessGroup: otherGroup
+        )
+        if otherStatus != errSecSuccess {
+            throw XCTSkip("Test host cannot add Keychain items in a second access group")
+        }
+        addStandInProtectedItem(service: server, account: "bob", tag: KeychainItemOwner.credentialsTag, value: "default-group-old")
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "default-group-new"),
+            server,
+            2
+        )
+
+        XCTAssertEqual(storedValue(service: server, account: "bob", accessGroup: defaultGroup), "default-group-new")
+        XCTAssertEqual(storedValue(service: server, account: "bob", accessGroup: otherGroup), "other-group-secret")
+    }
+
+    private func addStandInProtectedItemStatus(
+        service: String,
+        account: String,
+        tag: Data? = nil,
+        value: String = "secret",
+        accessGroup: String? = nil
+    ) -> OSStatus {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(value.utf8)
+        ]
+        if let tag {
+            query[kSecAttrGeneric as String] = tag
+        }
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+        return SecItemAdd(query as CFDictionary, nil)
     }
 
     // Partial protected cleanup keeps the plain write and reports it.
