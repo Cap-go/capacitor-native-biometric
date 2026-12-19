@@ -547,6 +547,21 @@ final class LegacyItemKeychainTests: XCTestCase {
         }
     }
 
+    private func pendingPlainCredentialUsernameSnapshotIfAccessible(
+        logicalServer: String,
+        accessGroup: String?
+    ) throws -> KeychainPendingPlainReplacement.PendingUsernameMarkerSnapshot {
+        do {
+            return try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
+                logicalServer: logicalServer,
+                accessGroup: accessGroup
+            )
+        } catch NativeBiometricPlugin.KeychainError.unhandledError(let status)
+            where status == errSecMissingEntitlement || status == errSecNoAccessForItem {
+            return .absent
+        }
+    }
+
     private func addStandInProtectedItem(
         service: String,
         account: String,
@@ -1363,11 +1378,14 @@ final class LegacyItemKeychainTests: XCTestCase {
         let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup()
             ?? "TEAMAPP.username-marker-scope"
         let foreignGroup = "\(writeGroup).foreign"
+        var foreignGroupMarkerEntitled = false
         defer {
-            try? KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(
-                logicalServer: server,
-                accessGroup: foreignGroup
-            )
+            if foreignGroupMarkerEntitled {
+                try? KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(
+                    logicalServer: server,
+                    accessGroup: foreignGroup
+                )
+            }
             try? KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(
                 logicalServer: server,
                 accessGroup: writeGroup
@@ -1384,6 +1402,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             username: "foreign-user",
             accessGroup: foreignGroup
         )
+        foreignGroupMarkerEntitled = installedForeignMarker
 
         if installedForeignMarker {
             let creds = try plugin.getCredentialsFromKeychain(server)
@@ -1400,7 +1419,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             username: "foreign-user",
             accessGroup: writeGroup
         )
-        switch try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
+        switch try pendingPlainCredentialUsernameSnapshotIfAccessible(
             logicalServer: server,
             accessGroup: foreignGroup
         ) {
