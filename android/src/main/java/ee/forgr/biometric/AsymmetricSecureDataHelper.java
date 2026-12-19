@@ -33,7 +33,7 @@ final class AsymmetricSecureDataHelper {
 
     static final String ASYMMETRIC_KEY_PREFIX = "NativeBiometricAsymmetric_";
     static final String ASYMMETRIC_ROTATION_KEY_PREFIX = "NativeBiometricAsymmetricRotation_";
-    static final String ASYMMETRIC_ALIAS_OVERRIDE_PREFIX = "nb_meta_asymmetric_alias_";
+    static final String ASYMMETRIC_METADATA_PREFS_NAME = "NativeBiometricAsymmetricMetadataPreferences";
     static final String FORMAT_SUFFIX = "_format";
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
@@ -108,13 +108,18 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
+    static SharedPreferences asymmetricMetadataPreferences(Context context) {
+        return context.getSharedPreferences(ASYMMETRIC_METADATA_PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
     static AccessControlRotationPlan accessControlRotationPlan(
+        Context context,
         SharedPreferences prefs,
         String storageKey,
         int accessControl,
         boolean activeAliasExists
     ) {
-        String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
+        String activeAlias = resolveAsymmetricAlias(context, storageKey);
         if (requiresAsymmetricAccessControlRotation(prefs, storageKey, accessControl) && activeAliasExists) {
             String canonical = asymmetricAlias(storageKey);
             String staged = stagedAsymmetricAlias(storageKey);
@@ -133,7 +138,7 @@ final class AsymmetricSecureDataHelper {
         }
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
         String encoded = prefs.getString("secure_" + storageKey, null);
-        String override = prefs.getString(asymmetricAliasOverrideKey(storageKey), null);
+        String override = asymmetricMetadataPreferences(context).getString(storageKey, null);
         if (result.encoded.equals(encoded) && result.aliasOverrideForCommit.equals(override)) {
             return false;
         }
@@ -144,20 +149,33 @@ final class AsymmetricSecureDataHelper {
         return ASYMMETRIC_ROTATION_KEY_PREFIX + storageKey;
     }
 
-    static String asymmetricAliasOverrideKey(String storageKey) {
-        return ASYMMETRIC_ALIAS_OVERRIDE_PREFIX + storageKey;
+    static void persistAliasOverridePreference(Context context, String storageKey, String aliasOverride) throws IOException {
+        if (!asymmetricMetadataPreferences(context).edit().putString(storageKey, aliasOverride).commit()) {
+            throw new IOException("Failed to persist asymmetric alias override");
+        }
     }
 
-    static void clearAliasOverridePreferences(SharedPreferences.Editor editor, String storageKey) {
-        editor.remove(asymmetricAliasOverrideKey(storageKey));
+    static void clearAliasOverridePreference(Context context, String storageKey) {
+        asymmetricMetadataPreferences(context).edit().remove(storageKey).apply();
     }
 
-    static String resolveAsymmetricAlias(SharedPreferences prefs, String storageKey) {
-        String stored = prefs.getString(asymmetricAliasOverrideKey(storageKey), null);
+    static void putAliasOverridePreferenceForTests(Context context, String storageKey, String aliasOverride) {
+        asymmetricMetadataPreferences(context).edit().putString(storageKey, aliasOverride).commit();
+    }
+
+    static String resolveAsymmetricAlias(Context context, String storageKey) {
+        String stored = asymmetricMetadataPreferences(context).getString(storageKey, null);
         if (stored != null && !stored.isEmpty()) {
             return stored;
         }
         return asymmetricAlias(storageKey);
+    }
+
+    static void refuseRotationDestinationReservedByPlainCredentials(SharedPreferences prefs, String destinationAlias)
+        throws GeneralSecurityException {
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, destinationAlias)) {
+            throw new GeneralSecurityException("Cannot rotate asymmetric key while plain credentials reserve the destination alias");
+        }
     }
 
     static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
@@ -221,9 +239,7 @@ final class AsymmetricSecureDataHelper {
             ks.load(null);
             ks.deleteEntry(asymmetricAlias(storageKey));
             ks.deleteEntry(stagedAsymmetricAlias(storageKey));
-            SharedPreferences.Editor editor = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE).edit();
-            clearAliasOverridePreferences(editor, storageKey);
-            editor.apply();
+            clearAliasOverridePreference(context, storageKey);
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
@@ -309,10 +325,17 @@ final class AsymmetricSecureDataHelper {
         ks.load(null);
 
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
-        String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
-        AccessControlRotationPlan rotationPlan = accessControlRotationPlan(prefs, storageKey, accessControl, ks.containsAlias(activeAlias));
+        String activeAlias = resolveAsymmetricAlias(context, storageKey);
+        AccessControlRotationPlan rotationPlan = accessControlRotationPlan(
+            context,
+            prefs,
+            storageKey,
+            accessControl,
+            ks.containsAlias(activeAlias)
+        );
         if (rotationPlan.rotate) {
             String destinationAlias = rotationPlan.stagedAlias;
+            refuseRotationDestinationReservedByPlainCredentials(prefs, destinationAlias);
             boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && accessControl == 1;
             boolean created = false;
             if (ks.containsAlias(destinationAlias)) {
@@ -371,7 +394,7 @@ final class AsymmetricSecureDataHelper {
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)
         throws GeneralSecurityException, IOException {
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
-        String alias = resolveAsymmetricAlias(prefs, storageKey);
+        String alias = resolveAsymmetricAlias(context, storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
         if (!ks.containsAlias(alias)) {

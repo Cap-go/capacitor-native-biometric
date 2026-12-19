@@ -693,12 +693,6 @@ public class NativeBiometric extends Plugin {
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
-                    if (encrypted.aliasOverrideForCommit != null) {
-                        editor.putString(
-                            AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(storageKey),
-                            encrypted.aliasOverrideForCommit
-                        );
-                    }
                     // Success is reported, and the old Keystore key deleted, only once the write is on disk.
                     LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
                         prefs,
@@ -708,6 +702,13 @@ public class NativeBiometric extends Plugin {
                         (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
                         storageKey
                     );
+                    if (encrypted.aliasOverrideForCommit != null) {
+                        AsymmetricSecureDataHelper.persistAliasOverridePreference(
+                            getContext(),
+                            storageKey,
+                            encrypted.aliasOverrideForCommit
+                        );
+                    }
                     AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), encrypted);
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
@@ -823,7 +824,6 @@ public class NativeBiometric extends Plugin {
             editor.remove("secure_" + storageKey + "_access_control");
             LegacyItemCleanup.removeOwner(editor, storageKey);
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
-            AsymmetricSecureDataHelper.clearAliasOverridePreferences(editor, storageKey);
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
             if (

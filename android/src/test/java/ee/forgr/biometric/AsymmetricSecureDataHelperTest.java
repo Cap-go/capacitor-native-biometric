@@ -5,9 +5,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.security.GeneralSecurityException;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -28,6 +30,7 @@ public class AsymmetricSecureDataHelperTest {
         context = RuntimeEnvironment.getApplication();
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         prefs.edit().clear().commit();
+        AsymmetricSecureDataHelper.asymmetricMetadataPreferences(context).edit().clear().commit();
     }
 
     @Test
@@ -48,37 +51,40 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
-    public void asymmetricAliasOverrideKey_doesNotCollideWithSiblingSecurePayloadKey() {
-        String primary = "data_foo";
-        String sibling = "data_foo_asymmetric_alias";
-        assertNotEquals(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(primary), "secure_" + sibling);
-    }
-
-    @Test
     public void resolveAsymmetricAlias_ignoresSiblingPayloadStoredAtLegacyCollisionKeyName() {
         String primary = "data_foo";
         String siblingPayloadKey = "secure_data_foo_asymmetric_alias";
         prefs.edit().putString(siblingPayloadKey, "sibling-cipher").commit();
         assertEquals(
             AsymmetricSecureDataHelper.asymmetricAlias(primary),
-            AsymmetricSecureDataHelper.resolveAsymmetricAlias(prefs, primary)
+            AsymmetricSecureDataHelper.resolveAsymmetricAlias(context, primary)
         );
     }
 
     @Test
-    public void clearAliasOverridePreferences_doesNotRemoveSiblingSecurePayload() {
+    public void resolveAsymmetricAlias_ignoresCredentialUsernameStoredInMainPrefs() {
+        String storageKey = "data_foo-username";
+        String credentialServer = "nb_meta_asymmetric_alias_data_foo";
+        prefs.edit().putString(LegacyItemCleanup.credentialUsernameKey(credentialServer), "plain-user").commit();
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, storageKey, "rotation-alias");
+        assertEquals("rotation-alias", AsymmetricSecureDataHelper.resolveAsymmetricAlias(context, storageKey));
+        assertEquals("plain-user", prefs.getString(LegacyItemCleanup.credentialUsernameKey(credentialServer), null));
+    }
+
+    @Test
+    public void clearAliasOverridePreference_doesNotTouchMainPrefsPayloadOrCredentials() {
         String primary = "data_foo";
         String siblingPayloadKey = "secure_data_foo_asymmetric_alias";
         prefs
             .edit()
             .putString(siblingPayloadKey, "sibling-cipher")
-            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(primary), "alias-override")
+            .putString(LegacyItemCleanup.credentialUsernameKey(primary), "u")
             .commit();
-        SharedPreferences.Editor editor = prefs.edit();
-        AsymmetricSecureDataHelper.clearAliasOverridePreferences(editor, primary);
-        editor.commit();
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, primary, "alias-override");
+        AsymmetricSecureDataHelper.clearAliasOverridePreference(context, primary);
         assertEquals("sibling-cipher", prefs.getString(siblingPayloadKey, null));
-        assertFalse(prefs.contains(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(primary)));
+        assertEquals("u", prefs.getString(LegacyItemCleanup.credentialUsernameKey(primary), null));
+        assertFalse(AsymmetricSecureDataHelper.asymmetricMetadataPreferences(context).contains(primary));
     }
 
     @Test
@@ -91,14 +97,15 @@ public class AsymmetricSecureDataHelperTest {
     @Test
     public void resolveAsymmetricAlias_prefersStoredOverride() {
         String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
-        prefs.edit().putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged).commit();
-        assertEquals(staged, AsymmetricSecureDataHelper.resolveAsymmetricAlias(prefs, STORAGE_KEY));
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, STORAGE_KEY, staged);
+        assertEquals(staged, AsymmetricSecureDataHelper.resolveAsymmetricAlias(context, STORAGE_KEY));
     }
 
     @Test
     public void accessControlRotationPlan_rotatesAgainstActiveCanonicalAlias() {
         prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 1).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan plan = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            context,
             prefs,
             STORAGE_KEY,
             2,
@@ -112,12 +119,10 @@ public class AsymmetricSecureDataHelperTest {
     @Test
     public void accessControlRotationPlan_rotatesBackToCanonicalWhenActiveIsStaged() {
         String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
-        prefs
-            .edit()
-            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged)
-            .putInt("secure_" + STORAGE_KEY + "_access_control", 2)
-            .commit();
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, STORAGE_KEY, staged);
+        prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 2).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan plan = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            context,
             prefs,
             STORAGE_KEY,
             1,
@@ -132,6 +137,7 @@ public class AsymmetricSecureDataHelperTest {
     public void accessControlRotationPlan_skipsWhenAccessControlMatches() {
         prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 2).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan plan = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            context,
             prefs,
             STORAGE_KEY,
             2,
@@ -139,6 +145,18 @@ public class AsymmetricSecureDataHelperTest {
         );
         assertFalse(plan.rotate);
         assertNull(plan.stagedAlias);
+    }
+
+    @Test
+    public void refuseRotationDestinationReservedByPlainCredentials_rejectsOccupiedAlias() throws GeneralSecurityException {
+        String destination = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        prefs.edit().putString(LegacyItemCleanup.credentialUsernameKey(destination), "u").commit();
+        try {
+            AsymmetricSecureDataHelper.refuseRotationDestinationReservedByPlainCredentials(prefs, destination);
+            fail("Expected rotation rejection");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
     }
 
     @Test
@@ -166,11 +184,8 @@ public class AsymmetricSecureDataHelperTest {
             staged,
             true
         );
-        prefs
-            .edit()
-            .putString("secure_" + STORAGE_KEY, "cipher")
-            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged)
-            .commit();
+        prefs.edit().putString("secure_" + STORAGE_KEY, "cipher").commit();
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, STORAGE_KEY, staged);
         assertFalse(AsymmetricSecureDataHelper.shouldAbortStagedAliasAfterFailure(context, STORAGE_KEY, retained));
     }
 
@@ -180,18 +195,17 @@ public class AsymmetricSecureDataHelperTest {
         String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
         prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 1).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan first = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            context,
             prefs,
             STORAGE_KEY,
             2,
             true
         );
         assertNotEquals(first.stagedAlias, first.activeAlias);
-        prefs
-            .edit()
-            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), first.stagedAlias)
-            .putInt("secure_" + STORAGE_KEY + "_access_control", 2)
-            .commit();
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, STORAGE_KEY, first.stagedAlias);
+        prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 2).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan second = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            context,
             prefs,
             STORAGE_KEY,
             1,
@@ -215,12 +229,10 @@ public class AsymmetricSecureDataHelperTest {
         );
         assertFalse(firstRotation.keyReplaced);
         assertNotEquals(firstRotation.aliasOverrideForCommit, firstRotation.retireAliasAfterCommit);
-        prefs
-            .edit()
-            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged)
-            .putInt("secure_" + STORAGE_KEY + "_access_control", 2)
-            .commit();
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, STORAGE_KEY, staged);
+        prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 2).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan thirdRotationPlan = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            context,
             prefs,
             STORAGE_KEY,
             1,
@@ -254,7 +266,6 @@ public class AsymmetricSecureDataHelperTest {
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
         LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
         editor.putString("secure_" + STORAGE_KEY, "new-cipher");
-        editor.putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged);
         editor.putInt("secure_" + STORAGE_KEY + "_access_control", 2);
         boolean keyReplaced = LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, STORAGE_KEY, false);
         assertFalse(keyReplaced);
@@ -264,7 +275,7 @@ public class AsymmetricSecureDataHelperTest {
             // expected
         }
         assertEquals("old-cipher", prefs.getString("secure_" + STORAGE_KEY, null));
-        assertFalse(prefs.contains(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY)));
+        assertFalse(AsymmetricSecureDataHelper.asymmetricMetadataPreferences(context).contains(STORAGE_KEY));
         assertEquals(1, prefs.getInt("secure_" + STORAGE_KEY + "_access_control", -1));
         AsymmetricSecureDataHelper.EncryptResult pending = new AsymmetricSecureDataHelper.EncryptResult(
             "new-cipher",
@@ -290,9 +301,8 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
-    public void finishPendingRotation_doesNotWriteAliasOverrideToPrefs() {
-        String overrideKey = AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY);
-        prefs.edit().putString(overrideKey, "pending-staged").commit();
+    public void finishPendingRotation_doesNotWriteAliasOverrideToMetadataPrefs() {
+        AsymmetricSecureDataHelper.putAliasOverridePreferenceForTests(context, STORAGE_KEY, "pending-staged");
         AsymmetricSecureDataHelper.EncryptResult retired = new AsymmetricSecureDataHelper.EncryptResult(
             "cipher",
             true,
@@ -301,6 +311,6 @@ public class AsymmetricSecureDataHelperTest {
             true
         );
         AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(context, retired);
-        assertEquals("pending-staged", prefs.getString(overrideKey, null));
+        assertEquals("pending-staged", AsymmetricSecureDataHelper.asymmetricMetadataPreferences(context).getString(STORAGE_KEY, null));
     }
 }
