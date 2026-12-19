@@ -1710,6 +1710,29 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
     }
 
+    func testCredentialWriteRecoversBiometricStagedCopyWithoutReadingPassword() throws {
+        let staged = KeychainItemOwner.stagedAccount("bob")
+        let canonical = NativeBiometricPlugin.Credentials(username: "bob", password: "interrupted")
+        let stagedCredentials = NativeBiometricPlugin.Credentials(username: staged, password: "last stored")
+        do {
+            try plugin.storeProtectedCredentials(canonical, server, 2)
+            try plugin.storeProtectedCredentials(stagedCredentials, server, 2, staged: true)
+        } catch KeychainError.unhandledError(let status) where status == errSecAuthFailed || status == errSecNotAvailable {
+            throw XCTSkip("This host cannot store items that require a passcode (status \(status))")
+        }
+
+        XCTAssertNil(storedValue(service: server, account: staged))
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
+            server,
+            2
+        )
+
+        XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
+        XCTAssertFalse(protectedItemExists(service: server, account: staged))
+    }
+
     func testProtectedCredentialWriteSurfacesPartialCleanupWhenPlainDeletionStopsAfterFirstRow() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "alice", password: "1"), server)
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "bob", password: "2"), server)

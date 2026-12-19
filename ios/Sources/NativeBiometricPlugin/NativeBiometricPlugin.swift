@@ -2603,47 +2603,53 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let attributes = lookup.attributes else {
                 throw KeychainError.unhandledError(status: errSecInternalError)
             }
-            let existingPassword = try protectedCredentialPassword(
+            if try updateStagedProtectedCredentialPassword(
+                service: server,
+                account: staged.username,
+                attributes: attributes,
+                password: staged.password
+            ) {
+                return true
+            }
+            if let existingPassword = try protectedCredentialPassword(
                 service: server,
                 account: staged.username,
                 attributes: attributes
-            )
-            if existingPassword == staged.password {
-                return true
-            }
-            if existingPassword == nil,
-               try updateStagedProtectedCredentialPassword(
-                   service: server,
-                   account: staged.username,
-                   attributes: attributes,
-                   password: staged.password
-               ) {
+            ) {
+                if existingPassword == staged.password {
+                    return true
+                }
+                ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
+                _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
+                do {
+                    try storeProtectedCredentials(
+                        staged,
+                        server,
+                        accessControl,
+                        staged: true,
+                        accessGroup: accessGroup
+                    )
+                } catch {
+                    ownedStagedCredentialRollbackSnapshot = nil
+                    try storeProtectedCredentials(
+                        Credentials(username: staged.username, password: existingPassword),
+                        server,
+                        accessControl,
+                        staged: true,
+                        accessGroup: accessGroup
+                    )
+                    throw error
+                }
                 return false
             }
-            guard let existingPassword else {
-                throw KeychainError.duplicateItem
-            }
-            ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
             _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
-            do {
-                try storeProtectedCredentials(
-                    staged,
-                    server,
-                    accessControl,
-                    staged: true,
-                    accessGroup: accessGroup
-                )
-            } catch {
-                ownedStagedCredentialRollbackSnapshot = nil
-                try storeProtectedCredentials(
-                    Credentials(username: staged.username, password: existingPassword),
-                    server,
-                    accessControl,
-                    staged: true,
-                    accessGroup: accessGroup
-                )
-                throw error
-            }
+            try storeProtectedCredentials(
+                staged,
+                server,
+                accessControl,
+                staged: true,
+                accessGroup: accessGroup
+            )
             return false
         case .kept:
             throw KeychainError.duplicateItem
@@ -2713,6 +2719,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if status == errSecItemNotFound {
             return false
         }
+        if status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            return false
+        }
         guard status == errSecSuccess else {
             throw KeychainError.unhandledError(status: status)
         }
@@ -2732,6 +2741,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound {
+            return nil
+        }
+        if status == errSecAuthFailed || status == errSecInteractionNotAllowed {
             return nil
         }
         guard status == errSecSuccess else {
