@@ -1201,7 +1201,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         // replaced without staging again. The staged copy keeps the last stored value readable until the
                         // new item is stored (a failed add leaves it in place) and is retired as a superseded item.
                         if self.stagedProtectedDataExists(key) {
-                            try self.deleteProtectedDataItem(account: slot)
+                            _ = try self.deleteProtectedDataItem(account: slot)
                             try self.storeProtectedData(value, key, accessControl)
                             return .added
                         }
@@ -1242,7 +1242,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 // directly in that case.
                 try self.storeProtectedData(value, key, accessControl, staged: true)
             },
-            removeStaged: { try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false) },
+            removeStaged: { _ = try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false) },
             deleteOccupiedSlot: { try self.deleteProtectedDataItem(account: slot) },
             addToSlot: { try self.storeProtectedData(value, key, accessControl) }
         )
@@ -1631,7 +1631,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         generic: KeychainItemOwner.stagedCredentialsTag
                     ) {
                         let occupiedAttributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
-                        try self.deleteProtectedCredentialItem(
+                        _ = try self.deleteProtectedCredentialItem(
                             service: server,
                             account: credentials.username,
                             attributes: occupiedAttributes
@@ -1644,7 +1644,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             removeAddedProtected: {
                 let attributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
-                return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
+                _ = try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
             deleteLegacy: deleteLegacy,
             supersededProtected: { stagedInUse in
@@ -1659,7 +1659,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 // copy never gets here, the slot is replaced directly in that case.
                 try self.storeProtectedCredentials(staged, server, accessControl, staged: true)
             },
-            removeStaged: { try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
+            removeStaged: { _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
             deleteOccupiedSlot: {
                 let attributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
                 return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
