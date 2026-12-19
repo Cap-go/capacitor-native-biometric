@@ -374,6 +374,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// True when `addStaged` overwrote an owned staged credential in place; rollback must not delete it.
     private var ownedStagedCredentialRecoveredInPlace = false
     private var ownedStagedCredentialRollbackSnapshot: Credentials?
+    private var ownedStagedCredentialStagedWasMutated = false
 
     private enum PlainReplacementMarkerSnapshot {
         case absent
@@ -2413,6 +2414,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws {
         ownedStagedCredentialRecoveredInPlace = false
         ownedStagedCredentialRollbackSnapshot = nil
+        ownedStagedCredentialStagedWasMutated = false
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let plainWriteGroup = try? plainCredentialRowForWrite(server, credentials.username)?.accessGroup
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
@@ -2543,7 +2545,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 let matchingWriteGroup = intendedWriteGroup ?? protectedWriteAccessGroup
                 if isRollback {
                     if let rollback = self.ownedStagedCredentialRollbackSnapshot {
-                        _ = try? self.deleteStagedCredentialItem(
+                        _ = try self.deleteStagedCredentialItem(
                             service: server,
                             account: staged.username,
                             failIfKept: false,
@@ -2558,11 +2560,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             accessGroup: protectedWriteAccessGroup
                         )
                         self.ownedStagedCredentialRollbackSnapshot = nil
+                        self.ownedStagedCredentialStagedWasMutated = false
                         return
                     }
-                    if self.ownedStagedCredentialRecoveredInPlace {
+                    if self.ownedStagedCredentialRecoveredInPlace || self.ownedStagedCredentialStagedWasMutated {
                         return
                     }
+                    return
                 }
                 _ = try self.deleteStagedCredentialItem(
                     service: server,
@@ -2631,6 +2635,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             stagedRecoveryPasswordReadInFlight = testRecordStagedRecoveryPasswordReads
             defer { stagedRecoveryPasswordReadInFlight = false }
             if stagedCredentialRowRequiresAuthentication(attributes) {
+                ownedStagedCredentialStagedWasMutated = true
                 if try updateStagedProtectedCredentialPassword(
                     service: server,
                     account: staged.username,
@@ -2658,6 +2663,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     return true
                 }
                 ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
+                ownedStagedCredentialStagedWasMutated = true
                 _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
                 do {
                     try storeProtectedCredentials(
@@ -2668,7 +2674,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         accessGroup: accessGroup
                     )
                 } catch {
-                    ownedStagedCredentialRollbackSnapshot = nil
                     try storeProtectedCredentials(
                         Credentials(username: staged.username, password: existingPassword),
                         server,
@@ -2680,23 +2685,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return false
             }
-            if try updateStagedProtectedCredentialPassword(
-                service: server,
-                account: staged.username,
-                attributes: attributes,
-                password: staged.password
-            ) {
-                return false
-            }
-            _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
-            try storeProtectedCredentials(
-                staged,
-                server,
-                accessControl,
-                staged: true,
-                accessGroup: accessGroup
-            )
-            return false
+            throw KeychainError.unexpectedPasswordData
         case .kept:
             throw KeychainError.duplicateItem
         case .unknown(let status):
