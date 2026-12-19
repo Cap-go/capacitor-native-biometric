@@ -206,7 +206,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedCredentialsReplacingExisting(credentials, server, accessControl)
-                try clearPendingPlainCredentialsMarkerAfterReplacement(server)
+                try clearAllPendingPlainCredentialsMarkers(forServer: server)
                 call.resolve()
             } catch {
                 call.reject(error.localizedDescription)
@@ -1114,7 +1114,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedDataReplacingExisting(value, key, accessControl)
-                try clearPendingPlainDataMarkerAfterReplacement(dataAccount(key))
+                try clearAllPendingPlainDataMarkers(forLogicalAccount: dataAccount(key), dataKey: key)
                 call.resolve()
             } catch {
                 call.reject(error.localizedDescription)
@@ -1287,7 +1287,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             try deleteDataFromKeychain(key)
             try deleteProtectedData(key, includingUntagged: true)
-            try clearPendingPlainDataMarkerAfterReplacement(dataAccount(key))
+            try clearAllPendingPlainDataMarkers(forLogicalAccount: dataAccount(key), dataKey: key)
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -3359,6 +3359,20 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: group)
         }
         try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: nil)
+    }
+
+    private func clearAllPendingPlainDataMarkers(forLogicalAccount logicalAccount: String, dataKey: String) throws {
+        var groups = Set<String>()
+        if let defaultGroup = Self.resolveDefaultProtectedCredentialAccessGroup() {
+            groups.insert(defaultGroup)
+        }
+        if let rowGroup = try plainDataRowForUndo(dataKey)?.accessGroup {
+            groups.insert(rowGroup)
+        }
+        for group in groups {
+            try clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: group)
+        }
+        try clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: nil)
     }
 
     // Delete user Credentials from Keychain
