@@ -698,7 +698,6 @@ public class NativeBiometric extends Plugin {
                             AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(storageKey),
                             encrypted.aliasOverrideForCommit
                         );
-                        editor.remove(AsymmetricSecureDataHelper.legacyAsymmetricAliasOverrideKey(storageKey));
                     }
                     // Success is reported, and the old Keystore key deleted, only once the write is on disk.
                     LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(

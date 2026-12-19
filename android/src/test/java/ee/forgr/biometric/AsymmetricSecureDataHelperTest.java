@@ -55,10 +55,30 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
-    public void resolveAsymmetricAlias_readsLegacyOverridePreference() {
-        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
-        prefs.edit().putString(AsymmetricSecureDataHelper.legacyAsymmetricAliasOverrideKey(STORAGE_KEY), staged).commit();
-        assertEquals(staged, AsymmetricSecureDataHelper.resolveAsymmetricAlias(prefs, STORAGE_KEY));
+    public void resolveAsymmetricAlias_ignoresSiblingPayloadStoredAtLegacyCollisionKeyName() {
+        String primary = "data_foo";
+        String siblingPayloadKey = "secure_data_foo_asymmetric_alias";
+        prefs.edit().putString(siblingPayloadKey, "sibling-cipher").commit();
+        assertEquals(
+            AsymmetricSecureDataHelper.asymmetricAlias(primary),
+            AsymmetricSecureDataHelper.resolveAsymmetricAlias(prefs, primary)
+        );
+    }
+
+    @Test
+    public void clearAliasOverridePreferences_doesNotRemoveSiblingSecurePayload() {
+        String primary = "data_foo";
+        String siblingPayloadKey = "secure_data_foo_asymmetric_alias";
+        prefs
+            .edit()
+            .putString(siblingPayloadKey, "sibling-cipher")
+            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(primary), "alias-override")
+            .commit();
+        SharedPreferences.Editor editor = prefs.edit();
+        AsymmetricSecureDataHelper.clearAliasOverridePreferences(editor, primary);
+        editor.commit();
+        assertEquals("sibling-cipher", prefs.getString(siblingPayloadKey, null));
+        assertFalse(prefs.contains(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(primary)));
     }
 
     @Test

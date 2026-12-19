@@ -148,20 +148,12 @@ final class AsymmetricSecureDataHelper {
         return ASYMMETRIC_ALIAS_OVERRIDE_PREFIX + storageKey;
     }
 
-    static String legacyAsymmetricAliasOverrideKey(String storageKey) {
-        return "secure_" + storageKey + "_asymmetric_alias";
-    }
-
     static void clearAliasOverridePreferences(SharedPreferences.Editor editor, String storageKey) {
         editor.remove(asymmetricAliasOverrideKey(storageKey));
-        editor.remove(legacyAsymmetricAliasOverrideKey(storageKey));
     }
 
     static String resolveAsymmetricAlias(SharedPreferences prefs, String storageKey) {
         String stored = prefs.getString(asymmetricAliasOverrideKey(storageKey), null);
-        if (stored == null || stored.isEmpty()) {
-            stored = prefs.getString(legacyAsymmetricAliasOverrideKey(storageKey), null);
-        }
         if (stored != null && !stored.isEmpty()) {
             return stored;
         }
