@@ -454,6 +454,7 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     override func tearDown() {
+        plugin.testPlainCredentialRowDeletionHook = nil
         try? KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
         try? KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
         try? KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
@@ -1699,6 +1700,30 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
+    }
+
+    func testProtectedCredentialWriteSurfacesPartialCleanupWhenPlainDeletionStopsAfterFirstRow() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "alice", password: "1"), server)
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "bob", password: "2"), server)
+        var deletedDuringHook = 0
+        plugin.testPlainCredentialRowDeletionHook = { count in
+            deletedDuringHook = count
+            if count >= 1 {
+                throw WriteError()
+            }
+        }
+
+        XCTAssertThrowsError(
+            try plugin.storeProtectedCredentialsReplacingExisting(
+                NativeBiometricPlugin.Credentials(username: "new", password: "new-pw"),
+                server,
+                2
+            )
+        ) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+        XCTAssertEqual(deletedDuringHook, 1)
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
     }
 
     // Partial protected cleanup keeps the plain write and reports it.

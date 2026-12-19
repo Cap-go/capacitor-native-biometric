@@ -352,6 +352,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `deletePlainCredentialRows` after protected credential cleanup in unit tests.
     var plainCredentialSiblingDeletion: ((String, String) throws -> Void)?
 
+    /// Called in tests after each successful plain credential row removal during legacy cleanup.
+    internal var testPlainCredentialRowDeletionHook: ((_ deletedCount: Int) throws -> Void)?
+
     /// Replaces post-cleanup pending plain data marker removal in unit tests.
     var plainDataMarkerClearAfterReplacement: ((String) throws -> Void)?
 
@@ -927,7 +930,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     func deletePlainLegacyFinishingProtectedCredentialWrite(
         _ server: String,
         matchingAccessGroup: String? = nil,
-        scopedToAccessGroup: Bool = false
+        scopedToAccessGroup: Bool = false,
+        legacyRemoved: inout Bool
     ) throws {
         if scopedToAccessGroup {
             let group = matchingAccessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
@@ -936,7 +940,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     forServer: server,
                     exceptUsername: nil,
                     matchingAccessGroup: group,
-                    filterRowsToAccessGroupScope: true
+                    filterRowsToAccessGroupScope: true,
+                    legacyRemoved: &legacyRemoved
                 )
                 return
             }
@@ -946,11 +951,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 forServer: server,
                 exceptUsername: nil,
                 matchingAccessGroup: matchingAccessGroup,
-                filterRowsToAccessGroupScope: true
+                filterRowsToAccessGroupScope: true,
+                legacyRemoved: &legacyRemoved
             )
             return
         }
-        try deleteScopedPlainCredentialRowsForMigration(forServer: server, exceptUsername: nil)
+        try deleteScopedPlainCredentialRowsForMigration(
+            forServer: server,
+            exceptUsername: nil,
+            legacyRemoved: &legacyRemoved
+        )
     }
 
     func deletePlainLegacyFinishingProtectedDataWrite(_ key: String) throws {
@@ -2320,10 +2330,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     try self.deletePlainLegacyFinishingProtectedCredentialWrite(
                         server,
                         matchingAccessGroup: protectedWriteAccessGroup,
-                        scopedToAccessGroup: scopeSuperseded
+                        scopedToAccessGroup: scopeSuperseded,
+                        legacyRemoved: &removed
                     )
                 }
-                removed = true
             },
             supersededProtected: { stagedInUse in
                 try self.protectedCredentialAccounts(
@@ -3021,7 +3031,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func deleteScopedPlainCredentialRowsForMigration(
         forServer server: String,
-        exceptUsername: String?
+        exceptUsername: String?,
+        legacyRemoved: inout Bool
     ) throws {
         let scope = try plainCredentialLegacyProtectedCheckScope(server)
         if scope.scoped, let group = scope.group {
@@ -3029,15 +3040,27 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 forServer: server,
                 exceptUsername: exceptUsername,
                 matchingAccessGroup: group,
-                filterRowsToAccessGroupScope: true
+                filterRowsToAccessGroupScope: true,
+                legacyRemoved: &legacyRemoved
             )
             return
         }
-        try deletePlainCredentialRows(forServer: server, exceptUsername: exceptUsername, matchingAccessGroup: nil)
+        try deletePlainCredentialRows(
+            forServer: server,
+            exceptUsername: exceptUsername,
+            matchingAccessGroup: nil,
+            legacyRemoved: &legacyRemoved
+        )
     }
 
     private func deleteAllPlainCredentialRows(forServer server: String, exceptUsername: String?) throws {
-        try deletePlainCredentialRows(forServer: server, exceptUsername: exceptUsername, matchingAccessGroup: nil)
+        var unused = false
+        try deletePlainCredentialRows(
+            forServer: server,
+            exceptUsername: exceptUsername,
+            matchingAccessGroup: nil,
+            legacyRemoved: &unused
+        )
     }
 
     func deletePlainCredentialRows(
@@ -3045,6 +3068,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         exceptUsername: String?,
         matchingAccessGroup: String?,
         filterRowsToAccessGroupScope: Bool = false
+    ) throws {
+        var unused = false
+        try deletePlainCredentialRows(
+            forServer: server,
+            exceptUsername: exceptUsername,
+            matchingAccessGroup: matchingAccessGroup,
+            filterRowsToAccessGroupScope: filterRowsToAccessGroupScope,
+            legacyRemoved: &unused
+        )
+    }
+
+    func deletePlainCredentialRows(
+        forServer server: String,
+        exceptUsername: String?,
+        matchingAccessGroup: String?,
+        filterRowsToAccessGroupScope: Bool = false,
+        legacyRemoved: inout Bool
     ) throws {
         let scopedQuery = internetPasswordSearchQuery(
             server: server,
@@ -3061,6 +3101,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let queries: [[String: Any]] = [scopedQuery, unscopedQuery]
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
         var seenPersistentRefs = Set<Data>()
+        var deletedCount = 0
         for query in queries {
             var item: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -3085,7 +3126,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     seenPersistentRefs.insert(ref)
                 }
                 guard let row = plainInternetPasswordDeletionRowFromAttributes(attributes, fallbackServer: server) else { continue }
-                try deleteCredentialRow(row)
+                let status = SecItemDelete(row.mutationQuery() as CFDictionary)
+                guard status == errSecSuccess || status == errSecItemNotFound else {
+                    throw KeychainError.unhandledError(status: status)
+                }
+                if status == errSecSuccess {
+                    legacyRemoved = true
+                    deletedCount += 1
+                    try testPlainCredentialRowDeletionHook?(deletedCount)
+                }
             }
         }
     }
