@@ -535,9 +535,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             if KeychainItemOwner.isUntaggedProtectedItem(attributes: attributes) {
                 return .otherItem
             }
-            if !KeychainItemOwner.isOwnerTagged(attributes: attributes) {
-                return .owned
-            }
             return .otherItem
         default:
             return .unknown(.unhandledError(status: lookup.status))

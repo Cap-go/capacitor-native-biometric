@@ -770,6 +770,29 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         XCTAssertTrue(exists(service: secureService))
     }
 
+    func testUntaggedRowWithPlainAccessibilityDoesNotTriggerImplicitDataCleanup() throws {
+        try plugin.storeDataInKeychain("plain", key)
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: secureService,
+            kSecAttrAccount as String: key,
+            kSecValueData as String: Data("other".utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked as String
+        ]
+        XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+        defer {
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: secureService,
+                kSecAttrAccount as String: key
+            ] as CFDictionary)
+        }
+
+        XCTAssertFalse(plugin.checkOwnedProtectedDataExist(key))
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(key))
+        XCTAssertTrue(plugin.checkDataExist(key))
+    }
+
     func testStrictPlainDataCleanupRemovesPlainDataAndKeepsProtectedItem() throws {
         try plugin.storeDataInKeychain("plain", key)
         try plugin.deleteDataFromKeychain(key)
