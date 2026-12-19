@@ -959,7 +959,7 @@ public class LegacyItemCleanupTest {
 
         boolean threw = false;
         try {
-            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+            LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
                 prefs,
                 editor,
                 before,
@@ -1335,7 +1335,7 @@ public class LegacyItemCleanupTest {
 
         boolean threw = false;
         try {
-            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+            LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
                 prefs,
                 protectedEditor,
                 before,

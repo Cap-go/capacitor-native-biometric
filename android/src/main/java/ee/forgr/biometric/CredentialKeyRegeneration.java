@@ -56,19 +56,22 @@ final class CredentialKeyRegeneration {
     }
 
     static void deleteCredentialKeystoreAliasesForServer(KeyStore ks, SharedPreferences prefs, String server)
-        throws GeneralSecurityException {
+        throws GeneralSecurityException, KeyStoreException {
         for (String alias : aliasesAssociatedWithProtectedServer(prefs, server)) {
             if (!mayDeleteCredentialKeystoreAlias(prefs, alias, server)) {
                 continue;
             }
-            try {
-                if (ks.containsAlias(alias)) {
-                    ks.deleteEntry(alias);
-                }
-            } catch (KeyStoreException ignored) {
-                // Best effort only.
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias);
             }
         }
+    }
+
+    static boolean mayDeletePlainServerNameKeystoreAlias(SharedPreferences prefs, String server) {
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, server)) {
+            return false;
+        }
+        return !isAliasReservedByOtherProtectedServer(prefs, server, server);
     }
 
     static boolean mayDeleteCredentialKeystoreAlias(SharedPreferences prefs, String alias, String thisServer) {
@@ -99,6 +102,9 @@ final class CredentialKeyRegeneration {
             candidates.add(legacyNumberedRotationAlias(server, suffix));
         }
         for (String candidate : candidates) {
+            if (candidate.equals(activeAlias)) {
+                continue;
+            }
             if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
                 continue;
             }

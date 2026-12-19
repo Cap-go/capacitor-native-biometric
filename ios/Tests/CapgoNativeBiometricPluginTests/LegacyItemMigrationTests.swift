@@ -335,9 +335,9 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     override func tearDown() {
-        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
-        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
-        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+        try? KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
+        try? KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
+        try? KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
         KeychainPendingPlainReplacement.service = "CapgoNativeBiometricPendingPlain"
         try? plugin.deleteCredentialsFromKeychain(server)
         try? plugin.deleteProtectedCredentials(server)
@@ -1001,6 +1001,8 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(plugin.checkOwnedProtectedDataExist(dataKey))
         XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new")
         XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
+        let canonical = plugin.slotAttributes(service: secureDataService, account: dataKey)
+        XCTAssertEqual(canonical.status, errSecItemNotFound)
     }
 
     func testPlainDataWriteKeepsAmbiguousUntaggedLegacyProtectedCredentialAtDataSlot() throws {
@@ -1790,7 +1792,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
     func testPendingPlainMarkerClearIsScopedByKind() throws {
         try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
-        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
+        try? KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
         KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
         XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))

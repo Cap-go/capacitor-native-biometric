@@ -802,6 +802,11 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     /** Package-visible for unit tests. */
+    static boolean predecessorKeyInvalidatedForCommit(boolean keyReplaced, boolean stagedCredentialKeyRotation) {
+        return keyReplaced && !stagedCredentialKeyRotation;
+    }
+
+    /** Package-visible for unit tests. */
     static boolean mayDeleteCredentialKeystoreAliasForRotation(SharedPreferences prefs, String alias, String server) {
         return CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, alias, server);
     }
@@ -1002,16 +1007,21 @@ public class AuthActivity extends AppCompatActivity {
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
             // its key can read. A first protected write restores the snapshot, so the plain value stays.
+            boolean stagedCredentialKeyRotation = credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null;
             boolean keyReplaced = LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated);
-            if (keyReplaced) {
+            boolean predecessorKeyInvalidatedForCommit = keyReplaced && !stagedCredentialKeyRotation;
+            if (predecessorKeyInvalidatedForCommit) {
                 credentialCiphertextInstalledInPreferences = true;
             }
             final boolean secureDataMode = "setSecureData".equals(mode);
-            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+            final String serverForCleanup = server;
+            final boolean[] keyCleanupIncomplete = { false };
+            final String[] keyCleanupDetail = { null };
+            LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
                 prefs,
                 editor,
                 before,
-                keyReplaced,
+                predecessorKeyInvalidatedForCommit,
                 (prefsArg, plainEditor) -> {
                     if (secureDataMode) {
                         LegacyItemCleanup.removeData(prefsArg, plainEditor, server);
@@ -1022,16 +1032,27 @@ public class AuthActivity extends AppCompatActivity {
                         plainEditor.putInt(AsymmetricSecureDataHelper.secureFormatKey(server), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
                     }
                 },
-                server
+                server,
+                () -> {
+                    try {
+                        finishCredentialKeyRotationAfterSuccessfulEncrypt(serverForCleanup);
+                    } catch (GeneralSecurityException | IOException e) {
+                        keyCleanupIncomplete[0] = true;
+                        keyCleanupDetail[0] = e.getMessage();
+                    }
+                }
             );
 
-            finishCredentialKeyRotationAfterSuccessfulEncrypt(server);
             credentialEncryptPersisted = true;
             credentialCiphertextInstalledInPreferences = false;
             credentialKeyRegenerationPrepared = false;
             credentialKeyRegeneratedForEncrypt = false;
             credentialRegenerationBackup = null;
-            finishActivity();
+            if (keyCleanupIncomplete[0]) {
+                finishActivity("success", null, "Saved credentials but key cleanup was incomplete: " + keyCleanupDetail[0]);
+            } else {
+                finishActivity();
+            }
         } catch (Exception e) {
             restoreCredentialKeyAfterFailedRegeneration(getIntent().getStringExtra("server"));
             finishActivity("error", 0, "Failed to encrypt credentials: " + e.getMessage());

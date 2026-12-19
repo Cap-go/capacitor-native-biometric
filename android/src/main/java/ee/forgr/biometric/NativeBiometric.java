@@ -589,6 +589,7 @@ public class NativeBiometric extends Plugin {
 
                 try {
                     CredentialKeyRegeneration.deleteCredentialKeystoreAliasesForServer(getKeyStore(), prefs, KEY_ALIAS);
+                    deletePlainCredentialKeystoreAliasIfUnused(prefs, KEY_ALIAS);
                 } catch (GeneralSecurityException e) {
                     call.reject("Preferences were removed but the Keystore key could not be deleted");
                     return;
@@ -696,7 +697,7 @@ public class NativeBiometric extends Plugin {
                     editor.putInt("secure_" + storageKey + "_access_control", accessControl);
                     editor.putInt("secure_" + storageKey + "_validity", 0);
                     // Success is reported, and the old Keystore key deleted, only once the write is on disk.
-                    LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+                    LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
                         prefs,
                         editor,
                         before,
@@ -1017,6 +1018,17 @@ public class NativeBiometric extends Plugin {
             keyStore.load(null);
         }
         return keyStore;
+    }
+
+    private void deletePlainCredentialKeystoreAliasIfUnused(SharedPreferences prefs, String server)
+        throws GeneralSecurityException, IOException {
+        if (!CredentialKeyRegeneration.mayDeletePlainServerNameKeystoreAlias(prefs, server)) {
+            return;
+        }
+        KeyStore ks = getKeyStore();
+        if (ks.containsAlias(server)) {
+            ks.deleteEntry(server);
+        }
     }
 
     private boolean deleteDataKeystoreAliasesAfterPrefsRemoved(SharedPreferences prefs, String storageKey, String keyAlias) {

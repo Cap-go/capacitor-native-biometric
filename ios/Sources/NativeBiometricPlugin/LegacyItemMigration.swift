@@ -12,6 +12,8 @@ enum LegacyItemMigration {
 
     /// Writes a protected item, then removes the protected items it supersedes and the plain item.
     /// Protected values cannot be read back without a biometric prompt, so they cannot be copied and restored.
+    /// Rollback is attempted before any irreversible removal. Once a superseded protected item or occupied slot is
+    /// retired, a later failure (such as deleting the plain row) leaves the new protected credential in place.
     /// The invariant is that the new value is stored before anything is removed, so a protected copy exists at every
     /// step, that the call only succeeds once the plain copy is gone, and that the new value is only removed again
     /// while nothing that cannot be restored has been removed. The plain item is removed last, so a failure while

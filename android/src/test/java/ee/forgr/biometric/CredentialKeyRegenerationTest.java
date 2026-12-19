@@ -4,9 +4,23 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.security.Key;
+import java.security.KeyStore;
+import java.security.GeneralSecurityException;
+import java.security.KeyStoreSpi;
+import java.security.KeyStoreException;
+import java.security.cert.Certificate;
+import java.util.Collections;
+import java.util.Date;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -74,6 +88,14 @@ public class CredentialKeyRegenerationTest {
     }
 
     @Test
+    public void pickRotationDestination_neverSelectsActiveAlias() throws Exception {
+        String server = "example.com";
+        String active = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
+        String picked = CredentialKeyRegeneration.pickRotationDestination(prefs, server, active);
+        assertNotEquals(active, picked);
+    }
+
+    @Test
     public void example2ProtectedPayload_reservesStagedAliasFromExampleDeletion() throws Exception {
         String example2Staged = CredentialKeyRegeneration.stagedAlias("example_2");
         prefs
@@ -82,5 +104,123 @@ public class CredentialKeyRegenerationTest {
             .commit();
         assertTrue(CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, example2Staged, "example"));
         assertFalse(CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, example2Staged, "example"));
+    }
+
+    @Test
+    public void mayDeletePlainServerNameKeystoreAlias_respectsOtherProtectedReservation() throws Exception {
+        String example2Staged = CredentialKeyRegeneration.stagedAlias("example_2");
+        prefs
+            .edit()
+            .putString("secure_example_2", ProtectedCredentialPreferences.formatStoredCredentialPayload("example_2", example2Staged, "c"))
+            .commit();
+        assertFalse(CredentialKeyRegeneration.mayDeletePlainServerNameKeystoreAlias(prefs, example2Staged));
+        assertTrue(CredentialKeyRegeneration.mayDeletePlainServerNameKeystoreAlias(prefs, "orphan-server"));
+    }
+
+    @Test
+    public void deleteCredentialKeystoreAliases_propagatesDeleteFailure() throws Exception {
+        String server = "example.com";
+        String canonical = CredentialKeyRegeneration.canonicalAlias(server);
+        KeyStore ks = FailingDeleteKeyStore.create(canonical);
+        try {
+            CredentialKeyRegeneration.deleteCredentialKeystoreAliasesForServer(ks, prefs, server);
+            fail("Expected delete failure");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
+    }
+
+    private static final class FailingDeleteKeyStore {
+
+        static KeyStore create(String alias) throws Exception {
+            KeyStore ks = new KeyStore(new FailingDeleteKeyStoreSpi(alias), null, "FailingDeleteKeyStore") {};
+            ks.load(null);
+            return ks;
+        }
+    }
+
+    private static final class FailingDeleteKeyStoreSpi extends KeyStoreSpi {
+
+        private final Set<String> aliases = new HashSet<>();
+
+        FailingDeleteKeyStoreSpi(String alias) {
+            aliases.add(alias);
+        }
+
+        @Override
+        public void engineDeleteEntry(String alias) throws KeyStoreException {
+            throw new KeyStoreException("simulated delete failure");
+        }
+
+        @Override
+        public boolean engineContainsAlias(String alias) {
+            return aliases.contains(alias);
+        }
+
+        @Override
+        public Key engineGetKey(String alias, char[] password) {
+            return null;
+        }
+
+        @Override
+        public Certificate[] engineGetCertificateChain(String alias) {
+            return null;
+        }
+
+        @Override
+        public Certificate engineGetCertificate(String alias) {
+            return null;
+        }
+
+        @Override
+        public Date engineGetCreationDate(String alias) {
+            return null;
+        }
+
+        @Override
+        public void engineSetKeyEntry(String alias, Key key, char[] password, Certificate[] chain) {}
+
+        @Override
+        public void engineSetKeyEntry(String alias, byte[] key, Certificate[] chain) {}
+
+        @Override
+        public void engineSetCertificateEntry(String alias, Certificate cert) {}
+
+        @Override
+        public Enumeration<String> engineAliases() {
+            return Collections.enumeration(aliases);
+        }
+
+        @Override
+        public int engineSize() {
+            return aliases.size();
+        }
+
+        @Override
+        public boolean engineIsKeyEntry(String alias) {
+            return aliases.contains(alias);
+        }
+
+        @Override
+        public boolean engineIsCertificateEntry(String alias) {
+            return false;
+        }
+
+        @Override
+        public String engineGetCertificateAlias(Certificate cert) {
+            return null;
+        }
+
+        @Override
+        public void engineLoad(InputStream stream, char[] password) {}
+
+        @Override
+        public void engineStore(OutputStream stream, char[] password) {}
+
+        @Override
+        public void engineLoad(KeyStore.LoadStoreParameter param) {}
+
+        @Override
+        public void engineStore(KeyStore.LoadStoreParameter param) {}
     }
 }

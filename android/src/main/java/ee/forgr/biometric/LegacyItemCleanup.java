@@ -591,10 +591,12 @@ final class LegacyItemCleanup {
     }
 
     /**
-     * Commits only the protected payload and metadata, then removes the plain copy on a separate commit so a failed
-     * protected save with an irrecoverable key does not drop the plain copy from disk.
+     * Commits a protected migration in one preference transaction: {@code removePlain} stages plain removal and any
+     * related keys on {@code protectedEditor} before commit. When the predecessor key is gone and a failed commit would
+     * leave no readable ciphertext, the new payload may be retained in memory; otherwise a failed commit restores the
+     * snapshot.
      */
-    static void commitProtectedPairedWithKeyThenRemovePlain(
+    static void commitProtectedMigrationWithPlainRemoval(
         SharedPreferences prefs,
         TrackingEditor protectedEditor,
         java.util.Map<String, ?> before,
@@ -602,11 +604,26 @@ final class LegacyItemCleanup {
         PlainRemovalEditor removePlain,
         String protectedStorageKey
     ) throws java.io.IOException {
+        commitProtectedMigrationWithPlainRemoval(prefs, protectedEditor, before, keyReplaced, removePlain, protectedStorageKey, null);
+    }
+
+    static void commitProtectedMigrationWithPlainRemoval(
+        SharedPreferences prefs,
+        TrackingEditor protectedEditor,
+        java.util.Map<String, ?> before,
+        boolean keyReplaced,
+        PlainRemovalEditor removePlain,
+        String protectedStorageKey,
+        Runnable afterSuccessfulCommit
+    ) throws java.io.IOException {
         synchronized (commitLock(prefs)) {
             beginProtectedWrite(protectedStorageKey);
             try {
                 removePlain.apply(prefs, protectedEditor);
                 commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced, protectedStorageKey);
+                if (afterSuccessfulCommit != null) {
+                    afterSuccessfulCommit.run();
+                }
             } finally {
                 endProtectedWrite(protectedStorageKey);
             }

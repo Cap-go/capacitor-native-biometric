@@ -295,7 +295,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard selection.status == errSecSuccess else { return (selection.status, nil, false) }
         guard let account = selection.account else { return (errSecItemNotFound, nil, false) }
         afterSelection?()
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: server,
             kSecAttrAccount as String: account,
@@ -304,6 +304,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecReturnData as String: true,
             kSecUseAuthenticationContext as String: context
         ]
+        if let accessGroup = selection.accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess else { return (status, nil, status == errSecItemNotFound) }
@@ -615,7 +618,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws {
         switch snapshot {
         case .absent:
-            KeychainPendingPlainReplacement.clear(account: account, kind: kind)
+            try KeychainPendingPlainReplacement.clear(account: account, kind: kind)
         case .uncommittedBeforePlainUpdate:
             try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: account, kind: kind)
         case .committedBeforePlainUpdate:
@@ -972,7 +975,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw rollback
         } catch {
             if createdMarker {
-                KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
+                try KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
             }
             throw error
         }
@@ -988,7 +991,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func clearPendingPlainDataMarkerAfterReplacement(_ logicalAccount: String) throws {
         guard KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data) else { return }
-        KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
+        try KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
         if KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data) {
             throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
         }
@@ -999,7 +1002,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
             return
         }
-        KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+        try KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
         if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) {
             throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
         }
@@ -1314,11 +1317,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             removed = try deleteTaggedProtectedDataItem(account: dataAccount(key), tag: KeychainItemOwner.dataTag)
             let slot = dataAccount(key)
             let lookup = slotAttributes(service: secureDataService, account: slot)
-            if lookup.status == errSecSuccess, let attributes = lookup.attributes {
-                if !KeychainItemOwner.isOwnerTagged(attributes: attributes),
+            switch lookup.status {
+            case errSecSuccess:
+                if let attributes = lookup.attributes,
+                   !KeychainItemOwner.isOwnerTagged(attributes: attributes),
                    !KeychainItemOwner.isEligibleCredentialItem(attributes: attributes) {
                     removed = try deleteProtectedDataItem(account: slot, failIfKept: false) || removed
                 }
+            case errSecItemNotFound:
+                break
+            default:
+                throw KeychainError.unhandledError(status: lookup.status)
             }
             for stagedAccount in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
                 let stagedRemoved = try deleteTaggedProtectedDataItem(account: stagedAccount, tag: KeychainItemOwner.stagedDataTag)
@@ -1497,12 +1506,27 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Accounts of the protected credential items stored under a service. Under a data service name that is the items
     /// tagged as credentials, plus the untagged protected items of older versions when includeAmbiguous is set. Those
     /// can be credentials or data, so implicit cleanup never includes them. Data tagged items are never included.
-    func protectedCredentialAccounts(_ service: String, includeAmbiguous: Bool = false) throws -> [String] {
-        try protectedCredentialItems(service, includeAmbiguous: includeAmbiguous)
-            .compactMap { $0[kSecAttrAccount as String] as? String }
+    func protectedCredentialAccounts(
+        _ service: String,
+        includeAmbiguous: Bool = false,
+        matchingAccessGroup accessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws -> [String] {
+        try protectedCredentialItems(
+            service,
+            includeAmbiguous: includeAmbiguous,
+            matchingAccessGroup: accessGroup,
+            scopedToAccessGroup: scopedToAccessGroup
+        )
+        .compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
-    func protectedCredentialItems(_ service: String, includeAmbiguous: Bool = false) throws -> [[String: Any]] {
+    func protectedCredentialItems(
+        _ service: String,
+        includeAmbiguous: Bool = false,
+        matchingAccessGroup accessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws -> [[String: Any]] {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
@@ -1515,16 +1539,33 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         let includeLegacyCredentials = includeAmbiguous || service == KeychainPendingPlainReplacement.service
-        return try KeychainItemOwner.protectedCredentialItems(
+        var items = try KeychainItemOwner.protectedCredentialItems(
             lookupStatus: status,
             items: result as? [[String: Any]],
             reserved: isReservedKeychainService(service),
             includeAmbiguous: includeLegacyCredentials
         )
+        if scopedToAccessGroup {
+            items = items.filter { item in
+                (item[kSecAttrAccessGroup as String] as? String) == accessGroup
+            }
+        }
+        return items
     }
 
-    private func protectedCredentialItemAttributes(service: String, account: String, includeAmbiguous: Bool = true) throws -> [String: Any] {
-        if let item = try protectedCredentialItems(service, includeAmbiguous: includeAmbiguous).first(where: {
+    private func protectedCredentialItemAttributes(
+        service: String,
+        account: String,
+        includeAmbiguous: Bool = true,
+        matchingAccessGroup accessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws -> [String: Any] {
+        if let item = try protectedCredentialItems(
+            service,
+            includeAmbiguous: includeAmbiguous,
+            matchingAccessGroup: accessGroup,
+            scopedToAccessGroup: scopedToAccessGroup
+        ).first(where: {
             ($0[kSecAttrAccount as String] as? String) == account
         }) {
             return item
@@ -1534,7 +1575,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// The account a protected credential read should use (KeychainItemOwner.preferredCredentialAccount), from an
     /// attribute lookup that shows no prompt. Returns the lookup status, errSecItemNotFound when nothing qualifies.
-    func preferredProtectedCredentialAccount(_ service: String) -> (status: OSStatus, account: String?) {
+    func preferredProtectedCredentialAccount(_ service: String) -> (status: OSStatus, account: String?, accessGroup: String?) {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
@@ -1546,17 +1587,26 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return (status, nil) }
+        guard status == errSecSuccess else { return (status, nil, nil) }
+        let items = result as? [[String: Any]] ?? []
         let account = KeychainItemOwner.preferredCredentialAccount(
-            items: result as? [[String: Any]] ?? [],
+            items: items,
             reserved: isReservedKeychainService(service)
         )
-        return account == nil ? (errSecItemNotFound, nil) : (errSecSuccess, account)
+        guard let account else { return (errSecItemNotFound, nil, nil) }
+        let accessGroup = items.first(where: { ($0[kSecAttrAccount as String] as? String) == account })?[kSecAttrAccessGroup as String] as? String
+        return (errSecSuccess, account, accessGroup)
     }
 
     /// Adds a protected credential item. A staged copy carries the staged credentials tag under any service; a regular
     /// item is tagged as credentials under a data service name.
-    func storeProtectedCredentials(_ credentials: Credentials, _ server: String, _ accessControl: Int, staged: Bool = false) throws {
+    func storeProtectedCredentials(
+        _ credentials: Credentials,
+        _ server: String,
+        _ accessControl: Int,
+        staged: Bool = false,
+        accessGroup: String? = nil
+    ) throws {
         guard let passwordData = credentials.password.data(using: .utf8) else {
             throw KeychainError.unexpectedPasswordData
         }
@@ -1583,20 +1633,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else if isReservedKeychainService(server) {
             query[kSecAttrGeneric as String] = KeychainItemOwner.credentialsTag
         }
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
 
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status != errSecDuplicateItem else { throw KeychainError.duplicateItem }
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
     }
 
-    /// Writes protected credentials so that they are the only protected credentials of the server, and removes the
-    /// plain copy, through LegacyItemMigration.replaceLegacy. When an item already sits at this exact server and
-    /// account, it is replaced, unless it is tagged as data: then the write fails with duplicateItem and nothing is
-    /// removed. Untagged items of older versions at that exact slot are replaced because the caller targets that
-    /// server and account explicitly. Other accounts of the server are removed so the lookup by server finds the new
-    /// credentials. The new value is stored before anything is removed (as a staged copy when the slot is occupied),
-    /// so a write that fails at any step leaves the earlier protected credentials in place and does not leave the new
-    /// item stored. deleteOtherAccount is a test seam for removing one superseded account.
+    /// Writes protected credentials so that they are the only protected credentials of the server in the write access
+    /// group, and removes the plain copy, through LegacyItemMigration.replaceLegacy. Rollback is attempted before any
+    /// irreversible removal; once a superseded protected item or occupied slot is retired, a later failure (such as
+    /// deleting the plain row) leaves the new protected credential in place and reports partial cleanup. When an item
+    /// already sits at this exact server and account, it is replaced, unless it is tagged as data: then the write
+    /// fails with duplicateItem and nothing is removed. deleteOtherAccount is a test seam for removing one superseded
+    /// account.
     func storeProtectedCredentialsReplacingExisting(
         _ credentials: Credentials,
         _ server: String,
@@ -1605,14 +1657,27 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteOtherAccount: ((String) throws -> Bool)? = nil
     ) throws {
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
+        let canonicalSlot = slotAttributes(service: server, account: credentials.username)
+        let protectedWriteAccessGroup = canonicalSlot.attributes?[kSecAttrAccessGroup as String] as? String
+        let scopeSuperseded = true
         let removeOtherAccount = deleteOtherAccount ?? { account in
-            let attributes = try self.protectedCredentialItemAttributes(service: server, account: account)
+            let attributes = try self.protectedCredentialItemAttributes(
+                service: server,
+                account: account,
+                matchingAccessGroup: protectedWriteAccessGroup,
+                scopedToAccessGroup: scopeSuperseded
+            )
             return try self.deleteProtectedCredentialItem(service: server, account: account, attributes: attributes)
         }
         try LegacyItemMigration.replaceLegacy(
             addProtected: {
                 do {
-                    try self.storeProtectedCredentials(credentials, server, accessControl)
+                    try self.storeProtectedCredentials(
+                        credentials,
+                        server,
+                        accessControl,
+                        accessGroup: protectedWriteAccessGroup
+                    )
                     return .added
                 } catch KeychainError.duplicateItem {
                     let slot = self.slotAttributes(service: server, account: credentials.username)
@@ -1653,25 +1718,44 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         account: staged.username,
                         generic: KeychainItemOwner.stagedCredentialsTag
                     ) {
-                        let occupiedAttributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
+                        let occupiedAttributes = try self.protectedCredentialItemAttributes(
+                            service: server,
+                            account: credentials.username,
+                            matchingAccessGroup: protectedWriteAccessGroup,
+                            scopedToAccessGroup: scopeSuperseded
+                        )
                         _ = try self.deleteProtectedCredentialItem(
                             service: server,
                             account: credentials.username,
                             attributes: occupiedAttributes
                         )
-                        try self.storeProtectedCredentials(credentials, server, accessControl)
+                        try self.storeProtectedCredentials(
+                            credentials,
+                            server,
+                            accessControl,
+                            accessGroup: protectedWriteAccessGroup
+                        )
                         return .added
                     }
                     return .slotOccupied
                 }
             },
             removeAddedProtected: {
-                let attributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
+                let attributes = try self.protectedCredentialItemAttributes(
+                    service: server,
+                    account: credentials.username,
+                    matchingAccessGroup: protectedWriteAccessGroup,
+                    scopedToAccessGroup: scopeSuperseded
+                )
                 _ = try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
             deleteLegacy: deleteLegacy,
             supersededProtected: { stagedInUse in
-                try self.protectedCredentialAccounts(server).filter { account in
+                try self.protectedCredentialAccounts(
+                    server,
+                    matchingAccessGroup: protectedWriteAccessGroup,
+                    scopedToAccessGroup: scopeSuperseded
+                ).filter { account in
                     account != credentials.username && !(stagedInUse && account == staged.username)
                 }
             },
@@ -1680,14 +1764,32 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 // Any row at the staged account (data under a data service name, or a credential stored under that
                 // literal username) is kept: the add fails with duplicateItem before anything is removed. An own staged
                 // copy never gets here, the slot is replaced directly in that case.
-                try self.storeProtectedCredentials(staged, server, accessControl, staged: true)
+                try self.storeProtectedCredentials(
+                    staged,
+                    server,
+                    accessControl,
+                    staged: true,
+                    accessGroup: protectedWriteAccessGroup
+                )
             },
             removeStaged: { _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
             deleteOccupiedSlot: {
-                let attributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
+                let attributes = try self.protectedCredentialItemAttributes(
+                    service: server,
+                    account: credentials.username,
+                    matchingAccessGroup: protectedWriteAccessGroup,
+                    scopedToAccessGroup: scopeSuperseded
+                )
                 return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
-            addToSlot: { try self.storeProtectedCredentials(credentials, server, accessControl) }
+            addToSlot: {
+                try self.storeProtectedCredentials(
+                    credentials,
+                    server,
+                    accessControl,
+                    accessGroup: protectedWriteAccessGroup
+                )
+            }
         )
     }
 
@@ -1748,19 +1850,30 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             || service == KeychainPendingPlainReplacement.service
     }
 
-    /// A plain write replaces any earlier protected item for the same server, so the latest write is the one that is read.
-    func removeProtectedCredentialsReplacedByPlainWrite(_ server: String) throws {
-        try deleteProtectedCredentials(server)
+    /// A plain write replaces any earlier protected item for the same server in the plain row access group, so the
+    /// latest write is the one that is read.
+    func removeProtectedCredentialsReplacedByPlainWrite(_ server: String, matchingAccessGroup accessGroup: String? = nil) throws {
+        try deleteProtectedCredentials(server, matchingAccessGroup: accessGroup, scopedToAccessGroup: true)
     }
 
     /// Implicit cleanups call this without includeAmbiguous, so under a data service name they only remove items tagged
     /// as credentials. An explicit deleteCredentials passes includeAmbiguous to also remove untagged protected items of
     /// older versions, as the previous release did for everything under the service. Data tagged items are never removed.
-    func deleteProtectedCredentials(_ server: String, includeAmbiguous: Bool = false) throws {
+    func deleteProtectedCredentials(
+        _ server: String,
+        includeAmbiguous: Bool = false,
+        matchingAccessGroup accessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws {
         // Under a data service name only protected credential items are removed, one account at a time.
         if isReservedKeychainService(server) {
             var removed = false
-            let items = try protectedCredentialItems(server, includeAmbiguous: includeAmbiguous)
+            let items = try protectedCredentialItems(
+                server,
+                includeAmbiguous: includeAmbiguous,
+                matchingAccessGroup: accessGroup,
+                scopedToAccessGroup: scopedToAccessGroup
+            )
             for item in items {
                 guard let account = item[kSecAttrAccount as String] as? String else { continue }
                 do {
@@ -1792,6 +1905,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteProtected: (() throws -> Void)? = nil
     ) throws {
         let username = credentials.username
+        let plainWriteAccessGroup = (try plainCredentialRowForWrite(server, username))?.accessGroup ?? Self.defaultInternetPasswordAccessGroup
         let markerBeforeWrite = plainReplacementMarkerSnapshot(account: server, kind: .credentials)
         var createdMarker = false
         if try self.mayHaveProtectedCredentials(server) && markerBeforeWrite == .absent {
@@ -1862,7 +1976,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     if let deleteProtected {
                         try deleteProtected()
                     } else {
-                        try self.removeProtectedCredentialsReplacedByPlainWrite(server)
+                        try self.removeProtectedCredentialsReplacedByPlainWrite(
+                            server,
+                            matchingAccessGroup: plainWriteAccessGroup
+                        )
                     }
                     do {
                         if let plainCredentialSiblingDeletion {
@@ -1884,7 +2001,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw rollback
         } catch {
             if createdMarker {
-                KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+                try KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
             }
             throw error
         }

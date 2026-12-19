@@ -326,6 +326,19 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void isAsymmetricFormat_falseWhenFormatSlotStoresCredentialCiphertextString() {
+        prefs.edit().putString("secure_site_format", "credential-ciphertext").commit();
+        assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, "site_format"));
+    }
+
+    @Test
+    public void pickAsymmetricRotationDestination_neverSelectsActiveAlias() throws GeneralSecurityException {
+        String active = AsymmetricSecureDataHelper.numberedAsymmetricRotationAlias(STORAGE_KEY, 2);
+        String picked = AsymmetricSecureDataHelper.pickAsymmetricRotationDestination(prefs, STORAGE_KEY, active);
+        assertNotEquals(active, picked);
+    }
+
+    @Test
     public void legacyNumberedAsymmetricAlias_collidesWithOtherStorageKeyStagedAlias() {
         assertEquals(
             AsymmetricSecureDataHelper.stagedAsymmetricAlias("data_foo_2"),

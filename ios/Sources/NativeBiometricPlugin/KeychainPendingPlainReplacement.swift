@@ -123,7 +123,7 @@ enum KeychainPendingPlainReplacement {
         guard add == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: add) }
     }
 
-    static func clear(account: String, kind: Kind) {
+    static func clear(account: String, kind: Kind) throws {
         let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -131,7 +131,10 @@ enum KeychainPendingPlainReplacement {
             kSecAttrAccount as String: markerRowAccount,
             kSecAttrGeneric as String: kind.tag
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
+        }
     }
 
     static func exists(account: String, kind: Kind) -> Bool {

@@ -26,7 +26,7 @@ final class KeychainPendingPlainReplacementTests: XCTestCase {
     }
 
     override func tearDown() {
-        KeychainPendingPlainReplacement.clear(account: "account", kind: .data)
+        try? KeychainPendingPlainReplacement.clear(account: "account", kind: .data)
         KeychainPendingPlainReplacement.service = "CapgoNativeBiometricPendingPlain"
         super.tearDown()
     }

@@ -26,6 +26,13 @@ public class AuthActivityCredentialRotationTest {
     }
 
     @Test
+    public void predecessorKeyInvalidatedForCommit_falseForStagedRotation() {
+        assertFalse(AuthActivity.predecessorKeyInvalidatedForCommit(true, true));
+        assertTrue(AuthActivity.predecessorKeyInvalidatedForCommit(true, false));
+        assertFalse(AuthActivity.predecessorKeyInvalidatedForCommit(false, false));
+    }
+
+    @Test
     public void failedStagedRotationRestore_doesNotRegenerateCanonicalKey() {
         assertFalse(AuthActivity.shouldRegenerateCanonicalKeyAfterFailedRotationRestore("NativeBiometricCredentialRotation_example.com"));
         assertTrue(AuthActivity.shouldRegenerateCanonicalKeyAfterFailedRotationRestore(null));

@@ -50,7 +50,11 @@ final class AsymmetricSecureDataHelper {
     private AsymmetricSecureDataHelper() {}
 
     static boolean isAsymmetricFormat(SharedPreferences prefs, String storageKey) {
-        return prefs.getInt(secureFormatKey(storageKey), FORMAT_SYMMETRIC) == FORMAT_ASYMMETRIC;
+        Object raw = prefs.getAll().get(secureFormatKey(storageKey));
+        if (!(raw instanceof Integer)) {
+            return false;
+        }
+        return (Integer) raw == FORMAT_ASYMMETRIC;
     }
 
     static String secureFormatKey(String storageKey) {
@@ -230,6 +234,9 @@ final class AsymmetricSecureDataHelper {
             candidates.add(legacyNumberedAsymmetricRotationAlias(storageKey, suffix));
         }
         for (String candidate : candidates) {
+            if (candidate.equals(activeAlias)) {
+                continue;
+            }
             if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
                 continue;
             }
