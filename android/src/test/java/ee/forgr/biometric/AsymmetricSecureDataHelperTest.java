@@ -356,6 +356,32 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void refuseStorageKeyCollidingWithOccupiedPayloadSlot_rejectsIntegerInPayloadSlot() throws Exception {
+        prefs
+            .edit()
+            .putInt(LegacyItemCleanup.securePayloadPreferenceKey("token_format"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC)
+            .commit();
+        try {
+            AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, "token_format");
+            fail("Expected collision rejection");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void resolveAsymmetricAlias_treatsIntegerPayloadSlotAsAbsent() throws Exception {
+        prefs
+            .edit()
+            .putInt(LegacyItemCleanup.securePayloadPreferenceKey("token_format"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC)
+            .commit();
+        assertEquals(
+            AsymmetricSecureDataHelper.asymmetricAlias("token_format"),
+            AsymmetricSecureDataHelper.resolveAsymmetricAlias(context, "token_format")
+        );
+    }
+
+    @Test
     public void isAliasReservedByOtherProtectedServer_includesMetadataSuffixNamedAsymmetricDataKey() throws Exception {
         String storageKey = "data_token_format";
         String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(storageKey);

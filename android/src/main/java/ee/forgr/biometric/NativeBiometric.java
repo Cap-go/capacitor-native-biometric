@@ -684,6 +684,7 @@ public class NativeBiometric extends Plugin {
                 try {
                     SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                     synchronized (LegacyItemCleanup.writeMonitor(prefs)) {
+                        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, storageKey);
                         AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
                         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
                         encrypted = AsymmetricSecureDataHelper.encryptAndEncode(

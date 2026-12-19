@@ -170,7 +170,7 @@ final class AsymmetricSecureDataHelper {
             return true;
         }
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
-        String encoded = prefs.getString("secure_" + storageKey, null);
+        String encoded = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey);
         if (result.encoded.equals(encoded)) {
             return false;
         }
@@ -191,7 +191,7 @@ final class AsymmetricSecureDataHelper {
 
     static String resolveAsymmetricAlias(Context context, String storageKey) throws GeneralSecurityException {
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
-        return parseStoredAsymmetricPayload(storageKey, prefs.getString("secure_" + storageKey, null)).alias;
+        return parseStoredAsymmetricPayload(storageKey, LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey)).alias;
     }
 
     static void putStoredAsymmetricPayloadForTests(
@@ -282,7 +282,7 @@ final class AsymmetricSecureDataHelper {
 
     static java.util.Set<String> aliasesAssociatedWithProtectedAsymmetricData(SharedPreferences prefs, String storageKey) {
         java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
-        String payload = prefs.getString("secure_" + storageKey, null);
+        String payload = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey);
         addProtectedAsymmetricAliases(aliases, storageKey, payload);
         return aliases;
     }
@@ -357,9 +357,22 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
+    static void refuseStorageKeyCollidingWithOccupiedPayloadSlot(SharedPreferences prefs, String storageKey)
+        throws GeneralSecurityException {
+        Object existing = prefs.getAll().get(LegacyItemCleanup.securePayloadPreferenceKey(storageKey));
+        if (existing == null) {
+            return;
+        }
+        if (existing instanceof String) {
+            throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+        }
+        throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+    }
+
     static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
         throws GeneralSecurityException, IOException {
         SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, storageKey);
         refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
         byte[] aesKey = new byte[AES_KEY_SIZE_BYTES];
         new SecureRandom().nextBytes(aesKey);
