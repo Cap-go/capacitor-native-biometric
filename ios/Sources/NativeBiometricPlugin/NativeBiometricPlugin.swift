@@ -1383,7 +1383,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     func plainDataRowForUndo(_ key: String) throws -> PlainGenericDataRow? {
         let account = dataAccount(key)
-        let lookup = slotAttributes(service: dataService, account: account)
+        let lookup = plainDataSlotAttributesForUndo(account: account)
         switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
         case .absent, .kept:
             return nil
@@ -1432,6 +1432,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return nil
         }
         return value
+    }
+
+    private func plainDataSlotAttributesForUndo(account: String) -> (status: OSStatus, attributes: [String: Any]?) {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: dataService,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, item as? [String: Any])
     }
 
     func updatePlainDataRow(_ row: PlainGenericDataRow, value: String) throws {
@@ -2108,17 +2125,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func checkDataExist(_ key: String) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: dataService,
-            kSecAttrAccount as String: dataAccount(key),
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnAttributes as String: true
-        ]
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        return status == errSecSuccess
+        let lookup = slotAttributes(service: dataService, account: dataAccount(key))
+        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
+        case .removable:
+            return true
+        case .absent, .kept:
+            return false
+        case .unknown(let status):
+            return KeychainExistenceCheck.indicatesItemExists(status: status)
+        }
     }
 
     /// True when protected data of this key exists: its own account holds data of this key (data tagged, or untagged data
