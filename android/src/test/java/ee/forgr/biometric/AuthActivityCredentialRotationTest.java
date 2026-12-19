@@ -40,7 +40,7 @@ public class AuthActivityCredentialRotationTest {
             .putString(LegacyItemCleanup.credentialUsernameKey(staged), "plain-user")
             .putString(LegacyItemCleanup.credentialPasswordKey(staged), "plain-pass")
             .commit();
-        String suffix2 = CredentialKeyRegeneration.CREDENTIAL_ROTATION_PREFIX + server + "_2";
+        String suffix2 = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
         String picked = CredentialKeyRegeneration.pickRotationDestination(prefs, server, CredentialKeyRegeneration.canonicalAlias(server));
         assertEquals(suffix2, picked);
 
@@ -66,5 +66,44 @@ public class AuthActivityCredentialRotationTest {
         );
         assertNotEquals(otherCanonical, picked);
         assertFalse(AuthActivity.mayDeleteCredentialKeystoreAliasForRotation(prefs, otherCanonical, "example.com"));
+    }
+
+    @Test
+    public void deletingExample_preservesExample2ActiveRotationAlias() throws Exception {
+        String example2 = "example_2";
+        String example2Staged = CredentialKeyRegeneration.stagedAlias(example2);
+        prefs
+            .edit()
+            .putString(
+                "secure_" + example2,
+                ProtectedCredentialPreferences.formatStoredCredentialPayload(example2, example2Staged, "cipher2")
+            )
+            .commit();
+        assertTrue(CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, example2Staged, "example"));
+        assertFalse(CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, example2Staged, "example"));
+    }
+
+    @Test
+    public void rotatingExample_neverSelectsExample2OwnedAliases() throws Exception {
+        String example2 = "example_2";
+        prefs
+            .edit()
+            .putString(
+                "secure_" + example2,
+                ProtectedCredentialPreferences.formatStoredCredentialPayload(
+                    example2,
+                    CredentialKeyRegeneration.stagedAlias(example2),
+                    "cipher2"
+                )
+            )
+            .commit();
+        String picked = CredentialKeyRegeneration.pickRotationDestination(
+            prefs,
+            "example",
+            CredentialKeyRegeneration.canonicalAlias("example")
+        );
+        assertNotEquals(CredentialKeyRegeneration.stagedAlias(example2), picked);
+        assertNotEquals(CredentialKeyRegeneration.legacyNumberedRotationAlias("example", 2), picked);
+        assertEquals(CredentialKeyRegeneration.stagedAlias("example"), picked);
     }
 }

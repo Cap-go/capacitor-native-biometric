@@ -63,4 +63,24 @@ public class CredentialKeyRegenerationTest {
         );
         assertNotEquals(CredentialKeyRegeneration.canonicalAlias(other), picked);
     }
+
+    @Test
+    public void legacyNumberedAliasForExample_collidesWithExample2StagedAlias() {
+        assertEquals(
+            CredentialKeyRegeneration.stagedAlias("example_2"),
+            CredentialKeyRegeneration.legacyNumberedRotationAlias("example", 2)
+        );
+        assertNotEquals(CredentialKeyRegeneration.stagedAlias("example_2"), CredentialKeyRegeneration.numberedRotationAlias("example", 2));
+    }
+
+    @Test
+    public void example2ProtectedPayload_reservesStagedAliasFromExampleDeletion() throws Exception {
+        String example2Staged = CredentialKeyRegeneration.stagedAlias("example_2");
+        prefs
+            .edit()
+            .putString("secure_example_2", ProtectedCredentialPreferences.formatStoredCredentialPayload("example_2", example2Staged, "c"))
+            .commit();
+        assertTrue(CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, example2Staged, "example"));
+        assertFalse(CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, example2Staged, "example"));
+    }
 }

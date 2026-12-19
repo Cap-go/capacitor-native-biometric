@@ -33,7 +33,7 @@ public class ProtectedCredentialPreferencesTest {
     @Test
     public void embeddedAliasPayload_roundTripsAliasAndCiphertext() throws GeneralSecurityException {
         String server = "example.com";
-        String suffixAlias = CredentialKeyRegeneration.CREDENTIAL_ROTATION_PREFIX + server + "_2";
+        String suffixAlias = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
         String ciphertext = "dGVzdA==";
         String stored = ProtectedCredentialPreferences.formatStoredCredentialPayload(server, suffixAlias, ciphertext);
         prefs.edit().putString("secure_" + server, stored).commit();

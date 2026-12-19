@@ -10,6 +10,7 @@ final class CredentialKeyRegeneration {
 
     private static final String SECURE_KEY_PREFIX = "NativeBiometricSecure_";
     static final String CREDENTIAL_ROTATION_PREFIX = "NativeBiometricCredentialRotation_";
+    private static final String NUMBERED_ROTATION_SEPARATOR = "~";
 
     private CredentialKeyRegeneration() {}
 
@@ -19,6 +20,14 @@ final class CredentialKeyRegeneration {
 
     static String stagedAlias(String server) {
         return CREDENTIAL_ROTATION_PREFIX + server;
+    }
+
+    static String numberedRotationAlias(String server, int suffix) {
+        return CREDENTIAL_ROTATION_PREFIX + server + NUMBERED_ROTATION_SEPARATOR + suffix;
+    }
+
+    static String legacyNumberedRotationAlias(String server, int suffix) {
+        return CREDENTIAL_ROTATION_PREFIX + server + "_" + suffix;
     }
 
     static String rotationDestinationForActiveAlias(String activeAlias, String server) {
@@ -31,23 +40,14 @@ final class CredentialKeyRegeneration {
         String fromPrefs = ProtectedCredentialPreferences.resolveCredentialKeyAlias(prefs, server);
         if (ks != null) {
             try {
-                if (ks.containsAlias(fromPrefs)) {
+                if (ks.containsAlias(fromPrefs) && !isAliasReservedByOtherProtectedServer(prefs, fromPrefs, server)) {
                     return fromPrefs;
                 }
             } catch (KeyStoreException ignored) {
                 // Fall through to legacy keystore discovery.
             }
-            String canonical = canonicalAlias(server);
-            if (containsAlias(ks, canonical)) {
-                return canonical;
-            }
-            String staged = stagedAlias(server);
-            if (containsAlias(ks, staged)) {
-                return staged;
-            }
-            for (int suffix = 2; suffix <= 4; suffix++) {
-                String candidate = CREDENTIAL_ROTATION_PREFIX + server + "_" + suffix;
-                if (containsAlias(ks, candidate)) {
+            for (String candidate : aliasesAssociatedWithProtectedServer(prefs, server)) {
+                if (containsAlias(ks, candidate) && !isAliasReservedByOtherProtectedServer(prefs, candidate, server)) {
                     return candidate;
                 }
             }
@@ -57,19 +57,8 @@ final class CredentialKeyRegeneration {
 
     static void deleteCredentialKeystoreAliasesForServer(KeyStore ks, SharedPreferences prefs, String server)
         throws GeneralSecurityException {
-        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
-        aliases.add(canonicalAlias(server));
-        aliases.add(stagedAlias(server));
-        for (int suffix = 2; suffix <= 4; suffix++) {
-            aliases.add(CREDENTIAL_ROTATION_PREFIX + server + "_" + suffix);
-        }
-        try {
-            aliases.add(resolveCredentialKeyAlias(prefs, server, ks));
-        } catch (GeneralSecurityException ignored) {
-            // Best effort collection only.
-        }
-        for (String alias : aliases) {
-            if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias)) {
+        for (String alias : aliasesAssociatedWithProtectedServer(prefs, server)) {
+            if (!mayDeleteCredentialKeystoreAlias(prefs, alias, server)) {
                 continue;
             }
             try {
@@ -80,6 +69,16 @@ final class CredentialKeyRegeneration {
                 // Best effort only.
             }
         }
+    }
+
+    static boolean mayDeleteCredentialKeystoreAlias(SharedPreferences prefs, String alias, String thisServer) {
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias)) {
+            return false;
+        }
+        if (isAliasReservedByOtherProtectedServer(prefs, alias, thisServer)) {
+            return false;
+        }
+        return aliasesAssociatedWithProtectedServer(prefs, thisServer).contains(alias);
     }
 
     private static boolean containsAlias(KeyStore ks, String alias) {
@@ -94,13 +93,16 @@ final class CredentialKeyRegeneration {
         java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
         candidates.add(rotationDestinationForActiveAlias(activeAlias, server));
         for (int suffix = 2; suffix <= 4; suffix++) {
-            candidates.add(CREDENTIAL_ROTATION_PREFIX + server + "_" + suffix);
+            candidates.add(numberedRotationAlias(server, suffix));
+        }
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            candidates.add(legacyNumberedRotationAlias(server, suffix));
         }
         for (String candidate : candidates) {
             if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
                 continue;
             }
-            if (isCanonicalAliasOfOtherProtectedServer(prefs, candidate, server)) {
+            if (isAliasReservedByOtherProtectedServer(prefs, candidate, server)) {
                 continue;
             }
             return candidate;
@@ -108,7 +110,7 @@ final class CredentialKeyRegeneration {
         throw new GeneralSecurityException("Cannot stage credential key rotation");
     }
 
-    static boolean isCanonicalAliasOfOtherProtectedServer(SharedPreferences prefs, String alias, String thisServer) {
+    static boolean isAliasReservedByOtherProtectedServer(SharedPreferences prefs, String alias, String thisServer) {
         java.util.Map<String, ?> all = prefs.getAll();
         for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
             String name = entry.getKey();
@@ -119,11 +121,34 @@ final class CredentialKeyRegeneration {
             if (otherServer.equals(thisServer)) {
                 continue;
             }
-            if (canonicalAlias(otherServer).equals(alias)) {
+            if (aliasesAssociatedWithProtectedServer(prefs, otherServer).contains(alias)) {
                 return true;
             }
         }
         return false;
+    }
+
+    static boolean isCanonicalAliasOfOtherProtectedServer(SharedPreferences prefs, String alias, String thisServer) {
+        return isAliasReservedByOtherProtectedServer(prefs, alias, thisServer);
+    }
+
+    static java.util.Set<String> aliasesAssociatedWithProtectedServer(SharedPreferences prefs, String server) {
+        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        aliases.add(canonicalAlias(server));
+        aliases.add(stagedAlias(server));
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            aliases.add(numberedRotationAlias(server, suffix));
+            aliases.add(legacyNumberedRotationAlias(server, suffix));
+        }
+        try {
+            String stored = ProtectedCredentialPreferences.readStoredPayload(prefs, server);
+            if (stored != null) {
+                aliases.add(ProtectedCredentialPreferences.resolveCredentialKeyAlias(prefs, server));
+            }
+        } catch (GeneralSecurityException ignored) {
+            // Omit pref-derived alias when unreadable.
+        }
+        return aliases;
     }
 
     static boolean needsRegenerationForExistingAlias(

@@ -28,7 +28,7 @@ public class CredentialRegenerationBackupTest {
     @Test
     public void captureAndRestorePreferences_preservesEmbeddedKeyAliasPayload() throws GeneralSecurityException {
         String server = "example.com";
-        String suffixAlias = CredentialKeyRegeneration.CREDENTIAL_ROTATION_PREFIX + server + "_2";
+        String suffixAlias = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
         String stored = ProtectedCredentialPreferences.formatStoredCredentialPayload(server, suffixAlias, "cipher");
         prefs.edit().putString("secure_" + server, stored).putInt("secure_" + server + "_access_control", 2).commit();
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, server);

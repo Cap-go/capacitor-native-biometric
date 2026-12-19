@@ -624,7 +624,7 @@ public class AuthActivity extends AppCompatActivity {
         credentialRegenerationRetireAlias = activeAlias;
         credentialRegenerationStagedAlias = destinationAlias;
         if (ks.containsAlias(destinationAlias)) {
-            if (CredentialKeyRegeneration.isCanonicalAliasOfOtherProtectedServer(prefs, destinationAlias, server)) {
+            if (CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, destinationAlias, server)) {
                 throw new GeneralSecurityException("Credential key rotation destination belongs to another server");
             }
             ks.deleteEntry(destinationAlias);
@@ -803,7 +803,7 @@ public class AuthActivity extends AppCompatActivity {
 
     /** Package-visible for unit tests. */
     static boolean mayDeleteCredentialKeystoreAliasForRotation(SharedPreferences prefs, String alias, String server) {
-        return !CredentialKeyRegeneration.isCanonicalAliasOfOtherProtectedServer(prefs, alias, server);
+        return CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, alias, server);
     }
 
     /** Package-visible for unit tests. */
