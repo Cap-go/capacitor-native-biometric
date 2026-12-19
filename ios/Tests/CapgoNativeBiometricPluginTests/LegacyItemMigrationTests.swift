@@ -1666,6 +1666,29 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
     }
 
+    func testFailedPromotionCleanupOfOlderStageLeavesPendingWriteAuthoritative() throws {
+        let staged = KeychainItemOwner.stagedAccount("bob")
+        addStandInProtectedItem(service: server, account: "bob", value: "canonical-old")
+        addStandInProtectedItem(service: server, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "staged-authoritative")
+
+        plugin.testPromotionStagedDeletionHook = { account in
+            if account == staged {
+                throw WriteError()
+            }
+        }
+        defer { plugin.testPromotionStagedDeletionHook = nil }
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "attempt-new"),
+            server,
+            2
+        )
+
+        let read = plugin.readProtectedCredentials(server, context: LAContext())
+        XCTAssertEqual(read.credentials?.password, "attempt-new")
+        XCTAssertNotEqual(read.credentials?.password, "staged-authoritative")
+    }
+
     func testFailedCleanupAfterStagedRecoveryKeepsRecoveredStagedCopy() throws {
         let staged = KeychainItemOwner.stagedAccount("bob")
         addStandInProtectedItem(service: server, account: "bob", value: "canonical-old")

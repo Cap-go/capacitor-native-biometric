@@ -360,6 +360,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     internal private(set) var testStagedRecoveryPasswordReadRecorded = false
 
+    /// Called in tests before each staged row removal during successful promotion (`removeStaged(false)`).
+    internal var testPromotionStagedDeletionHook: ((_ account: String) throws -> Void)?
+
     private var stagedRecoveryPasswordReadInFlight = false
 
     /// Replaces post-cleanup pending plain data marker removal in unit tests.
@@ -2613,7 +2616,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         return
                     }
                 }
+                try self.testPromotionStagedDeletionHook?(staged.username)
+                _ = try self.deleteStagedCredentialItem(
+                    service: server,
+                    account: staged.username,
+                    failIfKept: false,
+                    matchingWriteGroup: matchingWriteGroup,
+                    defaultAccessGroup: defaultAccessGroup
+                )
                 if let pending = self.ownedStagedCredentialPendingWriteAccount {
+                    try self.testPromotionStagedDeletionHook?(pending)
                     _ = try self.deleteStagedCredentialItem(
                         service: server,
                         account: pending,
@@ -2623,13 +2635,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     )
                     self.ownedStagedCredentialPendingWriteAccount = nil
                 }
-                _ = try self.deleteStagedCredentialItem(
-                    service: server,
-                    account: staged.username,
-                    failIfKept: false,
-                    matchingWriteGroup: matchingWriteGroup,
-                    defaultAccessGroup: defaultAccessGroup
-                )
             },
             deleteOccupiedSlot: {
                 let attributes = try self.protectedCredentialItemAttributes(
