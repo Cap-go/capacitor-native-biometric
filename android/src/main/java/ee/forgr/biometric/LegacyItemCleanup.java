@@ -154,9 +154,6 @@ final class LegacyItemCleanup {
         if (fieldKey.startsWith(DATA_KEY_PREFIX)) {
             return false;
         }
-        if (Integer.valueOf(OWNER_CREDENTIALS).equals(pendingOrRecordedOwner(prefs, editor, server))) {
-            return true;
-        }
         return true;
     }
 
@@ -926,9 +923,6 @@ final class LegacyItemCleanup {
         }
         if (!(beforeSnapshot.get(fieldKey) instanceof String)) {
             return false;
-        }
-        if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(beforeSnapshot, server))) {
-            return true;
         }
         return false;
     }

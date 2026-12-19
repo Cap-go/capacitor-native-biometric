@@ -999,9 +999,7 @@ public class NativeBiometric extends Plugin {
 
     private Key generateKey(String KEY_ALIAS, boolean isStrongBoxBacked)
         throws GeneralSecurityException, IOException, StrongBoxUnavailableException {
-        if (CredentialKeyRegeneration.isCredentialRotationDestinationReserved(KEY_ALIAS)) {
-            throw new GeneralSecurityException("Keystore alias reserved for protected credential rotation");
-        }
+        CredentialKeyRegeneration.ensureAliasAvailableForPlainCredentialWrite(KEY_ALIAS);
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE);
         KeyGenParameterSpec.Builder paramBuilder = new KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -1023,6 +1021,7 @@ public class NativeBiometric extends Plugin {
     }
 
     private Key getKey(String KEY_ALIAS) throws GeneralSecurityException, IOException {
+        CredentialKeyRegeneration.ensureAliasAvailableForPlainCredentialWrite(KEY_ALIAS);
         KeyStore.SecretKeyEntry secretKeyEntry = (KeyStore.SecretKeyEntry) getKeyStore().getEntry(KEY_ALIAS, null);
         if (secretKeyEntry != null) {
             return secretKeyEntry.getSecretKey();

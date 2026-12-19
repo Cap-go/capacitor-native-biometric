@@ -869,6 +869,33 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void secondProtectedCredentialWrite_doesNotRemovePlainDataFieldMarkedByServerOwnerOnly() {
+        prefs.edit().putString("secure_data_token", "cipher-one").commit();
+        java.util.Map<String, ?> firstSnapshot = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor firstEdit = LegacyItemCleanup.trackEdit(prefs);
+        firstEdit.putString("secure_data_token", "cipher-one");
+        LegacyItemCleanup.markProtectedCredentialOwners(firstEdit, "data_token", firstSnapshot);
+        firstEdit.commit();
+
+        prefs
+            .edit()
+            .putString("data_token-username", "plain-data")
+            .putInt(LegacyItemCleanup.ownerKey("data_token-username"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+
+        java.util.Map<String, ?> secondSnapshot = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor secondEdit = LegacyItemCleanup.trackEdit(prefs);
+        secondEdit.putString("secure_data_token", "cipher-two");
+        LegacyItemCleanup.markProtectedCredentialOwners(secondEdit, "data_token", secondSnapshot);
+        LegacyItemCleanup.removeCredentials(prefs, secondEdit, "data_token");
+        secondEdit.commit();
+
+        assertEquals("plain-data", prefs.getString("data_token-username", null));
+        assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(LegacyItemCleanup.ownerKey("data_token-username"), -1));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token-password")));
+    }
+
+    @Test
     public void plainDataWriteAfterProtectedWrite_isReadAgainForAmbiguousKey() {
         prefs
             .edit()

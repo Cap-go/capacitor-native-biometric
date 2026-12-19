@@ -29,6 +29,12 @@ final class CredentialKeyRegeneration {
         }
     }
 
+    static void ensureAliasAvailableForPlainCredentialWrite(String alias) throws GeneralSecurityException {
+        if (isCredentialRotationDestinationReserved(alias)) {
+            throw new GeneralSecurityException("Keystore alias reserved for protected credential rotation");
+        }
+    }
+
     static boolean isCredentialRotationDestinationReserved(String alias) {
         return alias != null && RESERVED_ROTATION_DESTINATION_ALIASES.contains(alias);
     }

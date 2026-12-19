@@ -173,6 +173,23 @@ public class CredentialKeyRegenerationTest {
         }
     }
 
+    @Test
+    public void ensureAliasAvailableForPlainCredentialWrite_rejectsReservedAliasBeforeKeystoreLookup() throws Exception {
+        String alias = "plainWriteReservedExistingAlias";
+        CredentialKeyRegeneration.reserveCredentialRotationDestination(alias);
+        try {
+            try {
+                CredentialKeyRegeneration.ensureAliasAvailableForPlainCredentialWrite(alias);
+                fail("expected GeneralSecurityException");
+            } catch (GeneralSecurityException expected) {
+                assertTrue(expected.getMessage().contains("reserved"));
+            }
+        } finally {
+            CredentialKeyRegeneration.releaseCredentialRotationDestination(alias);
+        }
+        CredentialKeyRegeneration.ensureAliasAvailableForPlainCredentialWrite(alias);
+    }
+
     private static final class FailingDeleteKeyStoreSpi extends KeyStoreSpi {
 
         private final Set<String> aliases = new HashSet<>();
