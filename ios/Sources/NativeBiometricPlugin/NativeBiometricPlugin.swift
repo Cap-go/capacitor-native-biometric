@@ -1400,8 +1400,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             let lookup = slotAttributes(service: secureDataService, account: slot)
             switch lookup.status {
             case errSecSuccess:
-                if let attributes = lookup.attributes,
-                   !KeychainItemOwner.isOwnerTagged(attributes: attributes),
+                guard let attributes = lookup.attributes else {
+                    throw KeychainError.unhandledError(status: errSecInternalError)
+                }
+                if !KeychainItemOwner.isOwnerTagged(attributes: attributes),
                    !KeychainItemOwner.isEligibleCredentialItem(attributes: attributes) {
                     removed = try deleteProtectedDataItem(account: slot, failIfKept: false) || removed
                 }
