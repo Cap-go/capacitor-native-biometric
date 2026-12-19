@@ -804,6 +804,27 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void markProtectedCredentialOwners_preservesDataOwnerMarkerOnIndependentFieldPayload() {
+        prefs
+            .edit()
+            .putString("data_token-username", "plain-data")
+            .putString("data_token-password", "sibling")
+            .putString("secure_data_token-username", "data-cipher")
+            .putInt(LegacyItemCleanup.ownerKey("data_token-username"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_data_token", "credential-cipher");
+        LegacyItemCleanup.markProtectedCredentialOwners(editor, "data_token", before);
+        editor.commit();
+
+        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), -1));
+        assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(LegacyItemCleanup.ownerKey("data_token-username"), -1));
+        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("data_token-password"), -1));
+        assertEquals("data-cipher", prefs.getString("secure_data_token-username", null));
+    }
+
+    @Test
     public void plainDataWriteAfterProtectedWrite_isReadAgainForAmbiguousKey() {
         prefs
             .edit()

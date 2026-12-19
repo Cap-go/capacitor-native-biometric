@@ -891,6 +891,33 @@ final class LegacyItemCleanup {
     }
 
     /** Queues the owner marker on an editor that writes the protected entry. */
+    /**
+     * True when a storage key already has its own data owned protected payload, independent of a credential server
+     * that shares the same `-username` or `-password` field name.
+     */
+    static boolean independentDataProtectedEntryExists(java.util.Map<String, ?> snapshot, String storageKey) {
+        if (!Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
+            return false;
+        }
+        return snapshot.get(SECURE_PREFIX + storageKey) instanceof String;
+    }
+
+    /** Records credential ownership for a protected credential write without clobbering sibling data markers. */
+    static void markProtectedCredentialOwners(SharedPreferences.Editor editor, String server, java.util.Map<String, ?> beforeSnapshot) {
+        markOwner(editor, server, OWNER_CREDENTIALS);
+        if (!server.startsWith(DATA_KEY_PREFIX)) {
+            return;
+        }
+        String usernameField = credentialUsernameKey(server);
+        if (!independentDataProtectedEntryExists(beforeSnapshot, usernameField)) {
+            markOwner(editor, usernameField, OWNER_CREDENTIALS);
+        }
+        String passwordField = credentialPasswordKey(server);
+        if (!independentDataProtectedEntryExists(beforeSnapshot, passwordField)) {
+            markOwner(editor, passwordField, OWNER_CREDENTIALS);
+        }
+    }
+
     static void markOwner(SharedPreferences.Editor editor, String key, int owner) {
         editor.putInt(ownerKey(key), owner);
     }

@@ -1083,19 +1083,7 @@ public class AuthActivity extends AppCompatActivity {
             if ("setSecureData".equals(mode)) {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_DATA);
             } else {
-                LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
-                if (server.startsWith("data_")) {
-                    LegacyItemCleanup.markOwner(
-                        editor,
-                        LegacyItemCleanup.credentialUsernameKey(server),
-                        LegacyItemCleanup.OWNER_CREDENTIALS
-                    );
-                    LegacyItemCleanup.markOwner(
-                        editor,
-                        LegacyItemCleanup.credentialPasswordKey(server),
-                        LegacyItemCleanup.OWNER_CREDENTIALS
-                    );
-                }
+                LegacyItemCleanup.markProtectedCredentialOwners(editor, server, before);
             }
             final boolean recordCredentialKeyMetadata = credentialKeyGenerated || credentialKeyRegeneratedForEncrypt;
             final int accessControlForMetadata = getIntent().getIntExtra("accessControl", 2);
