@@ -1687,6 +1687,15 @@ final class LegacyItemKeychainTests: XCTestCase {
         let read = plugin.readProtectedCredentials(server, context: LAContext())
         XCTAssertEqual(read.credentials?.password, "attempt-new")
         XCTAssertNotEqual(read.credentials?.password, "staged-authoritative")
+
+        plugin.testPromotionStagedDeletionHook = nil
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "retry-finish"),
+            server,
+            2
+        )
+        let retryRead = plugin.readProtectedCredentials(server, context: LAContext())
+        XCTAssertEqual(retryRead.credentials?.password, "retry-finish")
     }
 
     func testFailedCleanupAfterStagedRecoveryKeepsRecoveredStagedCopy() throws {

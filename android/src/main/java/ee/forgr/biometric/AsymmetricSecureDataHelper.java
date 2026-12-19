@@ -331,15 +331,20 @@ final class AsymmetricSecureDataHelper {
     }
 
     private static boolean isSecurePayloadPreferenceKey(String preferenceKey) {
-        return preferenceKey.startsWith("secure_");
+        return LegacyItemCleanup.isProtectedPayloadPreferenceKey(preferenceKey);
     }
 
     private static boolean hasAsymmetricProtectedPayload(SharedPreferences prefs, String storageKey) {
-        Object raw = prefs.getAll().get("secure_" + storageKey);
+        return hasAsymmetricProtectedPayloadInSnapshot(prefs.getAll(), storageKey);
+    }
+
+    static boolean hasAsymmetricProtectedPayloadInSnapshot(java.util.Map<String, ?> snapshot, String storageKey) {
+        Object raw = snapshot.get("secure_" + storageKey);
         if (!(raw instanceof String)) {
             return false;
         }
-        if (isAsymmetricFormat(prefs, storageKey)) {
+        Object format = snapshot.get(secureFormatKey(storageKey));
+        if (format instanceof Integer && (Integer) format == FORMAT_ASYMMETRIC) {
             return true;
         }
         return ((String) raw).startsWith(STORED_EMBEDDED_ALIAS_PREFIX);
@@ -347,7 +352,11 @@ final class AsymmetricSecureDataHelper {
 
     static void refuseStorageKeyCollidingWithCredentialFormatSlot(SharedPreferences prefs, String storageKey)
         throws GeneralSecurityException {
-        if (prefs.getAll().get(secureFormatKey(storageKey)) instanceof String) {
+        Object existing = prefs.getAll().get(secureFormatKey(storageKey));
+        if (existing instanceof String) {
+            throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+        }
+        if (existing instanceof Integer && (Integer) existing != FORMAT_ASYMMETRIC) {
             throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
         }
     }

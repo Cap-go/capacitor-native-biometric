@@ -279,6 +279,14 @@ export interface GetSecureCredentialsOptions {
 
 export interface DeleteCredentialOptions {
   server: string;
+  /**
+   * iOS only. When true, removes staged protected credential copies and pending replacement markers
+   * for the server without enumerating or deleting ordinary credentials across access groups.
+   * Use this before downgrading to an older plugin version when plain credentials may remain in
+   * other access groups. A full delete still requires this flag to be omitted or false.
+   * @since 8.1.0
+   */
+  stagedProtectedCopiesOnly?: boolean;
 }
 
 export interface IsCredentialsSavedOptions {

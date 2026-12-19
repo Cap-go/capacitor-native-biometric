@@ -42,6 +42,11 @@ public class AuthActivityKeyRetentionTest {
     }
 
     @Test
+    public void isProtectedPayloadPreferenceKey_excludesTimedFormatMarkerFromPayloadScan() {
+        assertFalse(LegacyItemCleanup.isProtectedPayloadPreferenceKey(AsymmetricSecureDataHelper.secureFormatKey("timed-server")));
+    }
+
+    @Test
     public void timedSecureData_mustNotPersistFormatMarkerWhenSlotHoldsCredentialCiphertext() {
         String prefsName = "AuthActivityKeyRetentionTest_format_collision";
         SharedPreferences prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);

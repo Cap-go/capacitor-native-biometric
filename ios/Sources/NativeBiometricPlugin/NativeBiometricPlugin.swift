@@ -326,11 +326,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
+        let stagedOnly = call.getBool("stagedProtectedCopiesOnly") ?? false
         do {
-            try deleteCredentialsFromKeychain(server)
-            // An explicit delete for this server also removes untagged protected items of older versions.
-            try deleteProtectedCredentials(server, includeAmbiguous: true)
-            try clearPendingPlainCredentialsMarkerAfterReplacement(server)
+            if stagedOnly {
+                try deleteStagedProtectedCredentialCopies(server)
+            } else {
+                try deleteCredentialsFromKeychain(server)
+                // An explicit delete for this server also removes untagged protected items of older versions.
+                try deleteProtectedCredentials(server, includeAmbiguous: true)
+            }
+            try clearAllPendingPlainCredentialsMarkers(forServer: server)
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -388,8 +393,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case unreadable
     }
 
-    private func plainReplacementMarkerSnapshot(account: String, kind: KeychainPendingPlainReplacement.Kind) -> PlainReplacementMarkerSnapshot {
-        switch KeychainPendingPlainReplacement.markerPhase(account: account, kind: kind) {
+    private func plainReplacementMarkerSnapshot(
+        account: String,
+        kind: KeychainPendingPlainReplacement.Kind,
+        accessGroup: String? = nil
+    ) -> PlainReplacementMarkerSnapshot {
+        switch KeychainPendingPlainReplacement.markerPhase(account: account, kind: kind, accessGroup: accessGroup) {
         case .absent:
             return .absent
         case .uncommitted:
@@ -753,13 +762,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func plainDataLegacyReadOutcome(_ key: String) throws -> PlainLegacyReadOutcome {
         let logicalAccount = dataAccount(key)
-        switch KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data) {
+        let scope = try plainDataLegacyProtectedCheckScope(key)
+        let markerGroup = scope.scoped ? scope.group : nil
+        switch KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data, accessGroup: markerGroup) {
         case .unreadable:
             return .rejectPlainReadKeepLegacy(KeychainError.unhandledError(status: errSecDecode))
         case .committed:
             return .allowPlainRead
         case .uncommitted:
-            let scope = try plainDataLegacyProtectedCheckScope(key)
             guard scope.scoped else { return .allowPlainRead }
             if try checkProtectedOwnedDataExist(
                 key,
@@ -777,7 +787,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             return .allowPlainRead
         case .absent:
-            let scope = try plainDataLegacyProtectedCheckScope(key)
             guard scope.scoped else { return .allowPlainRead }
             let cleanupScope = PlainLegacyCleanupScope(accessGroup: scope.group, scoped: true)
             if try checkProtectedOwnedDataExist(
@@ -799,13 +808,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func plainCredentialsLegacyReadOutcome(_ server: String) throws -> PlainLegacyReadOutcome {
-        switch KeychainPendingPlainReplacement.markerPhase(account: server, kind: .credentials) {
+        let scope = try plainCredentialLegacyProtectedCheckScope(server)
+        let markerGroup = scope.scoped ? scope.group : nil
+        switch KeychainPendingPlainReplacement.markerPhase(account: server, kind: .credentials, accessGroup: markerGroup) {
         case .unreadable:
             return .rejectPlainReadKeepLegacy(KeychainError.unhandledError(status: errSecDecode))
         case .committed:
             return .allowPlainRead
         case .uncommitted:
-            let scope = try plainCredentialLegacyProtectedCheckScope(server)
             if try checkProtectedCredentialsExist(
                 server,
                 matchingAccessGroup: scope.group,
@@ -815,7 +825,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             return .allowPlainRead
         case .absent:
-            let scope = try plainCredentialLegacyProtectedCheckScope(server)
             let cleanupScope = PlainLegacyCleanupScope(accessGroup: scope.group, scoped: scope.scoped)
             if try checkProtectedCredentialsExist(
                 server,
@@ -907,8 +916,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private func plainCredentialLegacyProtectedCheckScope(
         _ server: String
     ) throws -> (group: String?, scoped: Bool) {
+        let preliminaryGroup = try anyPlainCredentialRowAccessGroup(forServer: server) ?? Self.resolveDefaultProtectedCredentialAccessGroup()
         if case .username(let name) = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
-            logicalServer: server
+            logicalServer: server,
+            accessGroup: preliminaryGroup
         ), let row = try plainCredentialRow(server, name) {
             let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
             return (group, group != nil)
@@ -997,15 +1008,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private func restorePlainReplacementMarker(
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
-        to snapshot: PlainReplacementMarkerSnapshot
+        to snapshot: PlainReplacementMarkerSnapshot,
+        accessGroup: String? = nil
     ) throws {
         switch snapshot {
         case .absent:
-            try KeychainPendingPlainReplacement.clear(account: account, kind: kind)
+            try KeychainPendingPlainReplacement.clear(account: account, kind: kind, accessGroup: accessGroup)
         case .uncommittedBeforePlainUpdate:
-            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: account, kind: kind)
+            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: account, kind: kind, accessGroup: accessGroup)
         case .committedBeforePlainUpdate:
-            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: account, kind: kind)
+            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: account, kind: kind, accessGroup: accessGroup)
         case .unreadable:
             break
         }
@@ -1015,6 +1027,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         needsCommit: Bool,
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
+        accessGroup: String? = nil,
         undo: () throws -> Void
     ) throws {
         guard needsCommit else { return }
@@ -1022,7 +1035,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             if let plainUpdateCommittedMarkerWriter {
                 try plainUpdateCommittedMarkerWriter(account, kind)
             } else {
-                try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: account, kind: kind)
+                try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: account, kind: kind, accessGroup: accessGroup)
             }
         } catch {
             do {
@@ -1041,21 +1054,32 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         undoPlain: @escaping () throws -> Void,
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
-        markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
+        markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot,
+        markerAccessGroup: String? = nil
     ) throws -> () throws -> Void {
         do {
             if let pendingPlainCredentialUsernameWriter {
                 try pendingPlainCredentialUsernameWriter(logicalServer, username)
             } else {
-                try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(logicalServer: logicalServer, username: username)
+                try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(
+                    logicalServer: logicalServer,
+                    username: username,
+                    accessGroup: markerAccessGroup
+                )
             }
         } catch {
             do {
                 try undoPlain()
-                try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+                try self.restorePlainReplacementMarker(
+                    account: account,
+                    kind: kind,
+                    to: markerSnapshotOnPlainRollback,
+                    accessGroup: markerAccessGroup
+                )
                 try KeychainPendingPlainReplacement.restorePendingPlainCredentialUsername(
                     logicalServer: logicalServer,
-                    snapshot: usernameMarkerBefore
+                    snapshot: usernameMarkerBefore,
+                    accessGroup: markerAccessGroup
                 )
             } catch let rollbackError {
                 throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
@@ -1065,10 +1089,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let previousUsernameMarker = usernameMarkerBefore
         return { [self] in
             try undoPlain()
-            try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
+            try self.restorePlainReplacementMarker(
+                account: account,
+                kind: kind,
+                to: markerSnapshotOnPlainRollback,
+                accessGroup: markerAccessGroup
+            )
             try KeychainPendingPlainReplacement.restorePendingPlainCredentialUsername(
                 logicalServer: logicalServer,
-                snapshot: previousUsernameMarker
+                snapshot: previousUsernameMarker,
+                accessGroup: markerAccessGroup
             )
         }
     }
@@ -1281,10 +1311,20 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// storage as it was. deleteProtected is a test seam.
     func storePlainDataReplacingProtected(_ value: String, _ key: String, deleteProtected: (() throws -> Void)? = nil) throws {
         let logicalAccount = self.dataAccount(key)
-        let markerBeforeWrite = plainReplacementMarkerSnapshot(account: logicalAccount, kind: .data)
+        let markerScope = try plainDataLegacyProtectedCheckScope(key)
+        let markerGroup = markerScope.scoped ? markerScope.group : nil
+        let markerBeforeWrite = plainReplacementMarkerSnapshot(
+            account: logicalAccount,
+            kind: .data,
+            accessGroup: markerGroup
+        )
         var createdMarker = false
         if self.mayHaveOwnedProtectedData(key) && markerBeforeWrite == .absent {
-            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: logicalAccount, kind: .data)
+            try KeychainPendingPlainReplacement.markBeforePlainReplacement(
+                account: logicalAccount,
+                kind: .data,
+                accessGroup: markerGroup
+            )
             createdMarker = true
         }
         let needsMarkerCommit = createdMarker || markerBeforeWrite == .uncommittedBeforePlainUpdate
@@ -1301,6 +1341,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             needsCommit: needsMarkerCommit,
                             account: logicalAccount,
                             kind: .data,
+                            accessGroup: markerGroup,
                             undo: undoPlain
                         )
                         return {
@@ -1308,7 +1349,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             try self.restorePlainReplacementMarker(
                                 account: logicalAccount,
                                 kind: .data,
-                                to: markerSnapshotOnPlainRollback
+                                to: markerSnapshotOnPlainRollback,
+                                accessGroup: markerGroup
                             )
                         }
                     }
@@ -1324,6 +1366,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         needsCommit: needsMarkerCommit,
                         account: logicalAccount,
                         kind: .data,
+                        accessGroup: markerGroup,
                         undo: undoPlain
                     )
                     return {
@@ -1331,7 +1374,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         try self.restorePlainReplacementMarker(
                             account: logicalAccount,
                             kind: .data,
-                            to: markerSnapshotOnPlainRollback
+                            to: markerSnapshotOnPlainRollback,
+                            accessGroup: markerGroup
                         )
                     }
                 },
@@ -1345,7 +1389,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         if let plainDataMarkerClearAfterReplacement {
                             try plainDataMarkerClearAfterReplacement(logicalAccount)
                         } else {
-                            try self.clearPendingPlainDataMarkerAfterReplacement(logicalAccount)
+                            try self.clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: markerGroup)
                         }
                     } catch let partial as LegacyItemMigration.PartialCleanup {
                         throw partial
@@ -1360,38 +1404,40 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw rollback
         } catch {
             if createdMarker {
-                try KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
+                try KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data, accessGroup: markerGroup)
             }
             throw error
         }
     }
 
     private func markPendingPlainDataReplacement(_ key: String) throws {
-        try KeychainPendingPlainReplacement.mark(account: dataAccount(key), kind: .data)
+        let scope = try plainDataLegacyProtectedCheckScope(key)
+        let markerGroup = scope.scoped ? scope.group : nil
+        try KeychainPendingPlainReplacement.mark(account: dataAccount(key), kind: .data, accessGroup: markerGroup)
     }
 
-    private func markPendingPlainCredentialReplacement(_ server: String) throws {
-        try KeychainPendingPlainReplacement.mark(account: server, kind: .credentials)
+    private func markPendingPlainCredentialReplacement(_ server: String, accessGroup: String? = nil) throws {
+        try KeychainPendingPlainReplacement.mark(account: server, kind: .credentials, accessGroup: accessGroup)
     }
 
-    private func clearPendingPlainDataMarkerAfterReplacement(_ logicalAccount: String) throws {
-        guard KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data) else { return }
-        try KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data)
-        if KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data) {
+    private func clearPendingPlainDataMarkerAfterReplacement(_ logicalAccount: String, accessGroup: String?) throws {
+        guard KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data, accessGroup: accessGroup) else { return }
+        try KeychainPendingPlainReplacement.clear(account: logicalAccount, kind: .data, accessGroup: accessGroup)
+        if KeychainPendingPlainReplacement.exists(account: logicalAccount, kind: .data, accessGroup: accessGroup) {
             throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
         }
     }
 
-    private func clearPendingPlainCredentialsMarkerAfterReplacement(_ server: String) throws {
-        guard KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) else {
-            try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
+    private func clearPendingPlainCredentialsMarkerAfterReplacement(_ server: String, accessGroup: String?) throws {
+        guard KeychainPendingPlainReplacement.exists(account: server, kind: .credentials, accessGroup: accessGroup) else {
+            try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server, accessGroup: accessGroup)
             return
         }
-        try KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
-        if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) {
+        try KeychainPendingPlainReplacement.clear(account: server, kind: .credentials, accessGroup: accessGroup)
+        if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials, accessGroup: accessGroup) {
             throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
         }
-        try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
+        try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server, accessGroup: accessGroup)
     }
 
     func plainDataRowForUndo(_ key: String) throws -> PlainGenericDataRow? {
@@ -1980,6 +2026,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func deletePlainDataRowsScopedForProtectedRead(_ key: String, scope: PlainLegacyCleanupScope) throws {
         guard scope.scoped, let group = scope.accessGroup else { return }
+        switch try plainDataLegacyReadOutcome(key) {
+        case .rejectPlainReadDeleteLegacyIfPresent(let current):
+            guard current.scoped, current.accessGroup == group else { return }
+        default:
+            return
+        }
+        guard try checkProtectedOwnedDataExist(key, matchingAccessGroup: group, scopedToAccessGroup: true) else { return }
+        let logicalAccount = dataAccount(key)
+        if KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data, accessGroup: group) == .committed {
+            return
+        }
         try deletePlainDataRows(forKey: key, matchingAccessGroup: group, filterToAccessGroup: true)
     }
 
@@ -2693,6 +2750,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 throw KeychainError.unhandledError(status: errSecInternalError)
             }
             let pendingAccount = KeychainItemOwner.pendingWriteStagedAccount(canonical)
+            _ = try deleteStagedCredentialItem(
+                service: server,
+                account: pendingAccount,
+                failIfKept: false,
+                matchingWriteGroup: writeGroup,
+                defaultAccessGroup: defaultAccessGroup
+            )
             try storeProtectedCredentials(
                 Credentials(username: pendingAccount, password: staged.password),
                 server,
@@ -2924,10 +2988,19 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws {
         let username = credentials.username
         let plainWriteAccessGroup = try plainCredentialRowForWrite(server, username)?.accessGroup
-        let markerBeforeWrite = plainReplacementMarkerSnapshot(account: server, kind: .credentials)
+        let markerGroup = plainWriteAccessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+        let markerBeforeWrite = plainReplacementMarkerSnapshot(
+            account: server,
+            kind: .credentials,
+            accessGroup: markerGroup
+        )
         var createdMarker = false
         if try self.mayHaveProtectedCredentials(server) && markerBeforeWrite == .absent {
-            try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: server, kind: .credentials)
+            try KeychainPendingPlainReplacement.markBeforePlainReplacement(
+                account: server,
+                kind: .credentials,
+                accessGroup: markerGroup
+            )
             createdMarker = true
         }
         let needsMarkerCommit = createdMarker || markerBeforeWrite == .uncommittedBeforePlainUpdate
@@ -2941,7 +3014,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         usernameMarkerBefore = try pendingPlainCredentialUsernameSnapshotReader(server)
                     } else {
                         usernameMarkerBefore = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
-                            logicalServer: server
+                            logicalServer: server,
+                            accessGroup: markerGroup
                         )
                     }
                     if let previousRow = try self.plainCredentialRowForWrite(server, username) {
@@ -2955,12 +3029,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             undoPlain: undoPlain,
                             account: server,
                             kind: .credentials,
-                            markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback
+                            markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback,
+                            markerAccessGroup: markerGroup
                         )
                         try self.commitPlainReplacementMarkerIfNeeded(
                             needsCommit: needsMarkerCommit,
                             account: server,
                             kind: .credentials,
+                            accessGroup: markerGroup,
                             undo: undo
                         )
                         return undo
@@ -2980,12 +3056,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         undoPlain: undoPlain,
                         account: server,
                         kind: .credentials,
-                        markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback
+                        markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback,
+                        markerAccessGroup: markerGroup
                     )
                     try self.commitPlainReplacementMarkerIfNeeded(
                         needsCommit: needsMarkerCommit,
                         account: server,
                         kind: .credentials,
+                        accessGroup: markerGroup,
                         undo: undo
                     )
                     return undo
@@ -3013,7 +3091,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                                 filterRowsToAccessGroupScope: scopedGroup != nil
                             )
                         }
-                        try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
+                        try self.clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: markerGroup)
                     } catch let partial as LegacyItemMigration.PartialCleanup {
                         throw partial
                     } catch {
@@ -3027,7 +3105,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw rollback
         } catch {
             if createdMarker {
-                try KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
+                try KeychainPendingPlainReplacement.clear(account: server, kind: .credentials, accessGroup: markerGroup)
             }
             throw error
         }
@@ -3254,6 +3332,33 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         return Credentials(username: username, password: password)
+    }
+
+    /// Removes staged protected credential copies and pending-write stages for a server. Ordinary internet-password
+    /// credentials in any access group are left unchanged.
+    func deleteStagedProtectedCredentialCopies(_ server: String) throws {
+        let items = try protectedCredentialItems(server, includeAmbiguous: false)
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String else { continue }
+            let stagedTagged = KeychainItemOwner.isStagedCredential(attributes: item)
+                || KeychainItemOwner.isPendingWriteStagedAccount(account)
+            guard stagedTagged else { continue }
+            _ = try deleteProtectedCredentialItem(service: server, account: account, attributes: item)
+        }
+    }
+
+    private func clearAllPendingPlainCredentialsMarkers(forServer server: String) throws {
+        var groups = Set<String>()
+        if let defaultGroup = Self.resolveDefaultProtectedCredentialAccessGroup() {
+            groups.insert(defaultGroup)
+        }
+        if let rowGroup = try anyPlainCredentialRowAccessGroup(forServer: server) {
+            groups.insert(rowGroup)
+        }
+        for group in groups {
+            try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: group)
+        }
+        try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: nil)
     }
 
     // Delete user Credentials from Keychain

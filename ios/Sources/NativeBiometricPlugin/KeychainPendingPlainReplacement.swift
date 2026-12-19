@@ -51,16 +51,16 @@ enum KeychainPendingPlainReplacement {
     private static let markerBeforePlainUpdate = Data([1])
     private static let markerAfterPlainUpdate = Data([2])
 
-    static func markBeforePlainReplacement(account: String, kind: Kind) throws {
-        try writeMarker(account: account, kind: kind, payload: markerBeforePlainUpdate)
+    static func markBeforePlainReplacement(account: String, kind: Kind, accessGroup: String? = nil) throws {
+        try writeMarker(account: account, kind: kind, payload: markerBeforePlainUpdate, accessGroup: accessGroup)
     }
 
-    static func markPlainUpdateCommitted(account: String, kind: Kind) throws {
-        try writeMarker(account: account, kind: kind, payload: markerAfterPlainUpdate)
+    static func markPlainUpdateCommitted(account: String, kind: Kind, accessGroup: String? = nil) throws {
+        try writeMarker(account: account, kind: kind, payload: markerAfterPlainUpdate, accessGroup: accessGroup)
     }
 
-    static func isPlainUpdateCommitted(account: String, kind: Kind) -> Bool {
-        switch markerPhase(account: account, kind: kind) {
+    static func isPlainUpdateCommitted(account: String, kind: Kind, accessGroup: String? = nil) -> Bool {
+        switch markerPhase(account: account, kind: kind, accessGroup: accessGroup) {
         case .committed:
             return true
         case .absent, .uncommitted, .unreadable:
@@ -68,20 +68,35 @@ enum KeychainPendingPlainReplacement {
         }
     }
 
-    static func mark(account: String, kind: Kind) throws {
-        try markBeforePlainReplacement(account: account, kind: kind)
+    static func mark(account: String, kind: Kind, accessGroup: String? = nil) throws {
+        try markBeforePlainReplacement(account: account, kind: kind, accessGroup: accessGroup)
     }
 
-    static func markerPhase(account: String, kind: Kind) -> MarkerPhase {
-        let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
-        let query: [String: Any] = [
+    private static func scopedMarkerQuery(
+        markerRowAccount: String,
+        kind: Kind,
+        accessGroup: String?,
+        returnData: Bool
+    ) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: markerRowAccount,
-            kSecAttrGeneric as String: kind.tag,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnData as String: true
+            kSecAttrGeneric as String: kind.tag
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+        if returnData {
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            query[kSecReturnData as String] = true
+        }
+        return query
+    }
+
+    static func markerPhase(account: String, kind: Kind, accessGroup: String? = nil) -> MarkerPhase {
+        let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
+        let query = scopedMarkerQuery(markerRowAccount: markerRowAccount, kind: kind, accessGroup: accessGroup, returnData: true)
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         switch status {
@@ -97,24 +112,22 @@ enum KeychainPendingPlainReplacement {
         }
     }
 
-    private static func writeMarker(account: String, kind: Kind, payload: Data) throws {
+    private static func writeMarker(account: String, kind: Kind, payload: Data, accessGroup: String? = nil) throws {
         let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: markerRowAccount,
             kSecAttrGeneric as String: kind.tag,
             kSecValueData as String: payload
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         let add = SecItemAdd(query as CFDictionary, nil)
         if add == errSecDuplicateItem {
             let update = SecItemUpdate(
-                [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: service,
-                    kSecAttrAccount as String: markerRowAccount,
-                    kSecAttrGeneric as String: kind.tag
-                ] as CFDictionary,
+                scopedMarkerQuery(markerRowAccount: markerRowAccount, kind: kind, accessGroup: accessGroup, returnData: false) as CFDictionary,
                 [kSecValueData as String: payload] as CFDictionary
             )
             guard update == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: update) }
@@ -123,22 +136,17 @@ enum KeychainPendingPlainReplacement {
         guard add == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: add) }
     }
 
-    static func clear(account: String, kind: Kind) throws {
+    static func clear(account: String, kind: Kind, accessGroup: String? = nil) throws {
         let markerRowAccount = markerAccount(logicalAccount: account, kind: kind)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: markerRowAccount,
-            kSecAttrGeneric as String: kind.tag
-        ]
+        let query = scopedMarkerQuery(markerRowAccount: markerRowAccount, kind: kind, accessGroup: accessGroup, returnData: false)
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
         }
     }
 
-    static func exists(account: String, kind: Kind) -> Bool {
-        switch markerPhase(account: account, kind: kind) {
+    static func exists(account: String, kind: Kind, accessGroup: String? = nil) -> Bool {
+        switch markerPhase(account: account, kind: kind, accessGroup: accessGroup) {
         case .absent:
             return false
         case .uncommitted, .committed, .unreadable:
@@ -151,24 +159,31 @@ enum KeychainPendingPlainReplacement {
     }
 
     /// Records which plain credential username is authoritative for a server during an incomplete replacement.
-    static func setPendingPlainCredentialUsername(logicalServer: String, username: String) throws {
+    static func setPendingPlainCredentialUsername(logicalServer: String, username: String, accessGroup: String? = nil) throws {
         let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: rowAccount,
             kSecAttrGeneric as String: credentialsUsernameTag,
             kSecValueData as String: Data(username.utf8)
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         let add = SecItemAdd(query as CFDictionary, nil)
         if add == errSecDuplicateItem {
+            var match: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: rowAccount,
+                kSecAttrGeneric as String: credentialsUsernameTag
+            ]
+            if let accessGroup {
+                match[kSecAttrAccessGroup as String] = accessGroup
+            }
             let update = SecItemUpdate(
-                [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: service,
-                    kSecAttrAccount as String: rowAccount,
-                    kSecAttrGeneric as String: credentialsUsernameTag
-                ] as CFDictionary,
+                match as CFDictionary,
                 [kSecValueData as String: Data(username.utf8)] as CFDictionary
             )
             guard update == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: update) }
@@ -183,9 +198,9 @@ enum KeychainPendingPlainReplacement {
         case unreadable(NativeBiometricPlugin.KeychainError)
     }
 
-    static func pendingPlainCredentialUsernameSnapshot(logicalServer: String) throws -> PendingUsernameMarkerSnapshot {
+    static func pendingPlainCredentialUsernameSnapshot(logicalServer: String, accessGroup: String? = nil) throws -> PendingUsernameMarkerSnapshot {
         let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: rowAccount,
@@ -193,6 +208,9 @@ enum KeychainPendingPlainReplacement {
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound {
@@ -207,8 +225,8 @@ enum KeychainPendingPlainReplacement {
         return .username(username)
     }
 
-    static func pendingPlainCredentialUsername(logicalServer: String) -> String? {
-        switch (try? pendingPlainCredentialUsernameSnapshot(logicalServer: logicalServer)) {
+    static func pendingPlainCredentialUsername(logicalServer: String, accessGroup: String? = nil) -> String? {
+        switch (try? pendingPlainCredentialUsernameSnapshot(logicalServer: logicalServer, accessGroup: accessGroup)) {
         case .username(let name):
             return name
         case .absent, .unreadable, nil:
@@ -217,14 +235,17 @@ enum KeychainPendingPlainReplacement {
     }
 
     @discardableResult
-    static func clearPendingPlainCredentialUsername(logicalServer: String) throws -> Bool {
+    static func clearPendingPlainCredentialUsername(logicalServer: String, accessGroup: String? = nil) throws -> Bool {
         let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: rowAccount,
             kSecAttrGeneric as String: credentialsUsernameTag
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
@@ -235,13 +256,18 @@ enum KeychainPendingPlainReplacement {
     /// Restores the pending plain credential username marker to an earlier value, or clears it when absent before.
     static func restorePendingPlainCredentialUsername(
         logicalServer: String,
-        snapshot: PendingUsernameMarkerSnapshot
+        snapshot: PendingUsernameMarkerSnapshot,
+        accessGroup: String? = nil
     ) throws {
         switch snapshot {
         case .absent:
-            try clearPendingPlainCredentialUsername(logicalServer: logicalServer)
+            try clearPendingPlainCredentialUsername(logicalServer: logicalServer, accessGroup: accessGroup)
         case .username(let previousUsername):
-            try setPendingPlainCredentialUsername(logicalServer: logicalServer, username: previousUsername)
+            try setPendingPlainCredentialUsername(
+                logicalServer: logicalServer,
+                username: previousUsername,
+                accessGroup: accessGroup
+            )
         case .unreadable(let error):
             throw error
         }

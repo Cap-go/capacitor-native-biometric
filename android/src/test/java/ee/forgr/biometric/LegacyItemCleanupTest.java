@@ -869,6 +869,30 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void credentialSuffixField_doesNotInheritDataOwnerFromBaseStorageKey() {
+        prefs
+            .edit()
+            .putString("data_token-username", "plain-user")
+            .putString("secure_data_token", "data-cipher")
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_data_token-username", "cred-cipher");
+        LegacyItemCleanup.markProtectedCredentialOwners(editor, "data_token", before);
+        editor.commit();
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token-username")));
+        assertEquals("plain-user", prefs.getString("data_token-username", null));
+    }
+
+    @Test
+    public void isProtectedPayloadPreferenceKey_excludesFormatMetadataRows() {
+        assertTrue(LegacyItemCleanup.isProtectedPayloadPreferenceKey("secure_example"));
+        assertFalse(LegacyItemCleanup.isProtectedPayloadPreferenceKey("secure_example_format"));
+        assertFalse(LegacyItemCleanup.isProtectedPayloadPreferenceKey("secure_example_validity"));
+    }
+
+    @Test
     public void secondProtectedCredentialWrite_doesNotRemovePlainDataFieldMarkedByServerOwnerOnly() {
         prefs.edit().putString("secure_data_token", "cipher-one").commit();
         java.util.Map<String, ?> firstSnapshot = LegacyItemCleanup.snapshot(prefs);

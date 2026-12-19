@@ -179,13 +179,13 @@ public class AsymmetricSecureDataHelperTest {
 
     @Test
     public void suffixNamedStringPayloadParticipatesInAsymmetricAliasReservation() throws GeneralSecurityException {
-        String formatStorageKey = "data_token_format";
-        String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(formatStorageKey);
-        String stored = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload(formatStorageKey, rotationAlias, "cipher");
+        String storageKey = "data_token_suffix";
+        String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(storageKey);
+        String stored = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload(storageKey, rotationAlias, "cipher");
         prefs
             .edit()
-            .putString("secure_" + formatStorageKey, stored)
-            .putInt(AsymmetricSecureDataHelper.secureFormatKey(formatStorageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_" + storageKey, stored)
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .commit();
         assertTrue(AsymmetricSecureDataHelper.isAliasReservedByOtherProtectedAsymmetricData(prefs, rotationAlias, "data_other"));
     }
@@ -340,8 +340,45 @@ public class AsymmetricSecureDataHelperTest {
 
     @Test
     public void isAsymmetricFormat_falseWhenFormatSlotStoresCredentialCiphertextString() {
-        prefs.edit().putString("secure_site", "credential-ciphertext").commit();
+        prefs.edit().putString(AsymmetricSecureDataHelper.secureFormatKey("site"), "credential-ciphertext").commit();
         assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, "site"));
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithCredentialFormatSlot_rejectsSymmetricFormatMarkerInteger() throws Exception {
+        prefs.edit().putInt(AsymmetricSecureDataHelper.secureFormatKey(STORAGE_KEY), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC).commit();
+        try {
+            AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, STORAGE_KEY);
+            fail("Expected collision rejection");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void isAliasReservedByOtherProtectedServer_includesEmbeddedAsymmetricRotationAlias() throws Exception {
+        String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias("token");
+        String stored = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload("token", rotationAlias, "cipher");
+        prefs
+            .edit()
+            .putString("secure_token", stored)
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey("token"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .commit();
+        assertTrue(CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, rotationAlias, "other-server"));
+        assertFalse(CredentialKeyRegeneration.mayDeletePlainServerNameKeystoreAlias(prefs, rotationAlias));
+    }
+
+    @Test
+    public void listProtectedAsymmetricStorageKeys_ignoresFormatMetadataPreferenceKeys() {
+        prefs
+            .edit()
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey("token"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_token", AsymmetricSecureDataHelper.STORED_EMBEDDED_ALIAS_PREFIX + "a:c")
+            .commit();
+        assertTrue(AsymmetricSecureDataHelper.hasAsymmetricProtectedPayloadInSnapshot(prefs.getAll(), "token"));
+        prefs.edit().remove("secure_token").commit();
+        prefs.edit().putInt("secure_token_format", AsymmetricSecureDataHelper.FORMAT_SYMMETRIC).commit();
+        assertFalse(AsymmetricSecureDataHelper.hasAsymmetricProtectedPayloadInSnapshot(prefs.getAll(), "token_format"));
     }
 
     @Test

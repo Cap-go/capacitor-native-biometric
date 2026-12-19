@@ -163,7 +163,7 @@ final class CredentialKeyRegeneration {
         java.util.Map<String, ?> all = prefs.getAll();
         for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
             String name = entry.getKey();
-            if (!name.startsWith("secure_") || !(entry.getValue() instanceof String)) {
+            if (!LegacyItemCleanup.isProtectedPayloadPreferenceKey(name) || !(entry.getValue() instanceof String)) {
                 continue;
             }
             String otherServer = name.substring("secure_".length());
@@ -171,6 +171,12 @@ final class CredentialKeyRegeneration {
                 continue;
             }
             if (aliasesAssociatedWithProtectedServerFromSnapshot(all, otherServer).contains(alias)) {
+                return true;
+            }
+            if (
+                AsymmetricSecureDataHelper.hasAsymmetricProtectedPayloadInSnapshot(all, otherServer) &&
+                AsymmetricSecureDataHelper.aliasesAssociatedWithProtectedDataFromSnapshot(all, otherServer).contains(alias)
+            ) {
                 return true;
             }
         }

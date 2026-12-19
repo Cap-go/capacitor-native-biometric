@@ -683,39 +683,47 @@ public class NativeBiometric extends Plugin {
                 AsymmetricSecureDataHelper.EncryptResult encrypted = null;
                 try {
                     SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-                    java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-                    encrypted = AsymmetricSecureDataHelper.encryptAndEncode(
-                        getContext(),
-                        storageKey,
-                        value.getBytes(StandardCharsets.UTF_8),
-                        accessControl
-                    );
-                    String encoded = encrypted.encoded;
-                    boolean keyReplaced = LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(
-                        before,
-                        storageKey,
-                        encrypted.keyReplaced
-                    );
-                    LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
-                    editor.putString("secure_" + storageKey, encoded);
-                    LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
-                    editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
-                    editor.putInt("secure_" + storageKey + "_access_control", accessControl);
-                    editor.putInt("secure_" + storageKey + "_validity", 0);
-                    // Success is reported, and the old Keystore key deleted, only once the write is on disk.
-                    LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
-                        prefs,
-                        editor,
-                        before,
-                        keyReplaced,
-                        (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
-                        storageKey
-                    );
-                    AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), storageKey, encrypted);
-                    if (
-                        !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
-                    ) {
-                        AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                    synchronized (LegacyItemCleanup.writeMonitor(prefs)) {
+                        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
+                        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+                        encrypted = AsymmetricSecureDataHelper.encryptAndEncode(
+                            getContext(),
+                            storageKey,
+                            value.getBytes(StandardCharsets.UTF_8),
+                            accessControl
+                        );
+                        String encoded = encrypted.encoded;
+                        boolean keyReplaced = LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(
+                            before,
+                            storageKey,
+                            encrypted.keyReplaced
+                        );
+                        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+                        editor.putString("secure_" + storageKey, encoded);
+                        LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
+                        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
+                        editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
+                        editor.putInt("secure_" + storageKey + "_access_control", accessControl);
+                        editor.putInt("secure_" + storageKey + "_validity", 0);
+                        // Success is reported, and the old Keystore key deleted, only once the write is on disk.
+                        LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
+                            prefs,
+                            editor,
+                            before,
+                            keyReplaced,
+                            (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
+                            storageKey
+                        );
+                        AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), storageKey, encrypted);
+                        encrypted = null;
+                        if (
+                            !LegacyItemCleanup.isAliasUsedByPlainCredentials(
+                                prefs,
+                                AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey)
+                            )
+                        ) {
+                            AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                        }
                     }
                     call.resolve();
                 } catch (GeneralSecurityException | IOException e) {

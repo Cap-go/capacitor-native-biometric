@@ -363,6 +363,14 @@ final class LegacyItemCleanup {
         return null;
     }
 
+    /** True when a preference key holds a protected credential or data ciphertext, not auxiliary metadata. */
+    static boolean isProtectedPayloadPreferenceKey(String preferenceKey) {
+        if (!preferenceKey.startsWith(SECURE_PREFIX)) {
+            return false;
+        }
+        return payloadKeyForIntroducedMetadata(preferenceKey) == null;
+    }
+
     /**
      * True when a coupled payload key this edit also introduced was updated by another writer, so rollback must not
      * remove the owner marker or metadata that belongs with the newer payload.
@@ -650,19 +658,22 @@ final class LegacyItemCleanup {
     }
 
     private static boolean isDataOwnedStorageKey(java.util.Map<String, ?> snapshot, String storageKey) {
-        if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
+        Integer owner = recordedOwner(snapshot, storageKey);
+        if (Integer.valueOf(OWNER_DATA).equals(owner)) {
             return true;
         }
-        if (!storageKey.startsWith(DATA_KEY_PREFIX)) {
+        if (owner != null) {
             return false;
         }
         if (storageKey.endsWith(USERNAME_SUFFIX)) {
             String base = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length());
-            return Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, base));
+            String sibling = credentialPasswordKey(base);
+            return Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, sibling));
         }
         if (storageKey.endsWith(PASSWORD_SUFFIX)) {
             String base = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length());
-            return Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, base));
+            String sibling = credentialUsernameKey(base);
+            return Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, sibling));
         }
         return false;
     }
