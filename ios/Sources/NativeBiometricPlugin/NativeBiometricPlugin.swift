@@ -963,8 +963,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         )
     }
 
-    func deletePlainLegacyFinishingProtectedDataWrite(_ key: String) throws {
-        try deletePlainDataRowForMigrationCleanup(key)
+    func deletePlainLegacyFinishingProtectedDataWrite(
+        _ key: String,
+        matchingAccessGroup: String?,
+        scopedToAccessGroup: Bool
+    ) throws {
+        if scopedToAccessGroup, let group = matchingAccessGroup {
+            var unused = false
+            try deletePlainDataRows(
+                forKey: key,
+                matchingAccessGroup: group,
+                filterToAccessGroup: true,
+                legacyRemoved: &unused
+            )
+            return
+        }
+        try deletePlainDataRowForMigrationCleanup(key, matchingAccessGroup: nil)
     }
 
     private func restorePlainReplacementMarker(
@@ -1056,15 +1070,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if accessControl > 0 {
             do {
-                try storeProtectedDataReplacingExisting(
-                    value,
-                    key,
-                    accessControl,
-                    deleteLegacy: { removed in
-                        try self.deletePlainLegacyFinishingProtectedDataWrite(key)
-                        removed = true
-                    }
-                )
+                try storeProtectedDataReplacingExisting(value, key, accessControl)
                 try clearPendingPlainDataMarkerAfterReplacement(dataAccount(key))
                 call.resolve()
             } catch {
@@ -1534,9 +1540,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try deleteAllPlainDataRows(forKey: key)
     }
 
-    /// Removes the plain data row targeted by a protected or plain migration in the default slot lookup only.
-    func deletePlainDataRowForMigrationCleanup(_ key: String) throws {
-        let lookup = slotAttributes(service: dataService, account: dataAccount(key))
+    /// Removes the plain data row targeted by a protected or plain migration.
+    func deletePlainDataRowForMigrationCleanup(_ key: String, matchingAccessGroup: String?) throws {
+        let lookup = slotAttributes(
+            service: dataService,
+            account: dataAccount(key),
+            matchingAccessGroup: matchingAccessGroup
+        )
         switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
         case .absent, .kept:
             return
@@ -1566,7 +1576,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private func deletePlainDataRows(
         forKey key: String,
         matchingAccessGroup: String?,
-        filterToAccessGroup: Bool
+        filterToAccessGroup: Bool,
+        legacyRemoved: inout Bool
     ) throws {
         let account = dataAccount(key)
         let context = LAContext()
@@ -1589,7 +1600,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         for attributes in items {
             if filterToAccessGroup, let matchingAccessGroup {
                 let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
-                if itemGroup != matchingAccessGroup {
+                if !KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                    itemGroup: itemGroup,
+                    writeGroup: matchingAccessGroup,
+                    defaultAccessGroup: Self.resolveDefaultProtectedCredentialAccessGroup()
+                ) {
                     continue
                 }
             }
@@ -1611,8 +1626,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     value: ""
                 )
                 try deletePlainDataRow(row)
+                legacyRemoved = true
             }
         }
+    }
+
+    private func deletePlainDataRows(
+        forKey key: String,
+        matchingAccessGroup: String?,
+        filterToAccessGroup: Bool
+    ) throws {
+        var unused = false
+        try deletePlainDataRows(
+            forKey: key,
+            matchingAccessGroup: matchingAccessGroup,
+            filterToAccessGroup: filterToAccessGroup,
+            legacyRemoved: &unused
+        )
     }
 
     /// Looks up the attributes of an item without reading its value, so no prompt is shown.
@@ -1640,7 +1670,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Adds the protected data item of a key, or its staged copy (staged account, staged data tag).
-    func storeProtectedData(_ value: String, _ key: String, _ accessControl: Int, staged: Bool = false) throws {
+    func storeProtectedData(
+        _ value: String,
+        _ key: String,
+        _ accessControl: Int,
+        staged: Bool = false,
+        accessGroup: String? = nil
+    ) throws {
         guard let valueData = value.data(using: .utf8) else {
             throw KeychainError.unexpectedPasswordData
         }
@@ -1655,7 +1691,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw KeychainError.unhandledError(status: errSecParam)
         }
 
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: secureDataService,
             kSecAttrAccount as String: staged ? KeychainItemOwner.stagedAccount(dataAccount(key)) : dataAccount(key),
@@ -1663,6 +1699,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecValueData as String: valueData,
             kSecAttrAccessControl as String: access
         ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
 
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status != errSecDuplicateItem else { throw KeychainError.duplicateItem }
@@ -1677,14 +1716,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ value: String,
         _ key: String,
         _ accessControl: Int,
-        deleteLegacy: (inout Bool) throws -> Void = { _ in }
+        deleteLegacy: ((inout Bool) throws -> Void)? = nil
     ) throws {
         let slot = dataAccount(key)
         let staged = KeychainItemOwner.stagedAccount(slot)
+        let plainWriteGroup = try plainDataRowForUndo(key)?.accessGroup
+        let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
+        let protectedWriteAccessGroup = plainWriteGroup ?? defaultAccessGroup
+        let scopePlainCleanup = protectedWriteAccessGroup != nil
         try LegacyItemMigration.replaceLegacy(
             addProtected: {
                 do {
-                    try self.storeProtectedData(value, key, accessControl)
+                    try self.storeProtectedData(
+                        value,
+                        key,
+                        accessControl,
+                        accessGroup: protectedWriteAccessGroup
+                    )
                     return .added
                 } catch KeychainError.duplicateItem {
                     let lookup = self.slotAttributes(service: self.secureDataService, account: slot)
@@ -1695,7 +1743,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         // new item is stored (a failed add leaves it in place) and is retired as a superseded item.
                         if self.stagedProtectedDataExists(key) {
                             _ = try self.deleteProtectedDataItem(account: slot)
-                            try self.storeProtectedData(value, key, accessControl)
+                            try self.storeProtectedData(
+                                value,
+                                key,
+                                accessControl,
+                                accessGroup: protectedWriteAccessGroup
+                            )
                             return .added
                         }
                         return .slotOccupied
@@ -1708,7 +1761,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             removeAddedProtected: { _ = try self.deleteProtectedDataItem(account: slot) },
             deleteLegacy: { removed in
-                try deleteLegacy(&removed)
+                if let deleteLegacy {
+                    try deleteLegacy(&removed)
+                } else {
+                    try self.deletePlainLegacyFinishingProtectedDataWrite(
+                        key,
+                        matchingAccessGroup: protectedWriteAccessGroup,
+                        scopedToAccessGroup: scopePlainCleanup
+                    )
+                    removed = true
+                }
             },
             supersededProtected: { stagedInUse in
                 // A staged copy left by an earlier write is superseded by the new value at the slot. Only a row with
@@ -1735,13 +1797,26 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 // Any row at the staged account (another key's data, a credential) is kept: the add fails with
                 // duplicateItem before anything is removed. An own staged copy never gets here, the slot is replaced
                 // directly in that case.
-                try self.storeProtectedData(value, key, accessControl, staged: true)
+                try self.storeProtectedData(
+                    value,
+                    key,
+                    accessControl,
+                    staged: true,
+                    accessGroup: protectedWriteAccessGroup
+                )
             },
             removeStaged: { _ in
                 _ = try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false)
             },
             deleteOccupiedSlot: { try self.deleteProtectedDataItem(account: slot) },
-            addToSlot: { try self.storeProtectedData(value, key, accessControl) }
+            addToSlot: {
+                try self.storeProtectedData(
+                    value,
+                    key,
+                    accessControl,
+                    accessGroup: protectedWriteAccessGroup
+                )
+            }
         )
     }
 
