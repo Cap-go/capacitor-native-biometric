@@ -2660,11 +2660,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             stagedRecoveryPasswordReadInFlight = testRecordStagedRecoveryPasswordReads
             defer { stagedRecoveryPasswordReadInFlight = false }
             if stagedCredentialRowRequiresAuthentication(attributes) {
-                let existingPasswordForRollback = try protectedCredentialPassword(
-                    service: server,
-                    account: staged.username,
-                    attributes: attributes
-                )
                 ownedStagedCredentialStagedWasMutated = true
                 if try updateStagedProtectedCredentialPassword(
                     service: server,
@@ -2672,14 +2667,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     attributes: attributes,
                     password: staged.password
                 ) {
-                    if let existingPasswordForRollback,
-                       existingPasswordForRollback != staged.password
-                    {
-                        ownedStagedCredentialRollbackSnapshot = Credentials(
-                            username: staged.username,
-                            password: existingPasswordForRollback
-                        )
-                    }
                     return false
                 }
                 _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
