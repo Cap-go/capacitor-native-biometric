@@ -1613,6 +1613,21 @@ final class LegacyItemKeychainTests: XCTestCase {
         }
     }
 
+    func testPendingUsernameMarkerSnapshotFailureLeavesPlainCredentialUnchanged() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        plugin.pendingPlainCredentialUsernameSnapshotReader = { _ in throw WriteError() }
+        defer { plugin.pendingPlainCredentialUsernameSnapshotReader = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "user", password: "newer"),
+            server
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(internetPasswordRows(server)["user"], "plain")
+    }
+
     func testPendingUsernameMarkerFailureRollsBackPlainCredentialWrite() throws {
         try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
         addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)

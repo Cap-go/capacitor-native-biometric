@@ -359,6 +359,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `setPendingPlainCredentialUsername` in unit tests to simulate username marker write failures.
     var pendingPlainCredentialUsernameWriter: ((String, String) throws -> Void)?
 
+    /// Replaces `pendingPlainCredentialUsernameSnapshot` in unit tests to simulate marker lookup failures.
+    var pendingPlainCredentialUsernameSnapshotReader: ((String) throws -> KeychainPendingPlainReplacement.PendingUsernameMarkerSnapshot)?
+
     private enum PlainReplacementMarkerSnapshot {
         case absent
         case uncommittedBeforePlainUpdate
@@ -598,12 +601,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private func assignPendingPlainCredentialUsernameAfterPlainWrite(
         logicalServer: String,
         username: String,
+        usernameMarkerBefore: KeychainPendingPlainReplacement.PendingUsernameMarkerSnapshot,
         undoPlain: @escaping () throws -> Void,
         account: String,
         kind: KeychainPendingPlainReplacement.Kind,
         markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
     ) throws -> () throws -> Void {
-        let usernameMarkerBefore = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(logicalServer: logicalServer)
         do {
             if let pendingPlainCredentialUsernameWriter {
                 try pendingPlainCredentialUsernameWriter(logicalServer, username)
@@ -1725,6 +1728,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             try LegacyItemMigration.writePlainReplacingProtected(
                 writePlain: {
+                    let usernameMarkerBefore: KeychainPendingPlainReplacement.PendingUsernameMarkerSnapshot
+                    if let pendingPlainCredentialUsernameSnapshotReader {
+                        usernameMarkerBefore = try pendingPlainCredentialUsernameSnapshotReader(server)
+                    } else {
+                        usernameMarkerBefore = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
+                            logicalServer: server
+                        )
+                    }
                     if let previousRow = try self.plainCredentialRow(server, username) {
                         try self.updateCredentialRow(previousRow, password: credentials.password)
                         let snapshot = previousRow
@@ -1732,6 +1743,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         let undo = try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
                             logicalServer: server,
                             username: username,
+                            usernameMarkerBefore: usernameMarkerBefore,
                             undoPlain: undoPlain,
                             account: server,
                             kind: .credentials,
@@ -1750,6 +1762,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     let undo = try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
                         logicalServer: server,
                         username: username,
+                        usernameMarkerBefore: usernameMarkerBefore,
                         undoPlain: undoPlain,
                         account: server,
                         kind: .credentials,
