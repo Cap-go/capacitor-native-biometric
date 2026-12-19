@@ -2,6 +2,7 @@ package ee.forgr.biometric;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -55,21 +56,20 @@ public class AsymmetricSecureDataHelperTest {
 
     @Test
     public void accessControlRotationPlan_rotatesAgainstActiveCanonicalAlias() {
+        prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 1).commit();
         AsymmetricSecureDataHelper.AccessControlRotationPlan plan = AsymmetricSecureDataHelper.accessControlRotationPlan(
             prefs,
             STORAGE_KEY,
             2,
             true
         );
-        prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 1).commit();
-        plan = AsymmetricSecureDataHelper.accessControlRotationPlan(prefs, STORAGE_KEY, 2, true);
         assertTrue(plan.rotate);
         assertEquals(AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY), plan.activeAlias);
         assertEquals(AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY), plan.stagedAlias);
     }
 
     @Test
-    public void accessControlRotationPlan_rotatesAgainstActiveStagedOverride() {
+    public void accessControlRotationPlan_rotatesBackToCanonicalWhenActiveIsStaged() {
         String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
         prefs
             .edit()
@@ -84,7 +84,7 @@ public class AsymmetricSecureDataHelperTest {
         );
         assertTrue(plan.rotate);
         assertEquals(staged, plan.activeAlias);
-        assertEquals(AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY), plan.stagedAlias);
+        assertEquals(AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY), plan.stagedAlias);
     }
 
     @Test
@@ -113,6 +113,139 @@ public class AsymmetricSecureDataHelperTest {
 
         AsymmetricSecureDataHelper.EncryptResult nullResult = null;
         AsymmetricSecureDataHelper.abortPendingAsymmetricRotation(context, STORAGE_KEY, nullResult);
+    }
+
+    @Test
+    public void shouldAbortStagedAlias_falseWhenRetainedCiphertextMatchesRotation() {
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        AsymmetricSecureDataHelper.EncryptResult retained = new AsymmetricSecureDataHelper.EncryptResult(
+            "cipher",
+            true,
+            AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY),
+            staged,
+            true
+        );
+        prefs
+            .edit()
+            .putString("secure_" + STORAGE_KEY, "cipher")
+            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged)
+            .commit();
+        assertFalse(AsymmetricSecureDataHelper.shouldAbortStagedAliasAfterFailure(context, STORAGE_KEY, retained));
+    }
+
+    @Test
+    public void accessControlRotation_encryptPlansNeverRetireDestinationAlias() {
+        String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 1).commit();
+        AsymmetricSecureDataHelper.AccessControlRotationPlan first = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            prefs,
+            STORAGE_KEY,
+            2,
+            true
+        );
+        assertNotEquals(first.stagedAlias, first.activeAlias);
+        prefs
+            .edit()
+            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), first.stagedAlias)
+            .putInt("secure_" + STORAGE_KEY + "_access_control", 2)
+            .commit();
+        AsymmetricSecureDataHelper.AccessControlRotationPlan second = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            prefs,
+            STORAGE_KEY,
+            1,
+            true
+        );
+        assertEquals(staged, second.activeAlias);
+        assertEquals(canonical, second.stagedAlias);
+        assertNotEquals(second.stagedAlias, second.activeAlias);
+    }
+
+    @Test
+    public void accessControlRotation_1_2_1_secondRotationNeverRetiresDestinationAlias() {
+        String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        AsymmetricSecureDataHelper.EncryptResult firstRotation = new AsymmetricSecureDataHelper.EncryptResult(
+            "cipher-one",
+            false,
+            canonical,
+            staged,
+            true
+        );
+        assertFalse(firstRotation.keyReplaced);
+        assertNotEquals(firstRotation.aliasOverrideForCommit, firstRotation.retireAliasAfterCommit);
+        prefs
+            .edit()
+            .putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged)
+            .putInt("secure_" + STORAGE_KEY + "_access_control", 2)
+            .commit();
+        AsymmetricSecureDataHelper.AccessControlRotationPlan thirdRotationPlan = AsymmetricSecureDataHelper.accessControlRotationPlan(
+            prefs,
+            STORAGE_KEY,
+            1,
+            true
+        );
+        AsymmetricSecureDataHelper.EncryptResult thirdRotation = new AsymmetricSecureDataHelper.EncryptResult(
+            "cipher-three",
+            false,
+            thirdRotationPlan.activeAlias,
+            thirdRotationPlan.stagedAlias,
+            true
+        );
+        assertEquals(staged, thirdRotation.retireAliasAfterCommit);
+        assertEquals(canonical, thirdRotation.aliasOverrideForCommit);
+        assertNotEquals(thirdRotation.retireAliasAfterCommit, thirdRotation.aliasOverrideForCommit);
+        AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(context, thirdRotation);
+    }
+
+    @Test
+    public void stagedRotationCommitFailure_restoresCiphertextAndAlias() throws java.io.IOException {
+        String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        prefs
+            .edit()
+            .putString("secure_" + STORAGE_KEY, "old-cipher")
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey(STORAGE_KEY), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putInt("secure_" + STORAGE_KEY + "_access_control", 1)
+            .putInt("secure_" + STORAGE_KEY + "_validity", 0)
+            .putInt(LegacyItemCleanup.ownerKey(STORAGE_KEY), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_" + STORAGE_KEY, "new-cipher");
+        editor.putString(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY), staged);
+        editor.putInt("secure_" + STORAGE_KEY + "_access_control", 2);
+        boolean keyReplaced = LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, STORAGE_KEY, false);
+        assertFalse(keyReplaced);
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, keyReplaced);
+        } catch (java.io.IOException expected) {
+            // expected
+        }
+        assertEquals("old-cipher", prefs.getString("secure_" + STORAGE_KEY, null));
+        assertFalse(prefs.contains(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(STORAGE_KEY)));
+        assertEquals(1, prefs.getInt("secure_" + STORAGE_KEY + "_access_control", -1));
+        AsymmetricSecureDataHelper.EncryptResult pending = new AsymmetricSecureDataHelper.EncryptResult(
+            "new-cipher",
+            false,
+            canonical,
+            staged,
+            true
+        );
+        AsymmetricSecureDataHelper.abortPendingAsymmetricRotation(context, STORAGE_KEY, pending);
+    }
+
+    private static final class FailingDiskEditor extends LegacyItemCleanup.TrackingEditor {
+
+        FailingDiskEditor(SharedPreferences.Editor delegate) {
+            super(delegate);
+        }
+
+        @Override
+        public boolean commit() {
+            super.commit();
+            return false;
+        }
     }
 
     @Test

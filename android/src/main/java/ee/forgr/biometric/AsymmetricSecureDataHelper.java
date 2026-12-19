@@ -114,9 +114,28 @@ final class AsymmetricSecureDataHelper {
     ) {
         String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
         if (requiresAsymmetricAccessControlRotation(prefs, storageKey, accessControl) && activeAliasExists) {
-            return new AccessControlRotationPlan(true, activeAlias, stagedAsymmetricAlias(storageKey));
+            String canonical = asymmetricAlias(storageKey);
+            String staged = stagedAsymmetricAlias(storageKey);
+            String destinationAlias = canonical.equals(activeAlias) ? staged : canonical;
+            return new AccessControlRotationPlan(true, activeAlias, destinationAlias);
         }
         return new AccessControlRotationPlan(false, activeAlias, null);
+    }
+
+    static boolean shouldAbortStagedAliasAfterFailure(Context context, String storageKey, EncryptResult result) {
+        if (result == null || !result.uncommittedStagedAliasCreated) {
+            return false;
+        }
+        if (result.aliasOverrideForCommit == null) {
+            return true;
+        }
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        String encoded = prefs.getString("secure_" + storageKey, null);
+        String override = prefs.getString(asymmetricAliasOverrideKey(storageKey), null);
+        if (result.encoded.equals(encoded) && result.aliasOverrideForCommit.equals(override)) {
+            return false;
+        }
+        return true;
     }
 
     static String stagedAsymmetricAlias(String storageKey) {
@@ -210,6 +229,9 @@ final class AsymmetricSecureDataHelper {
         if (result.retireAliasAfterCommit == null) {
             return;
         }
+        if (result.aliasOverrideForCommit != null && result.retireAliasAfterCommit.equals(result.aliasOverrideForCommit)) {
+            return;
+        }
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
@@ -222,15 +244,18 @@ final class AsymmetricSecureDataHelper {
     }
 
     static void abortPendingAsymmetricRotation(Context context, String storageKey, EncryptResult result) {
-        if (result == null || !result.uncommittedStagedAliasCreated) {
+        if (!shouldAbortStagedAliasAfterFailure(context, storageKey, result)) {
             return;
         }
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
-            String staged = stagedAsymmetricAlias(storageKey);
-            if (ks.containsAlias(staged)) {
-                ks.deleteEntry(staged);
+            String aliasToDrop = result.aliasOverrideForCommit;
+            if (aliasToDrop == null || aliasToDrop.isEmpty()) {
+                aliasToDrop = stagedAsymmetricAlias(storageKey);
+            }
+            if (ks.containsAlias(aliasToDrop)) {
+                ks.deleteEntry(aliasToDrop);
             }
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
@@ -283,29 +308,27 @@ final class AsymmetricSecureDataHelper {
         String activeAlias = resolveAsymmetricAlias(prefs, storageKey);
         AccessControlRotationPlan rotationPlan = accessControlRotationPlan(prefs, storageKey, accessControl, ks.containsAlias(activeAlias));
         if (rotationPlan.rotate) {
-            String staged = rotationPlan.stagedAlias;
+            String destinationAlias = rotationPlan.stagedAlias;
             boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && accessControl == 1;
             boolean created = false;
-            if (activeAlias.equals(staged) && ks.containsAlias(staged)) {
-                ks.deleteEntry(staged);
+            if (ks.containsAlias(destinationAlias)) {
+                ks.deleteEntry(destinationAlias);
             }
-            if (!ks.containsAlias(staged)) {
-                try {
-                    generateKeyPair(staged, invalidatedByEnrollment);
-                } catch (ProviderException e) {
-                    if (invalidatedByEnrollment) {
-                        try {
-                            generateKeyPair(staged, false);
-                        } catch (ProviderException retryError) {
-                            throw new GeneralSecurityException("Keystore key generation failed", retryError);
-                        }
-                    } else {
-                        throw new GeneralSecurityException("Keystore key generation failed", e);
+            try {
+                generateKeyPair(destinationAlias, invalidatedByEnrollment);
+            } catch (ProviderException e) {
+                if (invalidatedByEnrollment) {
+                    try {
+                        generateKeyPair(destinationAlias, false);
+                    } catch (ProviderException retryError) {
+                        throw new GeneralSecurityException("Keystore key generation failed", retryError);
                     }
+                } else {
+                    throw new GeneralSecurityException("Keystore key generation failed", e);
                 }
-                created = true;
             }
-            return new KeyPairCreation(requirePrivateKeyEntry(ks, staged), true, activeAlias, staged, created);
+            created = true;
+            return new KeyPairCreation(requirePrivateKeyEntry(ks, destinationAlias), false, activeAlias, destinationAlias, created);
         }
 
         boolean keyReplaced = false;
