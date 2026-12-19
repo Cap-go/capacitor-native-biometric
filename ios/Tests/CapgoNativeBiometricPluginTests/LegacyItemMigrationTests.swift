@@ -116,6 +116,32 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertNil(scoped.attributes)
     }
 
+    func testPlainCredentialSiblingDeletionScopedFilterLeavesOtherAccessGroupUntouched() {
+        let groupA = "TEAMAPP.group-a"
+        let groupB = "TEAMAPP.group-b"
+        XCTAssertFalse(
+            KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                itemGroup: groupB,
+                writeGroup: groupA,
+                defaultAccessGroup: groupA
+            )
+        )
+        XCTAssertTrue(
+            KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                itemGroup: nil,
+                writeGroup: groupA,
+                defaultAccessGroup: groupA
+            )
+        )
+        XCTAssertTrue(
+            KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                itemGroup: groupA,
+                writeGroup: groupA,
+                defaultAccessGroup: groupA
+            )
+        )
+    }
+
     func testProtectedCredentialWriteScopedSlotLookupLeavesOtherAccessGroupRowUntouched() {
         let groupA = "TEAMAPP.group-a"
         let groupB = "TEAMAPP.group-b"
@@ -1237,9 +1263,8 @@ final class LegacyItemKeychainTests: XCTestCase {
     }
 
     func testPlainCredentialSiblingDeletionRemovesOnlyRowsInWriteAccessGroup() throws {
-        guard let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup() else {
-            throw XCTSkip("Default credential access group is unavailable in this test host")
-        }
+        let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup()
+            ?? "TEAMAPP.plain-sibling-write-group"
         let foreignGroup = "\(writeGroup).foreign"
         defer {
             for account in ["target", "same-group-sibling", "foreign-group-user"] {
@@ -1255,14 +1280,12 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "target", password: "target-pw"),
             server
         )
-        guard addPlainInternetPasswordCredential(
+        let installedForeignPlain = addPlainInternetPasswordCredential(
             server: server,
             account: "foreign-group-user",
             password: "foreign-pw",
             accessGroup: foreignGroup
-        ) else {
-            throw XCTSkip("Cannot add a plain credential outside the default access group in this test host")
-        }
+        )
         addStandInProtectedItem(service: server, account: "target", tag: KeychainItemOwner.credentialsTag)
 
         try plugin.storePlainCredentialsReplacingProtected(
@@ -1272,7 +1295,59 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertEqual(internetPasswordRows(server)["target"], "updated-pw")
         XCTAssertNil(internetPasswordRows(server)["same-group-sibling"])
-        XCTAssertEqual(internetPasswordRows(server)["foreign-group-user"], "foreign-pw")
+        if installedForeignPlain {
+            XCTAssertEqual(internetPasswordRows(server)["foreign-group-user"], "foreign-pw")
+        }
+        XCTAssertFalse(
+            KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                itemGroup: foreignGroup,
+                writeGroup: writeGroup,
+                defaultAccessGroup: writeGroup
+            )
+        )
+    }
+
+    func testProtectedCredentialWriteLegacyPlainCleanupLeavesForeignAccessGroupRows() throws {
+        let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup()
+            ?? "TEAMAPP.protected-legacy-plain-scope"
+        let foreignGroup = "\(writeGroup).foreign"
+        defer {
+            for account in ["new-protected", "default-group-plain"] {
+                deleteInternetPassword(server: server, account: account)
+            }
+            deleteInternetPassword(server: server, account: "foreign-group-user")
+            try? plugin.deleteProtectedCredentials(server)
+        }
+
+        try plugin.storeCredentialsInKeychain(
+            NativeBiometricPlugin.Credentials(username: "default-group-plain", password: "default-pw"),
+            server
+        )
+        let installedForeignPlain = addPlainInternetPasswordCredential(
+            server: server,
+            account: "foreign-group-user",
+            password: "foreign-pw",
+            accessGroup: foreignGroup
+        )
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "new-protected", password: "protected-pw"),
+            server,
+            2
+        )
+
+        XCTAssertNil(internetPasswordRows(server)["default-group-plain"])
+        if installedForeignPlain {
+            XCTAssertEqual(internetPasswordRows(server)["foreign-group-user"], "foreign-pw")
+        }
+        XCTAssertFalse(
+            KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                itemGroup: foreignGroup,
+                writeGroup: writeGroup,
+                defaultAccessGroup: writeGroup
+            )
+        )
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
     }
 
     func testFailedProtectedCleanupRestoresEachPortDistinctCredentialRow() throws {
