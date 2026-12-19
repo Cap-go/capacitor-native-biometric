@@ -112,16 +112,43 @@ final class LegacyItemCleanup {
         if (isCredentialServerAmbiguous(server)) {
             return;
         }
-        maybeRemovePlainCredentialField(prefs, editor, credentialUsernameKey(server));
-        maybeRemovePlainCredentialField(prefs, editor, credentialPasswordKey(server));
+        maybeRemovePlainCredentialField(prefs, editor, server, credentialUsernameKey(server));
+        maybeRemovePlainCredentialField(prefs, editor, server, credentialPasswordKey(server));
     }
 
-    private static void maybeRemovePlainCredentialField(SharedPreferences prefs, SharedPreferences.Editor editor, String fieldKey) {
+    /**
+     * On `data_`-prefixed storage, a `-username` / `-password` field can be plain data (for example key
+     * `accounts-username`) rather than credentials for server `data_accounts`. Without an owner marker, only a
+     * complete username and password pair is treated as credential storage.
+     */
+    private static boolean plainCredentialFieldOwnershipEstablished(SharedPreferences prefs, String server, String fieldKey) {
+        Integer owner = recordedOwner(prefs.getAll(), fieldKey);
+        if (Integer.valueOf(OWNER_CREDENTIALS).equals(owner)) {
+            return true;
+        }
+        if (owner != null) {
+            return false;
+        }
+        if (!fieldKey.startsWith(DATA_KEY_PREFIX)) {
+            return true;
+        }
+        return prefs.contains(credentialUsernameKey(server)) && prefs.contains(credentialPasswordKey(server));
+    }
+
+    private static void maybeRemovePlainCredentialField(
+        SharedPreferences prefs,
+        SharedPreferences.Editor editor,
+        String server,
+        String fieldKey
+    ) {
         if (!(prefs.getAll().get(fieldKey) instanceof String)) {
             return;
         }
         Integer owner = recordedOwner(prefs.getAll(), fieldKey);
         if (owner != null && owner != OWNER_CREDENTIALS) {
+            return;
+        }
+        if (!plainCredentialFieldOwnershipEstablished(prefs, server, fieldKey)) {
             return;
         }
         editor.remove(fieldKey);

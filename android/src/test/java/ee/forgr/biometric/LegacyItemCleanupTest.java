@@ -166,6 +166,31 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void credentialCleanup_preservesSingleAmbiguousDataPrefixedDashField() {
+        prefs.edit().putString("data_accounts-username", "data-value").commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_accounts", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_accounts", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
+        editor.commit();
+
+        assertEquals("data-value", prefs.getString("data_accounts-username", null));
+    }
+
+    @Test
+    public void credentialCleanup_removesPlainCredentialPairOnDataPrefixedServer() {
+        prefs.edit().putString("data_accounts-username", "u").putString("data_accounts-password", "p").commit();
+
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
+        editor.commit();
+
+        assertNull(prefs.getString("data_accounts-username", null));
+        assertNull(prefs.getString("data_accounts-password", null));
+    }
+
+    @Test
     public void dataCleanup_keepsCredentialEntriesOfDataPrefixedServer() {
         prefs
             .edit()
