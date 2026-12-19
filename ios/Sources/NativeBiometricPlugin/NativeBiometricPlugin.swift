@@ -744,35 +744,37 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return .allowPlainRead
         case .uncommitted:
             let scope = try plainDataLegacyProtectedCheckScope(key)
+            guard scope.scoped else { return .allowPlainRead }
             if try checkProtectedOwnedDataExist(
                 key,
                 matchingAccessGroup: scope.group,
-                scopedToAccessGroup: scope.scoped
+                scopedToAccessGroup: true
             ) {
                 return .rejectPlainReadWithoutDeletingPlain
             }
             if try stagedProtectedDataWithoutCanonicalData(
                 key,
                 matchingAccessGroup: scope.group,
-                scopedToAccessGroup: scope.scoped
+                scopedToAccessGroup: true
             ) {
                 return .rejectPlainReadWithoutDeletingPlain
             }
             return .allowPlainRead
         case .absent:
             let scope = try plainDataLegacyProtectedCheckScope(key)
-            let cleanupScope = PlainLegacyCleanupScope(accessGroup: scope.group, scoped: scope.scoped)
+            guard scope.scoped else { return .allowPlainRead }
+            let cleanupScope = PlainLegacyCleanupScope(accessGroup: scope.group, scoped: true)
             if try checkProtectedOwnedDataExist(
                 key,
                 matchingAccessGroup: scope.group,
-                scopedToAccessGroup: scope.scoped
+                scopedToAccessGroup: true
             ) {
                 return .rejectPlainReadDeleteLegacyIfPresent(scope: cleanupScope)
             }
             if try stagedProtectedDataWithoutCanonicalData(
                 key,
                 matchingAccessGroup: scope.group,
-                scopedToAccessGroup: scope.scoped
+                scopedToAccessGroup: true
             ) {
                 return .rejectPlainReadDeleteLegacyIfPresent(scope: cleanupScope)
             }
@@ -811,14 +813,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func plainDataLegacyProtectedCheckScope(_ key: String) throws -> (group: String?, scoped: Bool) {
-        if let row = try plainDataRowForUndo(key) {
-            let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
-            return (group, group != nil)
+        guard let row = try plainDataRowForUndo(key) else {
+            return (nil, false)
         }
-        if let group = Self.resolveDefaultProtectedCredentialAccessGroup() {
-            return (group, true)
-        }
-        return (nil, false)
+        let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+        return (group, group != nil)
     }
 
     private func protectedDataPlainCleanupScope(_ key: String) throws -> PlainLegacyCleanupScope {
@@ -1758,11 +1757,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func deletePlainDataRowsScopedForProtectedRead(_ key: String, scope: PlainLegacyCleanupScope) throws {
-        if scope.scoped, let group = scope.accessGroup {
-            try deletePlainDataRows(forKey: key, matchingAccessGroup: group, filterToAccessGroup: true)
-            return
-        }
-        try deletePlainDataRowForMigrationCleanup(key)
+        guard scope.scoped, let group = scope.accessGroup else { return }
+        try deletePlainDataRows(forKey: key, matchingAccessGroup: group, filterToAccessGroup: true)
     }
 
     /// True when only a staged protected copy remains at the canonical account and the plain row is stale.
