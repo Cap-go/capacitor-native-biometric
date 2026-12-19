@@ -1564,7 +1564,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 // directly in that case.
                 try self.storeProtectedData(value, key, accessControl, staged: true)
             },
-            removeStaged: { _ = try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false) },
+            removeStaged: { _ in
+                _ = try self.deleteProtectedDataItem(account: staged, staged: true, failIfKept: false)
+            },
             deleteOccupiedSlot: { try self.deleteProtectedDataItem(account: slot) },
             addToSlot: { try self.storeProtectedData(value, key, accessControl) }
         )
@@ -2126,8 +2128,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     defaultAccessGroup: defaultAccessGroup
                 )
             },
-            removeStaged: {
-                if self.ownedStagedCredentialRecoveredInPlace {
+            removeStaged: { isRollback in
+                if isRollback && self.ownedStagedCredentialRecoveredInPlace {
                     return
                 }
                 _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false)
@@ -2606,6 +2608,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // Get user Credentials from Keychain
     func getCredentialsFromKeychain(_ server: String) throws -> Credentials {
+        if try removeLegacyCredentialsIfProtected(server) {
+            throw KeychainError.noPassword
+        }
         let preferred = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(logicalServer: server)
         switch preferred {
         case .username(let name):

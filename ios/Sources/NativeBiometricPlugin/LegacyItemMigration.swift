@@ -36,7 +36,7 @@ enum LegacyItemMigration {
         supersededProtected: (_ stagedInUse: Bool) throws -> [String],
         deleteSuperseded: (String) throws -> Bool,
         addStaged: () throws -> Void,
-        removeStaged: () throws -> Void,
+        removeStaged: (_ isRollback: Bool) throws -> Void,
         deleteOccupiedSlot: () throws -> Bool,
         addToSlot: () throws -> Void
     ) throws {
@@ -78,7 +78,7 @@ enum LegacyItemMigration {
             } catch {
                 if retired == 0 {
                     do {
-                        try removeStaged()
+                        try removeStaged(true)
                     } catch let rollbackError {
                         throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
                     }
@@ -87,7 +87,7 @@ enum LegacyItemMigration {
             }
             do {
                 try addToSlot()
-                try removeStaged()
+                try removeStaged(false)
             } catch {
                 // The staged copy stays readable when the final move to the canonical slot fails.
             }

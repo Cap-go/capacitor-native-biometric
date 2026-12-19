@@ -28,7 +28,7 @@ final class LegacyItemMigrationTests: XCTestCase {
                 },
                 deleteSuperseded: { item in try step("delete:" + item); return true },
                 addStaged: { try step("addStaged") },
-                removeStaged: { try step("removeStaged") },
+                removeStaged: { _ in try step("removeStaged") },
                 deleteOccupiedSlot: { try step("deleteSlot"); return true },
                 addToSlot: { try step("addToSlot") }
             )
@@ -213,7 +213,7 @@ final class LegacyItemMigrationTests: XCTestCase {
                 supersededProtected: { _ in [] },
                 deleteSuperseded: { _ in false },
                 addStaged: {},
-                removeStaged: {},
+                removeStaged: { _ in },
                 deleteOccupiedSlot: { false },
                 addToSlot: {}
             )
@@ -237,7 +237,7 @@ final class LegacyItemMigrationTests: XCTestCase {
                 supersededProtected: { _ in [] },
                 deleteSuperseded: { _ in false },
                 addStaged: {},
-                removeStaged: { throw RollbackFail() },
+                removeStaged: { _ in throw RollbackFail() },
                 deleteOccupiedSlot: { throw StepError() },
                 addToSlot: {}
             )
