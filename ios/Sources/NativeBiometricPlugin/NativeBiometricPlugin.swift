@@ -375,6 +375,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private var ownedStagedCredentialRecoveredInPlace = false
     private var ownedStagedCredentialRollbackSnapshot: Credentials?
     private var ownedStagedCredentialStagedWasMutated = false
+    /// Staged password to apply only after protected cleanup succeeds (existing staged row left untouched until then).
+    private var ownedStagedCredentialDeferredOverwrite: Credentials?
 
     private enum PlainReplacementMarkerSnapshot {
         case absent
@@ -2415,6 +2417,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         ownedStagedCredentialRecoveredInPlace = false
         ownedStagedCredentialRollbackSnapshot = nil
         ownedStagedCredentialStagedWasMutated = false
+        ownedStagedCredentialDeferredOverwrite = nil
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let plainWriteGroup = try? plainCredentialRowForWrite(server, credentials.username)?.accessGroup
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
@@ -2544,6 +2547,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             removeStaged: { isRollback in
                 let matchingWriteGroup = intendedWriteGroup ?? protectedWriteAccessGroup
                 if isRollback {
+                    if self.ownedStagedCredentialDeferredOverwrite != nil {
+                        self.ownedStagedCredentialDeferredOverwrite = nil
+                        return
+                    }
                     if let rollback = self.ownedStagedCredentialRollbackSnapshot {
                         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
                             self.slotAttributes(
@@ -2611,6 +2618,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
             addToSlot: {
+                try self.commitDeferredOwnedStagedProtectedCredentialOverwrite(
+                    server: server,
+                    accessControl: accessControl,
+                    accessGroup: protectedWriteAccessGroup,
+                    intendedWriteGroup: intendedWriteGroup,
+                    defaultAccessGroup: defaultAccessGroup
+                )
                 try self.storeProtectedCredentials(
                     credentials,
                     server,
@@ -2619,6 +2633,66 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             }
         )
+    }
+
+    private func commitDeferredOwnedStagedProtectedCredentialOverwrite(
+        server: String,
+        accessControl: Int,
+        accessGroup: String?,
+        intendedWriteGroup: String?,
+        defaultAccessGroup: String?
+    ) throws {
+        guard let staged = ownedStagedCredentialDeferredOverwrite else {
+            return
+        }
+        ownedStagedCredentialDeferredOverwrite = nil
+        let writeGroup = intendedWriteGroup ?? accessGroup
+        let lookup = Self.slotLookupScopedToProtectedWriteGroup(
+            slotAttributes(service: server, account: staged.username, matchingAccessGroup: writeGroup),
+            writeGroup: writeGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
+        switch KeychainItemOwner.classifyStagedSlot(
+            lookupStatus: lookup.status,
+            attributes: lookup.attributes,
+            tag: KeychainItemOwner.stagedCredentialsTag
+        ) {
+        case .absent:
+            try storeProtectedCredentials(
+                staged,
+                server,
+                accessControl,
+                staged: true,
+                accessGroup: accessGroup
+            )
+            ownedStagedCredentialStagedWasMutated = true
+        case .removable:
+            guard let attributes = lookup.attributes else {
+                throw KeychainError.unhandledError(status: errSecInternalError)
+            }
+            if try updateStagedProtectedCredentialPassword(
+                service: server,
+                account: staged.username,
+                attributes: attributes,
+                password: staged.password
+            ) {
+                ownedStagedCredentialStagedWasMutated = true
+                return
+            }
+            _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
+            try storeProtectedCredentials(
+                staged,
+                server,
+                accessControl,
+                staged: true,
+                accessGroup: accessGroup
+            )
+            ownedStagedCredentialStagedWasMutated = true
+        case .kept:
+            throw KeychainError.duplicateItem
+        case .unknown(let status):
+            throw KeychainError.unhandledError(status: status)
+        }
     }
 
     /// Stores a staged credential copy, or overwrites an owned staged copy left from an interrupted earlier write.
@@ -2651,66 +2725,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             )
             return false
         case .removable:
-            guard let attributes = lookup.attributes else {
-                throw KeychainError.unhandledError(status: errSecInternalError)
-            }
-            if testRecordStagedRecoveryPasswordReads {
-                testStagedRecoveryPasswordReadRecorded = false
-            }
-            stagedRecoveryPasswordReadInFlight = testRecordStagedRecoveryPasswordReads
-            defer { stagedRecoveryPasswordReadInFlight = false }
-            if stagedCredentialRowRequiresAuthentication(attributes) {
-                ownedStagedCredentialStagedWasMutated = true
-                if try updateStagedProtectedCredentialPassword(
-                    service: server,
-                    account: staged.username,
-                    attributes: attributes,
-                    password: staged.password
-                ) {
-                    return false
-                }
-                _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
-                try storeProtectedCredentials(
-                    staged,
-                    server,
-                    accessControl,
-                    staged: true,
-                    accessGroup: accessGroup
-                )
-                return false
-            }
-            if let existingPassword = try protectedCredentialPassword(
-                service: server,
-                account: staged.username,
-                attributes: attributes
-            ) {
-                if existingPassword == staged.password {
-                    return true
-                }
-                ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
-                ownedStagedCredentialStagedWasMutated = true
-                _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
-                do {
-                    try storeProtectedCredentials(
-                        staged,
-                        server,
-                        accessControl,
-                        staged: true,
-                        accessGroup: accessGroup
-                    )
-                } catch {
-                    try storeProtectedCredentials(
-                        Credentials(username: staged.username, password: existingPassword),
-                        server,
-                        accessControl,
-                        staged: true,
-                        accessGroup: accessGroup
-                    )
-                    throw error
-                }
-                return false
-            }
-            throw KeychainError.unexpectedPasswordData
+            ownedStagedCredentialDeferredOverwrite = staged
+            return true
         case .kept:
             throw KeychainError.duplicateItem
         case .unknown(let status):
