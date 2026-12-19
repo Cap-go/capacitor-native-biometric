@@ -389,6 +389,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private enum PlainLegacyReadOutcome {
         case allowPlainRead
         case rejectPlainReadDeleteLegacyIfPresent
+        /// Pending plain-replacement marker: block plain reads but keep the plain row until protected cleanup finishes.
+        case rejectPlainReadWithoutDeletingPlain
         case rejectPlainReadKeepLegacy(Error)
     }
 
@@ -755,7 +757,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 matchingAccessGroup: scope.group,
                 scopedToAccessGroup: scope.scoped
             ) {
-                return .rejectPlainReadKeepLegacy(KeychainError.plainReplacementIncomplete)
+                return .rejectPlainReadWithoutDeletingPlain
             }
             return .allowPlainRead
         case .absent:
@@ -780,10 +782,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
             return (group, group != nil)
         }
-        if let group = Self.resolveDefaultProtectedCredentialAccessGroup() {
+        if let group = try anyPlainCredentialRowAccessGroup(forServer: server) {
             return (group, true)
         }
-        if let group = try anyPlainCredentialRowAccessGroup(forServer: server) {
+        if let group = Self.resolveDefaultProtectedCredentialAccessGroup() {
             return (group, true)
         }
         return (nil, false)
@@ -2233,6 +2235,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case .rejectPlainReadDeleteLegacyIfPresent:
             try? deleteScopedPlainCredentialRowsForMigration(forServer: server, exceptUsername: nil)
             return true
+        case .rejectPlainReadWithoutDeletingPlain:
+            return true
         case .rejectPlainReadKeepLegacy(let error):
             throw error
         }
@@ -2651,7 +2655,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try deletePlainCredentialRows(
                 forServer: server,
                 exceptUsername: exceptUsername,
-                matchingAccessGroup: group
+                matchingAccessGroup: group,
+                filterRowsToAccessGroupScope: true
             )
             return
         }
@@ -2665,9 +2670,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private func deletePlainCredentialRows(
         forServer server: String,
         exceptUsername: String?,
-        matchingAccessGroup: String?
+        matchingAccessGroup: String?,
+        filterRowsToAccessGroupScope: Bool = false
     ) throws {
-        var scopedQuery = internetPasswordSearchQuery(
+        let scopedQuery = internetPasswordSearchQuery(
             server: server,
             matchLimit: kSecMatchLimitAll,
             returnAttributes: true,
@@ -2679,11 +2685,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             returnAttributes: true
         )
         unscopedQuery[kSecReturnPersistentRef as String] = true
-        if let matchingAccessGroup {
-            scopedQuery[kSecAttrAccessGroup as String] = matchingAccessGroup
-            unscopedQuery[kSecAttrAccessGroup as String] = matchingAccessGroup
-        }
         let queries: [[String: Any]] = [scopedQuery, unscopedQuery]
+        let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
         var seenPersistentRefs = Set<Data>()
         for query in queries {
             var item: CFTypeRef?
@@ -2694,6 +2697,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             for attributes in items {
                 guard let account = attributes[kSecAttrAccount as String] as? String else { continue }
                 if let exceptUsername, account == exceptUsername { continue }
+                if filterRowsToAccessGroupScope, let matchingAccessGroup {
+                    let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
+                    if !KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                        itemGroup: itemGroup,
+                        writeGroup: matchingAccessGroup,
+                        defaultAccessGroup: defaultAccessGroup
+                    ) {
+                        continue
+                    }
+                }
                 if let ref = attributes[kSecValuePersistentRef as String] as? Data {
                     if seenPersistentRefs.contains(ref) { continue }
                     seenPersistentRefs.insert(ref)

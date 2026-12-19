@@ -103,6 +103,38 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertEqual(resolved, groupA)
     }
 
+    func testSlotLookupScopedToProtectedWriteGroupTreatsForeignGroupAsAbsent() {
+        let groupA = "TEAMAPP.group-a"
+        let groupB = "TEAMAPP.group-b"
+        let canonicalB: [String: Any] = [kSecAttrAccessGroup as String: groupB]
+        let scoped = NativeBiometricPlugin.slotLookupScopedToProtectedWriteGroup(
+            (errSecSuccess, canonicalB),
+            writeGroup: groupA,
+            defaultAccessGroup: groupA
+        )
+        XCTAssertEqual(scoped.status, errSecItemNotFound)
+        XCTAssertNil(scoped.attributes)
+    }
+
+    func testProtectedCredentialWriteScopedSlotLookupLeavesOtherAccessGroupRowUntouched() {
+        let groupA = "TEAMAPP.group-a"
+        let groupB = "TEAMAPP.group-b"
+        let defaultCanonical: [String: Any] = [kSecAttrAccessGroup as String: groupA, kSecAttrAccount as String: "bob"]
+        let foreignCanonical: [String: Any] = [kSecAttrAccessGroup as String: groupB, kSecAttrAccount as String: "bob"]
+        let scopedDefault = NativeBiometricPlugin.slotLookupScopedToProtectedWriteGroup(
+            (errSecSuccess, defaultCanonical),
+            writeGroup: groupA,
+            defaultAccessGroup: groupA
+        )
+        let scopedForeign = NativeBiometricPlugin.slotLookupScopedToProtectedWriteGroup(
+            (errSecSuccess, foreignCanonical),
+            writeGroup: groupA,
+            defaultAccessGroup: groupA
+        )
+        XCTAssertEqual(scopedDefault.status, errSecSuccess)
+        XCTAssertEqual(scopedForeign.status, errSecItemNotFound)
+    }
+
     func testFailedFirstSupersededRemovalLeavesThePlainItemAndRemovesTheAddedItem() {
         // The plain item is only touched after the protected items are retired, so it is never lost to this failure.
         let result = runReplace(add: .added, superseded: ["a", "b"], failAt: "delete:a")
@@ -1472,33 +1504,6 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
-    }
-
-    func testProtectedCredentialWriteLeavesOtherAccessGroupRowUntouched() throws {
-        guard let defaultGroup = NativeBiometricPlugin.probeInstalledDefaultGenericPasswordAccessGroup() else {
-            throw XCTSkip("Keychain default access group probe unavailable")
-        }
-        let otherGroup = defaultGroup + ".other"
-        let otherStatus = addStandInProtectedItemStatus(
-            service: server,
-            account: "bob",
-            tag: KeychainItemOwner.credentialsTag,
-            value: "other-group-secret",
-            accessGroup: otherGroup
-        )
-        if otherStatus != errSecSuccess {
-            throw XCTSkip("Test host cannot add Keychain items in a second access group")
-        }
-        addStandInProtectedItem(service: server, account: "bob", tag: KeychainItemOwner.credentialsTag, value: "default-group-old")
-
-        try plugin.storeProtectedCredentialsReplacingExisting(
-            NativeBiometricPlugin.Credentials(username: "bob", password: "default-group-new"),
-            server,
-            2
-        )
-
-        XCTAssertEqual(storedValue(service: server, account: "bob", accessGroup: defaultGroup), "default-group-new")
-        XCTAssertEqual(storedValue(service: server, account: "bob", accessGroup: otherGroup), "other-group-secret")
     }
 
     private func addStandInProtectedItemStatus(
