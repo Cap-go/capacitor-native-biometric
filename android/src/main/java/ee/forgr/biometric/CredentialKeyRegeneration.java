@@ -11,8 +11,9 @@ final class CredentialKeyRegeneration {
     private static final String SECURE_KEY_PREFIX = "NativeBiometricSecure_";
     static final String CREDENTIAL_ROTATION_PREFIX = "NativeBiometricCredentialRotation_";
     private static final String NUMBERED_ROTATION_SEPARATOR = "~";
-    private static final java.util.Set<String> RESERVED_ROTATION_DESTINATION_ALIASES =
-        java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private static final java.util.Set<String> RESERVED_ROTATION_DESTINATION_ALIASES = java.util.Collections.synchronizedSet(
+        new java.util.HashSet<>()
+    );
 
     private CredentialKeyRegeneration() {}
 

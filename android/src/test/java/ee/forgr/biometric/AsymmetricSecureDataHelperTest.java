@@ -187,13 +187,7 @@ public class AsymmetricSecureDataHelperTest {
             .putString("secure_" + formatStorageKey, stored)
             .putInt(AsymmetricSecureDataHelper.secureFormatKey(formatStorageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .commit();
-        assertTrue(
-            AsymmetricSecureDataHelper.isAliasReservedByOtherProtectedAsymmetricData(
-                prefs,
-                rotationAlias,
-                "data_other"
-            )
-        );
+        assertTrue(AsymmetricSecureDataHelper.isAliasReservedByOtherProtectedAsymmetricData(prefs, rotationAlias, "data_other"));
     }
 
     @Test
