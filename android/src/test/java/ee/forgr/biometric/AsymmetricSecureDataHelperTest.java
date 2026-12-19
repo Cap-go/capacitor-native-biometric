@@ -372,6 +372,17 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void protectedDataSnapshot_includesEmbeddedAliasFromPayload() {
+        String storageKey = STORAGE_KEY;
+        String embedded = AsymmetricSecureDataHelper.numberedAsymmetricRotationAlias(storageKey, 3);
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_" + storageKey, AsymmetricSecureDataHelper.formatStoredAsymmetricPayload(storageKey, embedded, "cipher"));
+        assertTrue(
+            LegacyItemCleanup.keystoreAliasesRetiredByPlainWrite(before, storageKey, LegacyItemCleanup.OWNER_DATA).contains(embedded)
+        );
+    }
+
+    @Test
     public void deletingDataFoo_preservesDataFoo2StagedAlias() throws Exception {
         String foo = "data_foo";
         String foo2 = "data_foo_2";

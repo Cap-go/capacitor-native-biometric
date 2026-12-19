@@ -577,8 +577,9 @@ public class NativeBiometric extends Plugin {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-                java.util.Set<String> keystoreAliasesToDelete = new java.util.LinkedHashSet<>(
-                    CredentialKeyRegeneration.aliasesAssociatedWithProtectedServer(prefs, KEY_ALIAS)
+                java.util.Set<String> keystoreAliasesToDelete = CredentialKeyRegeneration.aliasesAssociatedWithProtectedServerFromSnapshot(
+                    before,
+                    KEY_ALIAS
                 );
                 LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
                 editor.remove(KEY_ALIAS + "-username");
@@ -817,6 +818,10 @@ public class NativeBiometric extends Plugin {
         try {
             SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
             java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+            java.util.Set<String> keystoreAliasesToDelete = AsymmetricSecureDataHelper.aliasesAssociatedWithProtectedDataFromSnapshot(
+                before,
+                storageKey
+            );
             LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
             editor.remove(storageKey);
             editor.remove("secure_" + storageKey);
@@ -828,7 +833,9 @@ public class NativeBiometric extends Plugin {
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
             if (!LegacyItemCleanup.isProtectedWritePending(storageKey)) {
-                if (!deleteDataKeystoreAliasesAfterPrefsRemoved(prefs, storageKey, keyAlias)) {
+                try {
+                    deleteCapturedDataKeystoreAliases(getKeyStore(), prefs, storageKey, keystoreAliasesToDelete);
+                } catch (GeneralSecurityException e) {
                     call.reject("Preferences were removed but the Keystore key could not be deleted");
                     return;
                 }
@@ -1058,16 +1065,37 @@ public class NativeBiometric extends Plugin {
         }
     }
 
-    private boolean deleteDataKeystoreAliasesAfterPrefsRemoved(SharedPreferences prefs, String storageKey, String keyAlias) {
-        if (!deleteKeystoreAliasesIfPresent(keyAlias, "NativeBiometricSecure_" + storageKey)) {
-            return false;
+    private void deleteCapturedDataKeystoreAliases(KeyStore ks, SharedPreferences prefs, String storageKey, java.util.Set<String> aliases)
+        throws GeneralSecurityException, KeyStoreException {
+        java.util.ArrayList<String> failed = new java.util.ArrayList<>();
+        for (String alias : aliases) {
+            if (alias.equals(AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))) {
+                if (!LegacyItemCleanup.shouldDeleteKeystoreAlias(prefs, true, storageKey, alias)) {
+                    continue;
+                }
+                try {
+                    if (ks.containsAlias(alias)) {
+                        ks.deleteEntry(alias);
+                    }
+                } catch (KeyStoreException e) {
+                    failed.add(alias);
+                }
+                continue;
+            }
+            if (!AsymmetricSecureDataHelper.mayDeleteAsymmetricKeystoreAlias(prefs, alias, storageKey)) {
+                continue;
+            }
+            try {
+                if (ks.containsAlias(alias)) {
+                    ks.deleteEntry(alias);
+                }
+            } catch (KeyStoreException e) {
+                failed.add(alias);
+            }
         }
-        try {
-            AsymmetricSecureDataHelper.deleteAsymmetricKeystoreAliasesForStorageKey(getKeyStore(), prefs, storageKey);
-        } catch (GeneralSecurityException | IOException e) {
-            return false;
+        if (!failed.isEmpty()) {
+            throw new GeneralSecurityException("Failed to delete data keystore aliases: " + failed);
         }
-        return true;
     }
 
     private boolean deleteKeystoreAliasesIfPresent(String... aliases) {

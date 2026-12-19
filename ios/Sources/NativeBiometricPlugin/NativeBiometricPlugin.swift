@@ -749,21 +749,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case .committed:
             return .allowPlainRead
         case .uncommitted:
-            let plainWriteGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
+            let scope = try plainCredentialLegacyProtectedCheckScope(server)
             if try checkProtectedCredentialsExist(
                 server,
-                matchingAccessGroup: plainWriteGroup,
-                scopedToAccessGroup: plainWriteGroup != nil
+                matchingAccessGroup: scope.group,
+                scopedToAccessGroup: scope.scoped
             ) {
                 return .rejectPlainReadKeepLegacy(KeychainError.plainReplacementIncomplete)
             }
             return .allowPlainRead
         case .absent:
-            let plainWriteGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
+            let scope = try plainCredentialLegacyProtectedCheckScope(server)
             if try checkProtectedCredentialsExist(
                 server,
-                matchingAccessGroup: plainWriteGroup,
-                scopedToAccessGroup: plainWriteGroup != nil
+                matchingAccessGroup: scope.group,
+                scopedToAccessGroup: scope.scoped
             ) {
                 return .rejectPlainReadDeleteLegacyIfPresent
             }
@@ -771,12 +771,48 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func plainCredentialLegacyProtectedCheckScope(
+        _ server: String
+    ) throws -> (group: String?, scoped: Bool) {
+        if case .username(let name) = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
+            logicalServer: server
+        ), let row = try plainCredentialRow(server, name) {
+            let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+            return (group, group != nil)
+        }
+        if let group = Self.resolveDefaultProtectedCredentialAccessGroup() {
+            return (group, true)
+        }
+        if let group = try anyPlainCredentialRowAccessGroup(forServer: server) {
+            return (group, true)
+        }
+        return (nil, false)
+    }
+
+    private func anyPlainCredentialRowAccessGroup(forServer server: String) throws -> String? {
+        let queries: [[String: Any]] = [
+            internetPasswordSearchQuery(server: server, matchLimit: kSecMatchLimitOne, returnAttributes: true),
+            internetPasswordUnscopedSearchQuery(server: server, matchLimit: kSecMatchLimitOne, returnAttributes: true)
+        ]
+        for query in queries {
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if status == errSecItemNotFound { continue }
+            guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+            if let attributes = item as? [String: Any],
+               let group = attributes[kSecAttrAccessGroup as String] as? String {
+                return group
+            }
+        }
+        return nil
+    }
+
     func deletePlainLegacyFinishingProtectedCredentialWrite(_ server: String) throws {
-        try deleteCredentialsFromKeychain(server)
+        try deleteScopedPlainCredentialRowsForMigration(server, exceptUsername: nil)
     }
 
     func deletePlainLegacyFinishingProtectedDataWrite(_ key: String) throws {
-        try deleteDataFromKeychain(key)
+        try deletePlainDataRowForMigrationCleanup(key)
     }
 
     private func restorePlainReplacementMarker(
@@ -1343,6 +1379,31 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try deleteAllPlainDataRows(forKey: key)
     }
 
+    /// Removes the plain data row targeted by a protected or plain migration in the default slot lookup only.
+    func deletePlainDataRowForMigrationCleanup(_ key: String) throws {
+        let lookup = slotAttributes(service: dataService, account: dataAccount(key))
+        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
+        case .absent, .kept:
+            return
+        case .unknown(let status):
+            throw KeychainError.unhandledError(status: status)
+        case .removable:
+            break
+        }
+        guard let rowAttributes = lookup.attributes else {
+            throw KeychainError.unhandledError(status: errSecInternalError)
+        }
+        let query = KeychainItemOwner.deletionQuery(
+            service: dataService,
+            account: dataAccount(key),
+            attributes: rowAttributes
+        )
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.unhandledError(status: status)
+        }
+    }
+
     private func deleteAllPlainDataRows(forKey key: String) throws {
         let account = dataAccount(key)
         let context = LAContext()
@@ -1593,7 +1654,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 if !KeychainItemOwner.isOwnerTagged(attributes: attributes),
                    !KeychainItemOwner.isEligibleCredentialItem(attributes: attributes) {
-                    removed = try deleteProtectedDataItem(account: slot, failIfKept: false) || removed
+                    let query = KeychainItemOwner.deletionQuery(
+                        service: secureDataService,
+                        account: slot,
+                        attributes: attributes
+                    )
+                    let deleteStatus = SecItemDelete(query as CFDictionary)
+                    guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+                        throw KeychainError.unhandledError(status: deleteStatus)
+                    }
+                    removed = removed || deleteStatus == errSecSuccess
                 }
             case errSecItemNotFound:
                 break
@@ -2161,7 +2231,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case .allowPlainRead:
             return false
         case .rejectPlainReadDeleteLegacyIfPresent:
-            try? deleteCredentialsFromKeychain(server)
+            try? deleteScopedPlainCredentialRowsForMigration(forServer: server, exceptUsername: nil)
             return true
         case .rejectPlainReadKeepLegacy(let error):
             throw error
@@ -2408,6 +2478,30 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         throw KeychainError.unexpectedPasswordData
     }
 
+    private func plainInternetPasswordDeletionRowFromAttributes(
+        _ attributes: [String: Any],
+        fallbackServer: String?
+    ) -> PlainInternetPasswordRow? {
+        guard let server = (attributes[kSecAttrServer as String] as? String) ?? fallbackServer,
+              let account = attributes[kSecAttrAccount as String] as? String
+        else {
+            return nil
+        }
+        let port = attributes[kSecAttrPort as String] as? Int
+        let path = attributes[kSecAttrPath as String] as? String
+        let accessGroup = attributes[kSecAttrAccessGroup as String] as? String
+        let persistentRef = attributes[kSecValuePersistentRef as String] as? Data
+        return PlainInternetPasswordRow(
+            server: server,
+            account: account,
+            port: port,
+            path: path,
+            accessGroup: accessGroup,
+            persistentRef: persistentRef,
+            password: ""
+        )
+    }
+
     private func plainInternetPasswordRowFromAttributes(
         _ attributes: [String: Any],
         fallbackServer: String?
@@ -2548,11 +2642,48 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try deleteAllPlainCredentialRows(forServer: server, exceptUsername: nil)
     }
 
+    private func deleteScopedPlainCredentialRowsForMigration(
+        forServer server: String,
+        exceptUsername: String?
+    ) throws {
+        let scope = try plainCredentialLegacyProtectedCheckScope(server)
+        if scope.scoped, let group = scope.group {
+            try deletePlainCredentialRows(
+                forServer: server,
+                exceptUsername: exceptUsername,
+                matchingAccessGroup: group
+            )
+            return
+        }
+        try deletePlainCredentialRows(forServer: server, exceptUsername: exceptUsername, matchingAccessGroup: nil)
+    }
+
     private func deleteAllPlainCredentialRows(forServer server: String, exceptUsername: String?) throws {
-        let queries: [[String: Any]] = [
-            internetPasswordSearchQuery(server: server, matchLimit: kSecMatchLimitAll, returnAttributes: true),
-            internetPasswordUnscopedSearchQuery(server: server, matchLimit: kSecMatchLimitAll, returnAttributes: true)
-        ]
+        try deletePlainCredentialRows(forServer: server, exceptUsername: exceptUsername, matchingAccessGroup: nil)
+    }
+
+    private func deletePlainCredentialRows(
+        forServer server: String,
+        exceptUsername: String?,
+        matchingAccessGroup: String?
+    ) throws {
+        var scopedQuery = internetPasswordSearchQuery(
+            server: server,
+            matchLimit: kSecMatchLimitAll,
+            returnAttributes: true,
+            returnPersistentRef: true
+        )
+        var unscopedQuery = internetPasswordUnscopedSearchQuery(
+            server: server,
+            matchLimit: kSecMatchLimitAll,
+            returnAttributes: true
+        )
+        unscopedQuery[kSecReturnPersistentRef as String] = true
+        if let matchingAccessGroup {
+            scopedQuery[kSecAttrAccessGroup as String] = matchingAccessGroup
+            unscopedQuery[kSecAttrAccessGroup as String] = matchingAccessGroup
+        }
+        let queries: [[String: Any]] = [scopedQuery, unscopedQuery]
         var seenPersistentRefs = Set<Data>()
         for query in queries {
             var item: CFTypeRef?
@@ -2567,7 +2698,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     if seenPersistentRefs.contains(ref) { continue }
                     seenPersistentRefs.insert(ref)
                 }
-                guard let row = plainInternetPasswordRowFromAttributes(attributes, fallbackServer: server) else { continue }
+                guard let row = plainInternetPasswordDeletionRowFromAttributes(attributes, fallbackServer: server) else { continue }
                 try deleteCredentialRow(row)
             }
         }

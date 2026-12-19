@@ -494,11 +494,11 @@ final class LegacyItemCleanup {
         if (owner == OWNER_CREDENTIALS) {
             return CredentialKeyRegeneration.aliasesAssociatedWithProtectedServerFromSnapshot(before, key);
         }
+        if (owner == OWNER_DATA) {
+            return AsymmetricSecureDataHelper.aliasesAssociatedWithProtectedDataFromSnapshot(before, key);
+        }
         java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
         aliases.add(AsymmetricSecureDataHelper.symmetricLegacyAlias(key));
-        if (owner == OWNER_DATA) {
-            aliases.add(AsymmetricSecureDataHelper.asymmetricAlias(key));
-        }
         return aliases;
     }
 

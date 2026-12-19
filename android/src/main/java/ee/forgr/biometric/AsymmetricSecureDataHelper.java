@@ -270,22 +270,36 @@ final class AsymmetricSecureDataHelper {
         return aliasesAssociatedWithProtectedAsymmetricData(prefs, storageKey).contains(alias);
     }
 
+    static java.util.Set<String> aliasesAssociatedWithProtectedDataFromSnapshot(java.util.Map<String, ?> snapshot, String storageKey) {
+        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        aliases.add(symmetricLegacyAlias(storageKey));
+        Object raw = snapshot.get("secure_" + storageKey);
+        String payload = raw instanceof String ? (String) raw : null;
+        addProtectedAsymmetricAliases(aliases, storageKey, payload);
+        return aliases;
+    }
+
     static java.util.Set<String> aliasesAssociatedWithProtectedAsymmetricData(SharedPreferences prefs, String storageKey) {
         java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        String payload = prefs.getString("secure_" + storageKey, null);
+        addProtectedAsymmetricAliases(aliases, storageKey, payload);
+        return aliases;
+    }
+
+    private static void addProtectedAsymmetricAliases(java.util.LinkedHashSet<String> aliases, String storageKey, String securePayload) {
         aliases.add(asymmetricAlias(storageKey));
         aliases.add(stagedAsymmetricAlias(storageKey));
         for (int suffix = 2; suffix <= 4; suffix++) {
             aliases.add(numberedAsymmetricRotationAlias(storageKey, suffix));
             aliases.add(legacyNumberedAsymmetricRotationAlias(storageKey, suffix));
         }
-        try {
-            if (prefs.getString("secure_" + storageKey, null) != null) {
-                aliases.add(parseStoredAsymmetricPayload(storageKey, prefs.getString("secure_" + storageKey, null)).alias);
+        if (securePayload != null) {
+            try {
+                aliases.add(parseStoredAsymmetricPayload(storageKey, securePayload).alias);
+            } catch (GeneralSecurityException ignored) {
+                // Omit pref-derived alias when unreadable.
             }
-        } catch (GeneralSecurityException ignored) {
-            // Omit pref-derived alias when unreadable.
         }
-        return aliases;
     }
 
     static void deleteAsymmetricKeystoreAliasesForStorageKey(KeyStore ks, SharedPreferences prefs, String storageKey)
