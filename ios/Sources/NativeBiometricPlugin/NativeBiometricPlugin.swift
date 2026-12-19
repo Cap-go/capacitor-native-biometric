@@ -2460,9 +2460,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         if let plainCredentialSiblingDeletion {
                             try plainCredentialSiblingDeletion(server, username)
                         } else {
-                            let scopedGroup =
-                                plainWriteAccessGroup
-                                ?? (try self.plainCredentialRowForWrite(server, username)?.accessGroup)
+                            let scopedGroup = try plainWriteAccessGroup
+                                ?? self.plainCredentialRowForWrite(server, username)?.accessGroup
                                 ?? Self.resolveDefaultProtectedCredentialAccessGroup()
                             try self.deletePlainCredentialRows(
                                 forServer: server,
