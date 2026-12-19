@@ -526,6 +526,27 @@ final class LegacyItemKeychainTests: XCTestCase {
         return true
     }
 
+    @discardableResult
+    private func setPendingPlainCredentialUsernameIfEntitled(
+        logicalServer: String,
+        username: String,
+        accessGroup: String?
+    ) -> Bool {
+        do {
+            try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(
+                logicalServer: logicalServer,
+                username: username,
+                accessGroup: accessGroup
+            )
+            return true
+        } catch NativeBiometricPlugin.KeychainError.unhandledError(let status)
+            where status == errSecMissingEntitlement || status == errSecNoAccessForItem {
+            return false
+        } catch {
+            throw error
+        }
+    }
+
     private func addStandInProtectedItem(
         service: String,
         account: String,
@@ -1347,6 +1368,10 @@ final class LegacyItemKeychainTests: XCTestCase {
                 logicalServer: server,
                 accessGroup: foreignGroup
             )
+            try? KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(
+                logicalServer: server,
+                accessGroup: writeGroup
+            )
             deleteInternetPassword(server: server, account: "local")
         }
 
@@ -1354,11 +1379,36 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "local", password: "local-pw"),
             server
         )
-        try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(
+        let installedForeignMarker = setPendingPlainCredentialUsernameIfEntitled(
             logicalServer: server,
             username: "foreign-user",
             accessGroup: foreignGroup
         )
+
+        if installedForeignMarker {
+            let creds = try plugin.getCredentialsFromKeychain(server)
+            XCTAssertEqual(creds.username, "local")
+            XCTAssertEqual(creds.password, "local-pw")
+            return
+        }
+
+        // Single access-group host apps cannot install a foreign-group marker. Store the decoy
+        // username marker in the entitled group and assert foreign-scoped reads stay absent,
+        // matching foreign protected stand-in coverage for data reads.
+        try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(
+            logicalServer: server,
+            username: "foreign-user",
+            accessGroup: writeGroup
+        )
+        switch try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
+            logicalServer: server,
+            accessGroup: foreignGroup
+        ) {
+        case .absent:
+            break
+        default:
+            XCTFail("Foreign-scoped username marker lookup must stay absent on single-group hosts")
+        }
 
         let creds = try plugin.getCredentialsFromKeychain(server)
         XCTAssertEqual(creds.username, "local")
