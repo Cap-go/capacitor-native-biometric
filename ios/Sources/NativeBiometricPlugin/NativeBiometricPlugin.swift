@@ -205,12 +205,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if accessControl > 0 {
             do {
-                try storeProtectedCredentialsReplacingExisting(
-                    credentials,
-                    server,
-                    accessControl,
-                    deleteLegacy: { try self.deletePlainLegacyFinishingProtectedCredentialWrite(server) }
-                )
+                try storeProtectedCredentialsReplacingExisting(credentials, server, accessControl)
                 try clearPendingPlainCredentialsMarkerAfterReplacement(server)
                 call.resolve()
             } catch {
@@ -812,7 +807,32 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return nil
     }
 
-    func deletePlainLegacyFinishingProtectedCredentialWrite(_ server: String) throws {
+    func deletePlainLegacyFinishingProtectedCredentialWrite(
+        _ server: String,
+        matchingAccessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws {
+        if scopedToAccessGroup {
+            let group = matchingAccessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+            if let group {
+                try deletePlainCredentialRows(
+                    forServer: server,
+                    exceptUsername: nil,
+                    matchingAccessGroup: group,
+                    filterRowsToAccessGroupScope: true
+                )
+                return
+            }
+        }
+        if matchingAccessGroup != nil {
+            try deletePlainCredentialRows(
+                forServer: server,
+                exceptUsername: nil,
+                matchingAccessGroup: matchingAccessGroup,
+                filterRowsToAccessGroupScope: true
+            )
+            return
+        }
         try deleteScopedPlainCredentialRowsForMigration(forServer: server, exceptUsername: nil)
     }
 
@@ -2013,7 +2033,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ credentials: Credentials,
         _ server: String,
         _ accessControl: Int,
-        deleteLegacy: () throws -> Void = {},
+        deleteLegacy: (() throws -> Void)? = nil,
         deleteOtherAccount: ((String) throws -> Bool)? = nil
     ) throws {
         ownedStagedCredentialRecoveredInPlace = false
@@ -2107,7 +2127,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
                 _ = try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
-            deleteLegacy: deleteLegacy,
+            deleteLegacy: {
+                if let deleteLegacy {
+                    try deleteLegacy()
+                } else {
+                    try self.deletePlainLegacyFinishingProtectedCredentialWrite(
+                        server,
+                        matchingAccessGroup: protectedWriteAccessGroup,
+                        scopedToAccessGroup: scopeSuperseded
+                    )
+                }
+            },
             supersededProtected: { stagedInUse in
                 try self.protectedCredentialAccounts(
                     server,

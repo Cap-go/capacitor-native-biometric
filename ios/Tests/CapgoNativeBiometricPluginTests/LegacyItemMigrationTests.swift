@@ -2052,8 +2052,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "user", password: "protected"),
             server,
-            2,
-            deleteLegacy: { try self.plugin.deletePlainLegacyFinishingProtectedCredentialWrite(self.server) }
+            2
         )
 
         XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials))
