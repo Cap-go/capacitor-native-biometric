@@ -1681,6 +1681,20 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(internetPasswordRows(server), ["old": "old-pw", "new": "new-pw"])
     }
 
+    func testPostCleanupDataMarkerClearFailureKeepsNewPlainDataWithoutPriorRow() throws {
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        try KeychainPendingPlainReplacement.markBeforePlainReplacement(account: dataKey, kind: .data)
+        plugin.plainDataMarkerClearAfterReplacement = { _ in throw WriteError() }
+        defer { plugin.plainDataMarkerClearAfterReplacement = nil }
+
+        XCTAssertThrowsError(try plugin.storePlainDataReplacingProtected("new-plain", dataKey)) { error in
+            XCTAssertTrue(error is LegacyItemMigration.PartialCleanup)
+        }
+
+        XCTAssertFalse(plugin.checkProtectedDataExist(dataKey))
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "new-plain")
+    }
+
     func testPostCleanupSiblingDeletionFailureKeepsNewPlainCredential() throws {
         addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
         plugin.plainCredentialSiblingDeletion = { _, _ in throw WriteError() }

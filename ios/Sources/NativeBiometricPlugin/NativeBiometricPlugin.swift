@@ -353,6 +353,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `deletePlainCredentialRows` after protected credential cleanup in unit tests.
     var plainCredentialSiblingDeletion: ((String, String) throws -> Void)?
 
+    /// Replaces post-cleanup pending plain data marker removal in unit tests.
+    var plainDataMarkerClearAfterReplacement: ((String) throws -> Void)?
+
     /// Replaces `setPendingPlainCredentialUsername` in unit tests to simulate username marker write failures.
     var pendingPlainCredentialUsernameWriter: ((String, String) throws -> Void)?
 
@@ -825,7 +828,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     } else {
                         try self.deleteProtectedData(key)
                     }
-                    try self.clearPendingPlainDataMarkerAfterReplacement(logicalAccount)
+                    do {
+                        if let plainDataMarkerClearAfterReplacement {
+                            try plainDataMarkerClearAfterReplacement(logicalAccount)
+                        } else {
+                            try self.clearPendingPlainDataMarkerAfterReplacement(logicalAccount)
+                        }
+                    } catch let partial as LegacyItemMigration.PartialCleanup {
+                        throw partial
+                    } catch {
+                        throw LegacyItemMigration.PartialCleanup(underlying: error)
+                    }
                 }
             )
         } catch let partial as LegacyItemMigration.PartialCleanup {
