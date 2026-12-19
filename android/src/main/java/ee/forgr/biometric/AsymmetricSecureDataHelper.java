@@ -331,15 +331,7 @@ final class AsymmetricSecureDataHelper {
     }
 
     private static boolean isSecurePayloadPreferenceKey(String preferenceKey) {
-        if (!preferenceKey.startsWith("secure_")) {
-            return false;
-        }
-        return (
-            !preferenceKey.endsWith("_format") &&
-            !preferenceKey.endsWith("_access_control") &&
-            !preferenceKey.endsWith("_validity") &&
-            !preferenceKey.endsWith("_auth_scheme")
-        );
+        return preferenceKey.startsWith("secure_");
     }
 
     private static boolean hasAsymmetricProtectedPayload(SharedPreferences prefs, String storageKey) {

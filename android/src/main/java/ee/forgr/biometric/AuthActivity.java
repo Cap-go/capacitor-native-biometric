@@ -61,6 +61,7 @@ public class AuthActivity extends AppCompatActivity {
     private String credentialEncryptIntendedCiphertext;
     private String credentialRegenerationStagedAlias;
     private String credentialRegenerationRetireAlias;
+    private String credentialRotationReservedDestination;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -98,6 +99,7 @@ public class AuthActivity extends AppCompatActivity {
             LegacyItemCleanup.endProtectedWrite(pendingProtectedWriteKey);
             pendingProtectedWriteKey = null;
         }
+        releaseCredentialRotationReservation();
         super.onDestroy();
     }
 
@@ -608,6 +610,12 @@ public class AuthActivity extends AppCompatActivity {
         }
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
         credentialRegenerationBackup = CredentialRegenerationBackup.capture(prefs, server);
+        synchronized (LegacyItemCleanup.writeMonitor(prefs)) {
+            String activeAlias = CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, ksProbe);
+            String destinationAlias = CredentialKeyRegeneration.pickRotationDestination(prefs, server, activeAlias);
+            CredentialKeyRegeneration.reserveCredentialRotationDestination(destinationAlias);
+            credentialRotationReservedDestination = destinationAlias;
+        }
         credentialKeyRegenerationPrepared = true;
     }
 
@@ -619,8 +627,11 @@ public class AuthActivity extends AppCompatActivity {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        String destinationAlias = credentialRotationReservedDestination;
+        if (destinationAlias == null) {
+            throw new GeneralSecurityException("Credential rotation destination was not reserved");
+        }
         String activeAlias = CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, ks);
-        String destinationAlias = CredentialKeyRegeneration.pickRotationDestination(prefs, server, activeAlias);
         credentialRegenerationRetireAlias = activeAlias;
         credentialRegenerationStagedAlias = destinationAlias;
         if (ks.containsAlias(destinationAlias)) {
@@ -746,6 +757,7 @@ public class AuthActivity extends AppCompatActivity {
         }
         credentialRegenerationStagedAlias = null;
         credentialRegenerationRetireAlias = null;
+        releaseCredentialRotationReservation();
     }
 
     private void restoreCredentialKeyAfterFailedRegeneration(String server) {
@@ -820,6 +832,14 @@ public class AuthActivity extends AppCompatActivity {
             credentialEncryptIntendedCiphertext = null;
             credentialRegenerationStagedAlias = null;
             credentialRegenerationRetireAlias = null;
+            releaseCredentialRotationReservation();
+        }
+    }
+
+    private void releaseCredentialRotationReservation() {
+        if (credentialRotationReservedDestination != null) {
+            CredentialKeyRegeneration.releaseCredentialRotationDestination(credentialRotationReservedDestination);
+            credentialRotationReservedDestination = null;
         }
     }
 

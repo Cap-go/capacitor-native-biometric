@@ -375,8 +375,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     private var ownedStagedCredentialRecoveredInPlace = false
     private var ownedStagedCredentialRollbackSnapshot: Credentials?
     private var ownedStagedCredentialStagedWasMutated = false
-    /// Staged password to apply only after protected cleanup succeeds (existing staged row left untouched until then).
-    private var ownedStagedCredentialDeferredOverwrite: Credentials?
+    /// Owned pending-write stage account created beside an existing staged copy during slot-occupied writes.
+    private var ownedStagedCredentialPendingWriteAccount: String?
 
     private enum PlainReplacementMarkerSnapshot {
         case absent
@@ -2421,7 +2421,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         ownedStagedCredentialRecoveredInPlace = false
         ownedStagedCredentialRollbackSnapshot = nil
         ownedStagedCredentialStagedWasMutated = false
-        ownedStagedCredentialDeferredOverwrite = nil
+        ownedStagedCredentialPendingWriteAccount = nil
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let plainWriteGroup = try? plainCredentialRowForWrite(server, credentials.username)?.accessGroup
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
@@ -2534,7 +2534,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     matchingAccessGroup: protectedWriteAccessGroup,
                     scopedToAccessGroup: scopeSuperseded
                 ).filter { account in
-                    account != credentials.username && !(stagedInUse && account == staged.username)
+                    account != credentials.username
+                        && !(stagedInUse
+                            && (account == staged.username || account == self.ownedStagedCredentialPendingWriteAccount))
                 }
             },
             deleteSuperseded: removeOtherAccount,
@@ -2551,8 +2553,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             removeStaged: { isRollback in
                 let matchingWriteGroup = intendedWriteGroup ?? protectedWriteAccessGroup
                 if isRollback {
-                    if self.ownedStagedCredentialDeferredOverwrite != nil {
-                        self.ownedStagedCredentialDeferredOverwrite = nil
+                    if let pending = self.ownedStagedCredentialPendingWriteAccount {
+                        _ = try self.deleteStagedCredentialItem(
+                            service: server,
+                            account: pending,
+                            failIfKept: false,
+                            matchingWriteGroup: matchingWriteGroup,
+                            defaultAccessGroup: defaultAccessGroup
+                        )
+                        self.ownedStagedCredentialPendingWriteAccount = nil
                         return
                     }
                     if let rollback = self.ownedStagedCredentialRollbackSnapshot {
@@ -2604,6 +2613,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         return
                     }
                 }
+                if let pending = self.ownedStagedCredentialPendingWriteAccount {
+                    _ = try self.deleteStagedCredentialItem(
+                        service: server,
+                        account: pending,
+                        failIfKept: false,
+                        matchingWriteGroup: matchingWriteGroup,
+                        defaultAccessGroup: defaultAccessGroup
+                    )
+                    self.ownedStagedCredentialPendingWriteAccount = nil
+                }
                 _ = try self.deleteStagedCredentialItem(
                     service: server,
                     account: staged.username,
@@ -2622,13 +2641,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
             addToSlot: {
-                try self.commitDeferredOwnedStagedProtectedCredentialOverwrite(
-                    server: server,
-                    accessControl: accessControl,
-                    accessGroup: protectedWriteAccessGroup,
-                    intendedWriteGroup: intendedWriteGroup,
-                    defaultAccessGroup: defaultAccessGroup
-                )
                 try self.storeProtectedCredentials(
                     credentials,
                     server,
@@ -2637,66 +2649,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             }
         )
-    }
-
-    private func commitDeferredOwnedStagedProtectedCredentialOverwrite(
-        server: String,
-        accessControl: Int,
-        accessGroup: String?,
-        intendedWriteGroup: String?,
-        defaultAccessGroup: String?
-    ) throws {
-        guard let staged = ownedStagedCredentialDeferredOverwrite else {
-            return
-        }
-        ownedStagedCredentialDeferredOverwrite = nil
-        let writeGroup = intendedWriteGroup ?? accessGroup
-        let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username, matchingAccessGroup: writeGroup),
-            writeGroup: writeGroup,
-            defaultAccessGroup: defaultAccessGroup
-        )
-        switch KeychainItemOwner.classifyStagedSlot(
-            lookupStatus: lookup.status,
-            attributes: lookup.attributes,
-            tag: KeychainItemOwner.stagedCredentialsTag
-        ) {
-        case .absent:
-            try storeProtectedCredentials(
-                staged,
-                server,
-                accessControl,
-                staged: true,
-                accessGroup: accessGroup
-            )
-            ownedStagedCredentialStagedWasMutated = true
-        case .removable:
-            guard let attributes = lookup.attributes else {
-                throw KeychainError.unhandledError(status: errSecInternalError)
-            }
-            if try updateStagedProtectedCredentialPassword(
-                service: server,
-                account: staged.username,
-                attributes: attributes,
-                password: staged.password
-            ) {
-                ownedStagedCredentialStagedWasMutated = true
-                return
-            }
-            _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
-            try storeProtectedCredentials(
-                staged,
-                server,
-                accessControl,
-                staged: true,
-                accessGroup: accessGroup
-            )
-            ownedStagedCredentialStagedWasMutated = true
-        case .kept:
-            throw KeychainError.duplicateItem
-        case .unknown(let status):
-            throw KeychainError.unhandledError(status: status)
-        }
     }
 
     /// Stores a staged credential copy, or overwrites an owned staged copy left from an interrupted earlier write.
@@ -2729,7 +2681,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             )
             return false
         case .removable:
-            ownedStagedCredentialDeferredOverwrite = staged
+            guard let attributes = lookup.attributes else {
+                throw KeychainError.unhandledError(status: errSecInternalError)
+            }
+            guard let canonical = KeychainItemOwner.publicAccount(attributes: attributes) else {
+                throw KeychainError.unhandledError(status: errSecInternalError)
+            }
+            let pendingAccount = KeychainItemOwner.pendingWriteStagedAccount(canonical)
+            try storeProtectedCredentials(
+                Credentials(username: pendingAccount, password: staged.password),
+                server,
+                accessControl,
+                staged: true,
+                accessGroup: accessGroup
+            )
+            ownedStagedCredentialPendingWriteAccount = pendingAccount
             return true
         case .kept:
             throw KeychainError.duplicateItem

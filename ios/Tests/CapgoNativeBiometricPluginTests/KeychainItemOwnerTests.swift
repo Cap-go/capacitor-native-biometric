@@ -122,6 +122,25 @@ final class KeychainItemOwnerTests: XCTestCase {
         )
     }
 
+    func testPendingWriteStagedAccountReportsCanonicalName() {
+        let pending = KeychainItemOwner.pendingWriteStagedAccount("bob")
+        XCTAssertEqual(
+            KeychainItemOwner.publicAccount(attributes: item(pending, tag: KeychainItemOwner.stagedCredentialsTag)),
+            "bob"
+        )
+        XCTAssertTrue(KeychainItemOwner.isPendingWriteStagedAccount(pending))
+    }
+
+    func testPreferredCredentialSelectionPrefersPendingWriteStage() {
+        let modern = KeychainItemOwner.stagedAccount("bob")
+        let pending = KeychainItemOwner.pendingWriteStagedAccount("bob")
+        let items = [
+            item(modern, tag: KeychainItemOwner.stagedCredentialsTag),
+            item(pending, tag: KeychainItemOwner.stagedCredentialsTag),
+        ]
+        XCTAssertEqual(KeychainItemOwner.preferredCredentialAccount(items: items, reserved: false), pending)
+    }
+
     func testStagedCopyIsRecognizedByItsTagNotItsAccountName() {
         let staged = KeychainItemOwner.stagedAccount("bob")
         XCTAssertEqual(KeychainItemOwner.publicAccount(attributes: item(staged, tag: KeychainItemOwner.stagedCredentialsTag)), "bob")

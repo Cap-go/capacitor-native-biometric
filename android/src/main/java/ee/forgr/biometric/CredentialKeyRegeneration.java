@@ -11,8 +11,26 @@ final class CredentialKeyRegeneration {
     private static final String SECURE_KEY_PREFIX = "NativeBiometricSecure_";
     static final String CREDENTIAL_ROTATION_PREFIX = "NativeBiometricCredentialRotation_";
     private static final String NUMBERED_ROTATION_SEPARATOR = "~";
+    private static final java.util.Set<String> RESERVED_ROTATION_DESTINATION_ALIASES =
+        java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private CredentialKeyRegeneration() {}
+
+    static void reserveCredentialRotationDestination(String alias) {
+        if (alias != null) {
+            RESERVED_ROTATION_DESTINATION_ALIASES.add(alias);
+        }
+    }
+
+    static void releaseCredentialRotationDestination(String alias) {
+        if (alias != null) {
+            RESERVED_ROTATION_DESTINATION_ALIASES.remove(alias);
+        }
+    }
+
+    static boolean isCredentialRotationDestinationReserved(String alias) {
+        return alias != null && RESERVED_ROTATION_DESTINATION_ALIASES.contains(alias);
+    }
 
     static String canonicalAlias(String server) {
         return SECURE_KEY_PREFIX + server;
@@ -121,6 +139,9 @@ final class CredentialKeyRegeneration {
                 continue;
             }
             if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
+                continue;
+            }
+            if (isCredentialRotationDestinationReserved(candidate)) {
                 continue;
             }
             if (isAliasReservedByOtherProtectedServer(prefs, candidate, server)) {

@@ -178,6 +178,25 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void suffixNamedStringPayloadParticipatesInAsymmetricAliasReservation() throws GeneralSecurityException {
+        String formatStorageKey = "data_token_format";
+        String rotationAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(formatStorageKey);
+        String stored = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload(formatStorageKey, rotationAlias, "cipher");
+        prefs
+            .edit()
+            .putString("secure_" + formatStorageKey, stored)
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey(formatStorageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .commit();
+        assertTrue(
+            AsymmetricSecureDataHelper.isAliasReservedByOtherProtectedAsymmetricData(
+                prefs,
+                rotationAlias,
+                "data_other"
+            )
+        );
+    }
+
+    @Test
     public void pickAsymmetricRotationDestination_skipsAliasReservedByPlainCredentials() throws GeneralSecurityException {
         String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
         String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);

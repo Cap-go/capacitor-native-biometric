@@ -157,10 +157,21 @@ enum KeychainItemOwner {
     static let stagedSuffix = "\u{1F}capgo-staged"
     private static let stagedAccountPrefix = "\u{1F}capgo-staged\u{1F}"
     private static let stagedAccountEnd = "\u{1F}capgo-staged-end\u{1F}"
+    private static let pendingWriteStagedAccountPrefix = "\u{1F}capgo-pending-write\u{1F}"
+    private static let pendingWriteStagedAccountEnd = "\u{1F}capgo-pending-write-end\u{1F}"
 
     /// Staging account for new writes. Prefix and suffix delimiters keep staging apart from public account names.
     static func stagedAccount(_ account: String) -> String {
         return stagedAccountPrefix + account + stagedAccountEnd
+    }
+
+    /// Separate owned stage slot for a new protected credential while an existing staged copy stays untouched.
+    static func pendingWriteStagedAccount(_ account: String) -> String {
+        return pendingWriteStagedAccountPrefix + account + pendingWriteStagedAccountEnd
+    }
+
+    static func isPendingWriteStagedAccount(_ account: String) -> Bool {
+        return account.hasPrefix(pendingWriteStagedAccountPrefix) && account.hasSuffix(pendingWriteStagedAccountEnd)
     }
 
     /// Staging account used by earlier releases of this plugin (suffix form).
@@ -188,6 +199,11 @@ enum KeychainItemOwner {
     static func publicAccount(attributes: [String: Any]) -> String? {
         guard let account = attributes[kSecAttrAccount as String] as? String else { return nil }
         guard isStagedCredential(attributes: attributes) else { return account }
+        if isPendingWriteStagedAccount(account) {
+            let start = account.index(account.startIndex, offsetBy: pendingWriteStagedAccountPrefix.count)
+            let end = account.index(account.endIndex, offsetBy: -pendingWriteStagedAccountEnd.count)
+            return String(account[start..<end])
+        }
         if account.hasPrefix(stagedAccountPrefix), account.hasSuffix(stagedAccountEnd), account.count >= stagedAccountPrefix.count + stagedAccountEnd.count {
             let start = account.index(account.startIndex, offsetBy: stagedAccountPrefix.count)
             let end = account.index(account.endIndex, offsetBy: -stagedAccountEnd.count)
@@ -222,7 +238,11 @@ enum KeychainItemOwner {
             } else {
                 continue
             }
-            if !isStagedCredential(attributes: item) { rank += 1 }
+            if isStagedCredential(attributes: item) && isPendingWriteStagedAccount(account) {
+                rank = -1
+            } else if !isStagedCredential(attributes: item) {
+                rank += 1
+            }
             let accessGroup = item[kSecAttrAccessGroup as String] as? String
             if best == nil || rank < best!.rank { best = (rank, account, accessGroup) }
         }

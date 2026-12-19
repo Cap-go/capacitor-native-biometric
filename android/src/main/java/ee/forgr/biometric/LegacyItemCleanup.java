@@ -480,6 +480,11 @@ final class LegacyItemCleanup {
         }
     }
 
+    /** Monitor for plain and protected credential preference edits on one preferences instance. */
+    static Object writeMonitor(SharedPreferences prefs) {
+        return commitLock(prefs);
+    }
+
     @FunctionalInterface
     interface PlainWriteEditor {
         void apply(SharedPreferences prefs, TrackingEditor editor) throws GeneralSecurityException, java.io.IOException;

@@ -146,6 +146,23 @@ public class AuthActivityCredentialRotationTest {
     }
 
     @Test
+    public void pickRotationDestination_skipsReservedRotationDestination() throws Exception {
+        String server = "example.com";
+        String staged = CredentialKeyRegeneration.stagedAlias(server);
+        CredentialKeyRegeneration.reserveCredentialRotationDestination(staged);
+        try {
+            String picked = CredentialKeyRegeneration.pickRotationDestination(
+                prefs,
+                server,
+                CredentialKeyRegeneration.canonicalAlias(server)
+            );
+            assertNotEquals(staged, picked);
+        } finally {
+            CredentialKeyRegeneration.releaseCredentialRotationDestination(staged);
+        }
+    }
+
+    @Test
     public void rotatingExample_neverSelectsExample2OwnedAliases() throws Exception {
         String example2 = "example_2";
         prefs
