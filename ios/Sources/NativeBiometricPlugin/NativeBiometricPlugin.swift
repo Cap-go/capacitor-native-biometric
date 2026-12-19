@@ -392,6 +392,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static var defaultInternetPasswordAccessGroup: String? {
+        defaultProtectedCredentialAccessGroup
+    }
+
+    /// App default access group for generic-password protected credentials (same entitlements as internet passwords).
+    static var defaultProtectedCredentialAccessGroup: String? {
         if let groups = Bundle.main.object(forInfoDictionaryKey: "keychain-access-groups") as? [String],
            let first = groups.first,
            !first.isEmpty {
@@ -400,6 +405,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let prefix = Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String,
               let bundle = Bundle.main.bundleIdentifier else { return nil }
         return "\(prefix)\(bundle)"
+    }
+
+    private func accessGroupMatchesProtectedCredentialScope(itemGroup: String?, writeGroup: String?) -> Bool {
+        KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: itemGroup,
+            writeGroup: writeGroup,
+            defaultAccessGroup: Self.defaultProtectedCredentialAccessGroup
+        )
     }
 
     private func internetPasswordUnscopedSearchQuery(
@@ -1547,7 +1560,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         )
         if scopedToAccessGroup {
             items = items.filter { item in
-                (item[kSecAttrAccessGroup as String] as? String) == accessGroup
+                accessGroupMatchesProtectedCredentialScope(
+                    itemGroup: item[kSecAttrAccessGroup as String] as? String,
+                    writeGroup: accessGroup
+                )
             }
         }
         return items
@@ -1659,7 +1675,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let canonicalSlot = slotAttributes(service: server, account: credentials.username)
         let protectedWriteAccessGroup = canonicalSlot.attributes?[kSecAttrAccessGroup as String] as? String
-        let scopeSuperseded = true
+        let scopeSuperseded = Self.defaultProtectedCredentialAccessGroup != nil || protectedWriteAccessGroup != nil
         let removeOtherAccount = deleteOtherAccount ?? { account in
             let attributes = try self.protectedCredentialItemAttributes(
                 service: server,
@@ -1853,7 +1869,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// A plain write replaces any earlier protected item for the same server in the plain row access group, so the
     /// latest write is the one that is read.
     func removeProtectedCredentialsReplacedByPlainWrite(_ server: String, matchingAccessGroup accessGroup: String? = nil) throws {
-        try deleteProtectedCredentials(server, matchingAccessGroup: accessGroup, scopedToAccessGroup: true)
+        let scope = Self.defaultProtectedCredentialAccessGroup != nil || accessGroup != nil
+        try deleteProtectedCredentials(server, matchingAccessGroup: accessGroup, scopedToAccessGroup: scope)
     }
 
     /// Implicit cleanups call this without includeAmbiguous, so under a data service name they only remove items tagged
@@ -1905,7 +1922,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteProtected: (() throws -> Void)? = nil
     ) throws {
         let username = credentials.username
-        let plainWriteAccessGroup = (try plainCredentialRowForWrite(server, username))?.accessGroup ?? Self.defaultInternetPasswordAccessGroup
+        let plainWriteAccessGroup = try plainCredentialRowForWrite(server, username)?.accessGroup
         let markerBeforeWrite = plainReplacementMarkerSnapshot(account: server, kind: .credentials)
         var createdMarker = false
         if try self.mayHaveProtectedCredentials(server) && markerBeforeWrite == .absent {

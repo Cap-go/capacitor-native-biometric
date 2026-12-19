@@ -12,6 +12,22 @@ enum KeychainItemOwner {
     static let stagedDataTag = Data("capgo.native-biometric.staged-data".utf8)
     static let stagedCredentialsTag = Data("capgo.native-biometric.staged-credentials".utf8)
 
+    /// Whether a stored protected credential belongs to the same access group bucket as a write. A write with no
+    /// `kSecAttrAccessGroup` matches items with no returned group and items in the app default group string that
+    /// Keychain materializes on read. An explicit write group matches only rows with the same group.
+    static func protectedCredentialAccessGroupMatches(
+        itemGroup: String?,
+        writeGroup: String?,
+        defaultAccessGroup: String?
+    ) -> Bool {
+        if let writeGroup {
+            return itemGroup == writeGroup
+        }
+        guard let itemGroup else { return true }
+        guard let defaultAccessGroup else { return true }
+        return itemGroup == defaultAccessGroup
+    }
+
     /// Query for an item that carries the given tag.
     /// Deletes the exact generic-password row described by a prior attribute lookup.
     static func deletionQuery(service: String, account: String, attributes: [String: Any]) -> [String: Any] {

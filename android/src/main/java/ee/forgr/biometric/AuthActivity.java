@@ -1034,16 +1034,16 @@ public class AuthActivity extends AppCompatActivity {
                 },
                 server,
                 () -> {
+                    credentialEncryptPersisted = true;
                     try {
                         finishCredentialKeyRotationAfterSuccessfulEncrypt(serverForCleanup);
-                    } catch (GeneralSecurityException | IOException e) {
+                    } catch (Exception e) {
                         keyCleanupIncomplete[0] = true;
                         keyCleanupDetail[0] = e.getMessage();
                     }
                 }
             );
 
-            credentialEncryptPersisted = true;
             credentialCiphertextInstalledInPreferences = false;
             credentialKeyRegenerationPrepared = false;
             credentialKeyRegeneratedForEncrypt = false;

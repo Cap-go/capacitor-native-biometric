@@ -883,4 +883,27 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         XCTAssertEqual(selection.status, errSecSuccess)
         XCTAssertEqual(selection.account, key)
     }
+
+    func testProtectedCredentialAccessGroupMatchesImplicitDefaultWrite() {
+        let defaultGroup = "TEAMAPP.example"
+        XCTAssertTrue(KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: nil, writeGroup: nil, defaultAccessGroup: defaultGroup
+        ))
+        XCTAssertTrue(KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: defaultGroup, writeGroup: nil, defaultAccessGroup: defaultGroup
+        ))
+        XCTAssertFalse(KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: "TEAMAPP.other-group", writeGroup: nil, defaultAccessGroup: defaultGroup
+        ))
+    }
+
+    func testProtectedCredentialAccessGroupMatchesExplicitWriteGroup() {
+        let defaultGroup = "TEAMAPP.example"
+        XCTAssertTrue(KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: "TEAMAPP.shared", writeGroup: "TEAMAPP.shared", defaultAccessGroup: defaultGroup
+        ))
+        XCTAssertFalse(KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: "TEAMAPP.shared", writeGroup: "TEAMAPP.other", defaultAccessGroup: defaultGroup
+        ))
+    }
 }
