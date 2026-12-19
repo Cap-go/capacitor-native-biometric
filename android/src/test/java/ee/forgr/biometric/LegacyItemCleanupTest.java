@@ -804,6 +804,22 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void markProtectedCredentialOwners_leavesIndependentDataUsernamePasswordPairUnmarked() {
+        prefs.edit().putString("data_accounts-username", "plain-a").putString("data_accounts-password", "plain-b").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_data_accounts", "cipher");
+        LegacyItemCleanup.markProtectedCredentialOwners(editor, "data_accounts", before);
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
+        editor.commit();
+
+        assertEquals("plain-a", prefs.getString("data_accounts-username", null));
+        assertEquals("plain-b", prefs.getString("data_accounts-password", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_accounts-username")));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_accounts-password")));
+    }
+
+    @Test
     public void markProtectedCredentialOwners_leavesAmbiguousPlainDataFieldUnmarked() {
         prefs.edit().putString("data_accounts-username", "plain-data").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
@@ -834,7 +850,7 @@ public class LegacyItemCleanupTest {
 
         assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), -1));
         assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(LegacyItemCleanup.ownerKey("data_token-username"), -1));
-        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("data_token-password"), -1));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token-password")));
         assertEquals("data-cipher", prefs.getString("secure_data_token-username", null));
     }
 

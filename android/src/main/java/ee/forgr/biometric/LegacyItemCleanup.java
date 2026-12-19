@@ -902,18 +902,6 @@ final class LegacyItemCleanup {
         return snapshot.get(SECURE_PREFIX + storageKey) instanceof String;
     }
 
-    private static boolean plainCredentialFieldHasSibling(java.util.Map<String, ?> snapshot, String fieldKey) {
-        if (fieldKey.endsWith(USERNAME_SUFFIX)) {
-            String base = fieldKey.substring(0, fieldKey.length() - USERNAME_SUFFIX.length());
-            return snapshot.get(credentialPasswordKey(base)) instanceof String;
-        }
-        if (fieldKey.endsWith(PASSWORD_SUFFIX)) {
-            String base = fieldKey.substring(0, fieldKey.length() - PASSWORD_SUFFIX.length());
-            return snapshot.get(credentialUsernameKey(base)) instanceof String;
-        }
-        return false;
-    }
-
     /**
      * True when a `data_` credential field can be marked as credential owned without clobbering an independent data
      * entry stored at the same storage name.
@@ -937,7 +925,7 @@ final class LegacyItemCleanup {
         if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(beforeSnapshot, server))) {
             return true;
         }
-        return plainCredentialFieldHasSibling(beforeSnapshot, fieldKey);
+        return false;
     }
 
     /** Records credential ownership for a protected credential write without clobbering sibling data markers. */

@@ -2592,7 +2592,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     if self.ownedStagedCredentialRecoveredInPlace {
                         return
                     }
-                    return
                 }
                 _ = try self.deleteStagedCredentialItem(
                     service: server,
