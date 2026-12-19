@@ -60,6 +60,15 @@ public class CredentialRegenerationBackupTest {
     }
 
     @Test
+    public void restorePreferences_removesAuthSchemeSlotWhenItWasAbsentAtCapture() throws GeneralSecurityException {
+        prefs.edit().putString("secure_example.com", "cipher").putInt("secure_example.com_access_control", 2).commit();
+        CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
+        prefs.edit().putInt("secure_example.com_auth_scheme", 0).commit();
+        backup.restorePreferences(prefs, "example.com");
+        assertFalse(prefs.contains("secure_example.com_auth_scheme"));
+    }
+
+    @Test
     public void hasRecoverableCiphertext_isFalseWhenNothingWasStored() throws GeneralSecurityException {
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
         assertFalse(backup.hasRecoverableCiphertext());

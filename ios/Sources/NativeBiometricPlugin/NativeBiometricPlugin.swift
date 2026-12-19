@@ -677,7 +677,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case .committed:
             return .allowPlainRead
         case .uncommitted, .absent:
-            if try checkProtectedCredentialsExist(server) {
+            let plainWriteGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
+            if try checkProtectedCredentialsExist(
+                server,
+                matchingAccessGroup: plainWriteGroup,
+                scopedToAccessGroup: plainWriteGroup != nil
+            ) {
                 return .rejectPlainReadDeleteLegacyIfPresent
             }
             return .allowPlainRead
@@ -1393,15 +1398,32 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Removes data-tagged protected copies for a plain write. Untagged legacy data without credential eligibility is
     /// removed. Ambiguous untagged protected items (passcode accessibility, no owner tag) are kept.
     private func deleteProtectedDataReplacingWithPlainWrite(_ key: String) throws {
+        let plainDataLookup = slotAttributes(service: dataService, account: dataAccount(key))
+        let plainWriteGroup = plainDataLookup.attributes?[kSecAttrAccessGroup as String] as? String
+            ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+        let scopeProtectedCleanup = plainWriteGroup != nil
         var removed = false
         do {
-            removed = try deleteTaggedProtectedDataItem(account: dataAccount(key), tag: KeychainItemOwner.dataTag)
+            removed = try deleteTaggedProtectedDataItem(
+                account: dataAccount(key),
+                tag: KeychainItemOwner.dataTag,
+                matchingAccessGroup: plainWriteGroup,
+                scopedToAccessGroup: scopeProtectedCleanup
+            )
             let slot = dataAccount(key)
             let lookup = slotAttributes(service: secureDataService, account: slot)
             switch lookup.status {
             case errSecSuccess:
                 guard let attributes = lookup.attributes else {
                     throw KeychainError.unhandledError(status: errSecInternalError)
+                }
+                if scopeProtectedCleanup,
+                   !KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                    itemGroup: attributes[kSecAttrAccessGroup as String] as? String,
+                    writeGroup: plainWriteGroup,
+                    defaultAccessGroup: Self.resolveDefaultProtectedCredentialAccessGroup()
+                   ) {
+                    break
                 }
                 if !KeychainItemOwner.isOwnerTagged(attributes: attributes),
                    !KeychainItemOwner.isEligibleCredentialItem(attributes: attributes) {
@@ -1413,7 +1435,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 throw KeychainError.unhandledError(status: lookup.status)
             }
             for stagedAccount in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
-                let stagedRemoved = try deleteTaggedProtectedDataItem(account: stagedAccount, tag: KeychainItemOwner.stagedDataTag)
+                let stagedRemoved = try deleteTaggedProtectedDataItem(
+                    account: stagedAccount,
+                    tag: KeychainItemOwner.stagedDataTag,
+                    matchingAccessGroup: plainWriteGroup,
+                    scopedToAccessGroup: scopeProtectedCleanup
+                )
                 removed = removed || stagedRemoved
             }
         } catch {
@@ -1445,8 +1472,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func deleteTaggedProtectedDataItem(account: String, tag: Data) throws -> Bool {
-        let query = KeychainItemOwner.query(service: secureDataService, account: account, tag: tag)
+    private func deleteTaggedProtectedDataItem(
+        account: String,
+        tag: Data,
+        matchingAccessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws -> Bool {
+        var query = KeychainItemOwner.query(service: secureDataService, account: account, tag: tag)
+        if scopedToAccessGroup, let matchingAccessGroup {
+            query[kSecAttrAccessGroup as String] = matchingAccessGroup
+        }
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unhandledError(status: status)
@@ -1578,10 +1613,19 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return status == errSecSuccess
     }
 
-    func checkProtectedCredentialsExist(_ server: String, includeAmbiguous: Bool = false) throws -> Bool {
-        // Under a data service name only protected credential items count, not data.
-        if isReservedKeychainService(server) {
-            return try !protectedCredentialAccounts(server, includeAmbiguous: includeAmbiguous).isEmpty
+    func checkProtectedCredentialsExist(
+        _ server: String,
+        includeAmbiguous: Bool = false,
+        matchingAccessGroup: String? = nil,
+        scopedToAccessGroup: Bool = false
+    ) throws -> Bool {
+        if scopedToAccessGroup || isReservedKeychainService(server) {
+            return try !protectedCredentialAccounts(
+                server,
+                includeAmbiguous: includeAmbiguous,
+                matchingAccessGroup: matchingAccessGroup,
+                scopedToAccessGroup: scopedToAccessGroup
+            ).isEmpty
         }
         return KeychainExistenceCheck.protectedItemExists(service: server)
     }

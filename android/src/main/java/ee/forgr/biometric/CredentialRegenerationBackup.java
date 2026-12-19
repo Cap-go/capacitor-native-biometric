@@ -17,20 +17,24 @@ final class CredentialRegenerationBackup {
     final int accessControl;
     final int validityDuration;
     final int authScheme;
+    final boolean authSchemePresent;
 
-    CredentialRegenerationBackup(String ciphertext, int accessControl, int validityDuration, int authScheme) {
+    CredentialRegenerationBackup(String ciphertext, int accessControl, int validityDuration, int authScheme, boolean authSchemePresent) {
         this.ciphertext = ciphertext;
         this.accessControl = accessControl;
         this.validityDuration = validityDuration;
         this.authScheme = authScheme;
+        this.authSchemePresent = authSchemePresent;
     }
 
     static CredentialRegenerationBackup capture(SharedPreferences prefs, String server) throws GeneralSecurityException {
+        String authSchemeKey = "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX;
         return new CredentialRegenerationBackup(
             ProtectedCredentialPreferences.readStoredPayload(prefs, server),
             ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0),
             ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0),
-            ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0)
+            ProtectedCredentialPreferences.readMetadataInt(prefs, authSchemeKey, 0),
+            prefs.contains(authSchemeKey)
         );
     }
 
@@ -43,7 +47,11 @@ final class CredentialRegenerationBackup {
         }
         editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
         editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, validityDuration);
-        editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, authScheme);
+        if (authSchemePresent) {
+            editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, authScheme);
+        } else {
+            editor.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+        }
         editor.apply();
     }
 
@@ -86,7 +94,14 @@ final class CredentialRegenerationBackup {
             if (ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0) != validityDuration) {
                 return false;
             }
-            if (ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0) != authScheme) {
+            boolean authSchemeKeyPresent = prefs.contains("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+            if (authSchemePresent != authSchemeKeyPresent) {
+                return false;
+            }
+            if (
+                authSchemePresent &&
+                ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0) != authScheme
+            ) {
                 return false;
             }
             return true;

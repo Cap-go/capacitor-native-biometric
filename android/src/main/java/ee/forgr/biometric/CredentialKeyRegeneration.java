@@ -75,6 +75,9 @@ final class CredentialKeyRegeneration {
     }
 
     static boolean mayDeleteCredentialKeystoreAlias(SharedPreferences prefs, String alias, String thisServer) {
+        if (LegacyItemCleanup.isProtectedWritePending(thisServer)) {
+            return false;
+        }
         if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias)) {
             return false;
         }

@@ -587,12 +587,14 @@ public class NativeBiometric extends Plugin {
                 LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
                 LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-                try {
-                    CredentialKeyRegeneration.deleteCredentialKeystoreAliasesForServer(getKeyStore(), prefs, KEY_ALIAS);
-                    deletePlainCredentialKeystoreAliasIfUnused(prefs, KEY_ALIAS);
-                } catch (GeneralSecurityException e) {
-                    call.reject("Preferences were removed but the Keystore key could not be deleted");
-                    return;
+                if (!LegacyItemCleanup.isProtectedWritePending(KEY_ALIAS)) {
+                    try {
+                        CredentialKeyRegeneration.deleteCredentialKeystoreAliasesForServer(getKeyStore(), prefs, KEY_ALIAS);
+                        deletePlainCredentialKeystoreAliasIfUnused(prefs, KEY_ALIAS);
+                    } catch (GeneralSecurityException e) {
+                        call.reject("Preferences were removed but the Keystore key could not be deleted");
+                        return;
+                    }
                 }
 
                 call.resolve();
@@ -822,9 +824,11 @@ public class NativeBiometric extends Plugin {
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-            if (!deleteDataKeystoreAliasesAfterPrefsRemoved(prefs, storageKey, keyAlias)) {
-                call.reject("Preferences were removed but the Keystore key could not be deleted");
-                return;
+            if (!LegacyItemCleanup.isProtectedWritePending(storageKey)) {
+                if (!deleteDataKeystoreAliasesAfterPrefsRemoved(prefs, storageKey, keyAlias)) {
+                    call.reject("Preferences were removed but the Keystore key could not be deleted");
+                    return;
+                }
             }
 
             call.resolve();
