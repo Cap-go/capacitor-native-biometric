@@ -520,16 +520,6 @@ final class LegacyItemCleanup {
         return true;
     }
 
-    private static boolean protectedCredentialSiblingPayloadInSnapshot(java.util.Map<String, ?> snapshot, String prefKey) {
-        if (!prefKey.startsWith(SECURE_PREFIX)) {
-            return false;
-        }
-        if (!(snapshot.get(prefKey) instanceof String)) {
-            return false;
-        }
-        return isRecordedCredentialOwner(snapshot, storageKeyFromSecurePayloadName(prefKey));
-    }
-
     private static boolean isDataOwnedStorageKey(java.util.Map<String, ?> snapshot, String storageKey) {
         if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
             return true;
@@ -556,10 +546,7 @@ final class LegacyItemCleanup {
             }
             String siblingServer = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length()) + PASSWORD_SUFFIX;
             String siblingPlainKey = credentialPasswordKey(siblingServer.substring(0, siblingServer.length() - PASSWORD_SUFFIX.length()));
-            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey)) {
-                return true;
-            }
-            return protectedCredentialSiblingPayloadInSnapshot(snapshot, SECURE_PREFIX + siblingServer);
+            return looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey);
         }
         if (storageKey.endsWith(PASSWORD_SUFFIX)) {
             if (isDataOwnedStorageKey(snapshot, storageKey)) {
@@ -567,10 +554,7 @@ final class LegacyItemCleanup {
             }
             String siblingServer = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length()) + USERNAME_SUFFIX;
             String siblingPlainKey = credentialUsernameKey(siblingServer.substring(0, siblingServer.length() - USERNAME_SUFFIX.length()));
-            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey)) {
-                return true;
-            }
-            return protectedCredentialSiblingPayloadInSnapshot(snapshot, SECURE_PREFIX + siblingServer);
+            return looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey);
         }
         return false;
     }

@@ -1173,7 +1173,7 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void replacesEarlierCiphertext_falseWhenBothProtectedCredentialSuffixSiblingsExist() {
+    public void replacesEarlierCiphertext_trueWhenBothProtectedCredentialSuffixSiblingsExist() {
         prefs
             .edit()
             .putString("secure_acct-username", "cipher-u")
@@ -1182,8 +1182,34 @@ public class LegacyItemCleanupTest {
             .putInt(LegacyItemCleanup.ownerKey("acct-password"), LegacyItemCleanup.OWNER_CREDENTIALS)
             .commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
-        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-password", true));
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-password", true));
+    }
+
+    @Test
+    public void failedCommitAfterKeyReplacement_keepsCiphertextWhenBothProtectedSuffixSiblingsExist() {
+        prefs
+            .edit()
+            .putString("secure_acct-username", "old-u")
+            .putString("secure_acct-password", "old-p")
+            .putInt(LegacyItemCleanup.ownerKey("acct-username"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .putInt(LegacyItemCleanup.ownerKey("acct-password"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_acct-username", "new-cipher-u");
+        LegacyItemCleanup.markOwner(editor, "acct-username", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("new-cipher-u", prefs.getString("secure_acct-username", null));
+        assertEquals("old-p", prefs.getString("secure_acct-password", null));
     }
 
     @Test
