@@ -531,7 +531,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         logicalServer: String,
         username: String,
         accessGroup: String?
-    ) -> Bool {
+    ) throws -> Bool {
         do {
             try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(
                 logicalServer: logicalServer,
@@ -1379,7 +1379,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "local", password: "local-pw"),
             server
         )
-        let installedForeignMarker = setPendingPlainCredentialUsernameIfEntitled(
+        let installedForeignMarker = try setPendingPlainCredentialUsernameIfEntitled(
             logicalServer: server,
             username: "foreign-user",
             accessGroup: foreignGroup
