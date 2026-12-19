@@ -1653,7 +1653,40 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) -> (status: OSStatus, attributes: [String: Any]?) {
         let context = LAContext()
         context.interactionNotAllowed = true
-        var query: [String: Any] = [
+        if let matchingAccessGroup {
+            let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecMatchLimit as String: kSecMatchLimitAll,
+                kSecReturnAttributes as String: true,
+                kSecUseAuthenticationContext as String: context
+            ]
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if status == errSecItemNotFound {
+                return (status, nil)
+            }
+            guard status == errSecSuccess else {
+                return (status, nil)
+            }
+            guard let items = item as? [[String: Any]] else {
+                return (errSecInternalError, nil)
+            }
+            for attributes in items {
+                let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
+                if KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                    itemGroup: itemGroup,
+                    writeGroup: matchingAccessGroup,
+                    defaultAccessGroup: defaultAccessGroup
+                ) {
+                    return (errSecSuccess, attributes)
+                }
+            }
+            return (errSecItemNotFound, nil)
+        }
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -1661,9 +1694,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecReturnAttributes as String: true,
             kSecUseAuthenticationContext as String: context
         ]
-        if let matchingAccessGroup {
-            query[kSecAttrAccessGroup as String] = matchingAccessGroup
-        }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         return (status, item as? [String: Any])
@@ -2314,12 +2344,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let intendedWriteGroup = plainWriteGroup ?? defaultAccessGroup
         let scopeWritesToGroup = intendedWriteGroup != nil
         let canonicalSlot = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: credentials.username),
+            slotAttributes(service: server, account: credentials.username, matchingAccessGroup: intendedWriteGroup),
             writeGroup: intendedWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
         let stagedSlot = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username),
+            slotAttributes(service: server, account: staged.username, matchingAccessGroup: intendedWriteGroup),
             writeGroup: intendedWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2352,7 +2382,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     return .added
                 } catch KeychainError.duplicateItem {
                     let slot = Self.slotLookupScopedToProtectedWriteGroup(
-                        self.slotAttributes(service: server, account: credentials.username),
+                        self.slotAttributes(
+                            service: server,
+                            account: credentials.username,
+                            matchingAccessGroup: intendedWriteGroup
+                        ),
                         writeGroup: intendedWriteGroup,
                         defaultAccessGroup: defaultAccessGroup
                     )
@@ -2494,7 +2528,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws -> Bool {
         let writeGroup = intendedWriteGroup ?? accessGroup
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username),
+            slotAttributes(service: server, account: staged.username, matchingAccessGroup: writeGroup),
             writeGroup: writeGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2576,7 +2610,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         defaultAccessGroup: String?
     ) throws -> Bool {
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: service, account: account),
+            slotAttributes(service: service, account: account, matchingAccessGroup: matchingWriteGroup),
             writeGroup: matchingWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )

@@ -667,6 +667,9 @@ final class LegacyItemCleanup {
 
     private static boolean hasCredentialSiblingInSnapshot(java.util.Map<String, ?> snapshot, String secureName) {
         String storageKey = storageKeyFromSecurePayloadName(secureName);
+        if (isRecordedCredentialOwner(snapshot, storageKey)) {
+            return false;
+        }
         if (storageKey.endsWith(USERNAME_SUFFIX)) {
             if (isDataOwnedStorageKey(snapshot, storageKey)) {
                 return false;

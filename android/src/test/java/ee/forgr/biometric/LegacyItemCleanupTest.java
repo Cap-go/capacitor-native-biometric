@@ -1307,6 +1307,19 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void replacesEarlierCiphertext_trueWhenUsernameProtectedSuffixIsCredentialMarkedOnly() {
+        prefs
+            .edit()
+            .putString("secure_acct-username", "cipher-u")
+            .putString("secure_acct-password", "cipher-p")
+            .putInt(LegacyItemCleanup.ownerKey("acct-username"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-password", true));
+    }
+
+    @Test
     public void replacesEarlierCiphertext_trueWhenBothProtectedCredentialSuffixSiblingsExist() {
         prefs
             .edit()
