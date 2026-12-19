@@ -629,8 +629,21 @@ public class AuthActivity extends AppCompatActivity {
             }
             ks.deleteEntry(destinationAlias);
         }
+        try {
+            createNewCredentialKeyForAlias(destinationAlias, server, accessControl, authValidityDuration);
+        } catch (GeneralSecurityException | IOException e) {
+            credentialRegenerationStagedAlias = null;
+            credentialRegenerationRetireAlias = null;
+            if (ks.containsAlias(destinationAlias)) {
+                try {
+                    ks.deleteEntry(destinationAlias);
+                } catch (KeyStoreException ignored) {
+                    // Best effort only.
+                }
+            }
+            throw e;
+        }
         credentialKeyGenerated = true;
-        createNewCredentialKeyForAlias(destinationAlias, server, accessControl, authValidityDuration);
         credentialKeyRegeneratedForEncrypt = true;
     }
 
@@ -750,6 +763,16 @@ public class AuthActivity extends AppCompatActivity {
                 if (ks.containsAlias(credentialRegenerationStagedAlias)) {
                     try {
                         ks.deleteEntry(credentialRegenerationStagedAlias);
+                    } catch (KeyStoreException ignored) {
+                        // Best effort only.
+                    }
+                }
+            } else if (credentialRegenerationStagedAlias != null && !credentialKeyRegeneratedForEncrypt) {
+                KeyStore stagedKs = KeyStore.getInstance("AndroidKeyStore");
+                stagedKs.load(null);
+                if (stagedKs.containsAlias(credentialRegenerationStagedAlias)) {
+                    try {
+                        stagedKs.deleteEntry(credentialRegenerationStagedAlias);
                     } catch (KeyStoreException ignored) {
                         // Best effort only.
                     }
@@ -1009,7 +1032,7 @@ public class AuthActivity extends AppCompatActivity {
             // its key can read. A first protected write restores the snapshot, so the plain value stays.
             boolean stagedCredentialKeyRotation = credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null;
             boolean keyReplaced = LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated);
-            boolean predecessorKeyInvalidatedForCommit = keyReplaced && !stagedCredentialKeyRotation;
+            boolean predecessorKeyInvalidatedForCommit = predecessorKeyInvalidatedForCommit(keyReplaced, stagedCredentialKeyRotation);
             if (predecessorKeyInvalidatedForCommit) {
                 credentialCiphertextInstalledInPreferences = true;
             }
@@ -1170,6 +1193,8 @@ public class AuthActivity extends AppCompatActivity {
                 decryptAndReturnCredentials(cipher);
             }
         } catch (GeneralSecurityException | IOException e) {
+            String server = getIntent().getStringExtra("server");
+            restoreCredentialKeyAfterFailedRegeneration(server);
             finishActivity("error", 0, "Keystore operation failed after authentication: " + e.getMessage());
         }
     }

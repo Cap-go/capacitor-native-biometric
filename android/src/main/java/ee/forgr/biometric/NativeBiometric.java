@@ -577,6 +577,9 @@ public class NativeBiometric extends Plugin {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+                java.util.Set<String> keystoreAliasesToDelete = new java.util.LinkedHashSet<>(
+                    CredentialKeyRegeneration.aliasesAssociatedWithProtectedServer(prefs, KEY_ALIAS)
+                );
                 LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
                 editor.remove(KEY_ALIAS + "-username");
                 editor.remove(KEY_ALIAS + "-password");
@@ -589,7 +592,7 @@ public class NativeBiometric extends Plugin {
 
                 if (!LegacyItemCleanup.isProtectedWritePending(KEY_ALIAS)) {
                     try {
-                        CredentialKeyRegeneration.deleteCredentialKeystoreAliasesForServer(getKeyStore(), prefs, KEY_ALIAS);
+                        deleteCapturedCredentialKeystoreAliases(getKeyStore(), prefs, KEY_ALIAS, keystoreAliasesToDelete);
                         deletePlainCredentialKeystoreAliasIfUnused(prefs, KEY_ALIAS);
                     } catch (GeneralSecurityException e) {
                         call.reject("Preferences were removed but the Keystore key could not be deleted");
@@ -1022,6 +1025,26 @@ public class NativeBiometric extends Plugin {
             keyStore.load(null);
         }
         return keyStore;
+    }
+
+    private void deleteCapturedCredentialKeystoreAliases(KeyStore ks, SharedPreferences prefs, String server, java.util.Set<String> aliases)
+        throws GeneralSecurityException, KeyStoreException {
+        java.util.ArrayList<String> failed = new java.util.ArrayList<>();
+        for (String alias : aliases) {
+            if (!CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, alias, server)) {
+                continue;
+            }
+            try {
+                if (ks.containsAlias(alias)) {
+                    ks.deleteEntry(alias);
+                }
+            } catch (KeyStoreException e) {
+                failed.add(alias);
+            }
+        }
+        if (!failed.isEmpty()) {
+            throw new GeneralSecurityException("Failed to delete credential keystore aliases: " + failed);
+        }
     }
 
     private void deletePlainCredentialKeystoreAliasIfUnused(SharedPreferences prefs, String server)

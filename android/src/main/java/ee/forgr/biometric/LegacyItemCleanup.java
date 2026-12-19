@@ -2,6 +2,8 @@ package ee.forgr.biometric;
 
 import android.content.SharedPreferences;
 import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
 
 /**
  * Keeps a single copy of each stored secret. Once a value lives in the biometric-protected
@@ -480,9 +482,24 @@ final class LegacyItemCleanup {
             if (replaceProtected) {
                 removeProtected(prefs, editor, key, owner);
             }
+            java.util.Set<String> retiredAliases = ownedProtected
+                ? keystoreAliasesRetiredByPlainWrite(before, key, owner)
+                : java.util.Collections.emptySet();
             commitOrRestoreLocked(prefs, editor, before);
-            deleteReplacedKeystoreKeysIfUnused(context, prefs, key, owner, ownedProtected);
+            deleteReplacedKeystoreKeysIfUnused(context, prefs, key, owner, ownedProtected, retiredAliases);
         }
+    }
+
+    static java.util.Set<String> keystoreAliasesRetiredByPlainWrite(java.util.Map<String, ?> before, String key, int owner) {
+        if (owner == OWNER_CREDENTIALS) {
+            return CredentialKeyRegeneration.aliasesAssociatedWithProtectedServerFromSnapshot(before, key);
+        }
+        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        aliases.add(AsymmetricSecureDataHelper.symmetricLegacyAlias(key));
+        if (owner == OWNER_DATA) {
+            aliases.add(AsymmetricSecureDataHelper.asymmetricAlias(key));
+        }
+        return aliases;
     }
 
     static void deleteReplacedKeystoreKeysIfUnused(
@@ -490,16 +507,36 @@ final class LegacyItemCleanup {
         SharedPreferences prefs,
         String key,
         int owner,
-        boolean ownedProtected
+        boolean ownedProtected,
+        java.util.Set<String> retiredAliases
     ) {
         if (!ownedProtected || hasProtected(prefs, key, owner)) {
             return;
         }
-        if (shouldDeleteKeystoreAlias(prefs, true, key, AsymmetricSecureDataHelper.symmetricLegacyAlias(key))) {
-            AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(context, key);
-        }
-        if (owner == OWNER_DATA && shouldDeleteKeystoreAlias(prefs, true, key, AsymmetricSecureDataHelper.asymmetricAlias(key))) {
-            AsymmetricSecureDataHelper.deleteAsymmetricKey(context, key);
+        for (String alias : retiredAliases) {
+            if (owner == OWNER_CREDENTIALS) {
+                if (!CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, alias, key)) {
+                    continue;
+                }
+                try {
+                    KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                    ks.load(null);
+                    if (ks.containsAlias(alias)) {
+                        ks.deleteEntry(alias);
+                    }
+                } catch (Exception ignored) {
+                    // Best effort only.
+                }
+                continue;
+            }
+            if (!shouldDeleteKeystoreAlias(prefs, true, key, alias)) {
+                continue;
+            }
+            if (alias.equals(AsymmetricSecureDataHelper.asymmetricAlias(key))) {
+                AsymmetricSecureDataHelper.deleteAsymmetricKey(context, key);
+            } else if (alias.equals(AsymmetricSecureDataHelper.symmetricLegacyAlias(key))) {
+                AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(context, key);
+            }
         }
     }
 

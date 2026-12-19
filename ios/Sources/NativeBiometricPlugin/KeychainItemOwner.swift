@@ -204,8 +204,13 @@ enum KeychainItemOwner {
     /// items (staged or not) come first, then untagged protected items of older versions, which can be credentials or
     /// data, as the previous release read them. A staged credential copy (by its tag) holds the newest value, so it
     /// comes before the item it replaces.
-    static func preferredCredentialAccount(items: [[String: Any]], reserved: Bool) -> String? {
-        var best: (rank: Int, account: String)?
+    struct PreferredCredentialSelection {
+        let account: String
+        let accessGroup: String?
+    }
+
+    static func preferredCredentialSelection(items: [[String: Any]], reserved: Bool) -> PreferredCredentialSelection? {
+        var best: (rank: Int, account: String, accessGroup: String?)?
         for item in items {
             guard let account = item[kSecAttrAccount as String] as? String else { continue }
             if KeychainPendingPlainReplacement.isMarkerItem(attributes: item) { continue }
@@ -218,9 +223,15 @@ enum KeychainItemOwner {
                 continue
             }
             if !isStagedCredential(attributes: item) { rank += 1 }
-            if best == nil || rank < best!.rank { best = (rank, account) }
+            let accessGroup = item[kSecAttrAccessGroup as String] as? String
+            if best == nil || rank < best!.rank { best = (rank, account, accessGroup) }
         }
-        return best?.account
+        guard let best else { return nil }
+        return PreferredCredentialSelection(account: best.account, accessGroup: best.accessGroup)
+    }
+
+    static func preferredCredentialAccount(items: [[String: Any]], reserved: Bool) -> String? {
+        preferredCredentialSelection(items: items, reserved: reserved)?.account
     }
 
     /// Accounts of the protected credential items in a lookup of all items under a service. Only errSecItemNotFound

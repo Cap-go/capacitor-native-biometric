@@ -327,8 +327,8 @@ public class AsymmetricSecureDataHelperTest {
 
     @Test
     public void isAsymmetricFormat_falseWhenFormatSlotStoresCredentialCiphertextString() {
-        prefs.edit().putString("secure_site_format", "credential-ciphertext").commit();
-        assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, "site_format"));
+        prefs.edit().putString("secure_site", "credential-ciphertext").commit();
+        assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, "site"));
     }
 
     @Test

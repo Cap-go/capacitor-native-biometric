@@ -118,6 +118,29 @@ public class CredentialKeyRegenerationTest {
     }
 
     @Test
+    public void resolveCredentialKeyAlias_returnsPrefsAliasWhenKeystoreContainsIt() throws Exception {
+        String server = "example.com";
+        String embedded = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
+        prefs
+            .edit()
+            .putString("secure_" + server, ProtectedCredentialPreferences.formatStoredCredentialPayload(server, embedded, "cipher"))
+            .commit();
+        KeyStore ks = FailingDeleteKeyStore.create(embedded);
+        assertEquals(embedded, CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, ks));
+    }
+
+    @Test
+    public void aliasesFromSnapshot_includesEmbeddedAliasFromPayload() {
+        String server = "example.com";
+        String embedded = CredentialKeyRegeneration.numberedRotationAlias(server, 3);
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_" + server, ProtectedCredentialPreferences.formatStoredCredentialPayload(server, embedded, "cipher"));
+        assertTrue(
+            LegacyItemCleanup.keystoreAliasesRetiredByPlainWrite(before, server, LegacyItemCleanup.OWNER_CREDENTIALS).contains(embedded)
+        );
+    }
+
+    @Test
     public void deleteCredentialKeystoreAliases_propagatesDeleteFailure() throws Exception {
         String server = "example.com";
         String canonical = CredentialKeyRegeneration.canonicalAlias(server);

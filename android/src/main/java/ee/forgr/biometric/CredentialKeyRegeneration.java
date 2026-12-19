@@ -40,7 +40,7 @@ final class CredentialKeyRegeneration {
         String fromPrefs = ProtectedCredentialPreferences.resolveCredentialKeyAlias(prefs, server);
         if (ks != null) {
             try {
-                if (ks.containsAlias(fromPrefs) && !isAliasReservedByOtherProtectedServer(prefs, fromPrefs, server)) {
+                if (ks.containsAlias(fromPrefs)) {
                     return fromPrefs;
                 }
             } catch (KeyStoreException ignored) {
@@ -57,13 +57,21 @@ final class CredentialKeyRegeneration {
 
     static void deleteCredentialKeystoreAliasesForServer(KeyStore ks, SharedPreferences prefs, String server)
         throws GeneralSecurityException, KeyStoreException {
+        java.util.ArrayList<String> failed = new java.util.ArrayList<>();
         for (String alias : aliasesAssociatedWithProtectedServer(prefs, server)) {
             if (!mayDeleteCredentialKeystoreAlias(prefs, alias, server)) {
                 continue;
             }
-            if (ks.containsAlias(alias)) {
-                ks.deleteEntry(alias);
+            try {
+                if (ks.containsAlias(alias)) {
+                    ks.deleteEntry(alias);
+                }
+            } catch (KeyStoreException e) {
+                failed.add(alias);
             }
+        }
+        if (!failed.isEmpty()) {
+            throw new GeneralSecurityException("Failed to delete credential keystore aliases: " + failed);
         }
     }
 
@@ -130,11 +138,30 @@ final class CredentialKeyRegeneration {
             if (otherServer.equals(thisServer)) {
                 continue;
             }
-            if (aliasesAssociatedWithProtectedServer(prefs, otherServer).contains(alias)) {
+            if (aliasesAssociatedWithProtectedServerFromSnapshot(all, otherServer).contains(alias)) {
                 return true;
             }
         }
         return false;
+    }
+
+    static java.util.Set<String> aliasesAssociatedWithProtectedServerFromSnapshot(java.util.Map<String, ?> snapshot, String server) {
+        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        aliases.add(canonicalAlias(server));
+        aliases.add(stagedAlias(server));
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            aliases.add(numberedRotationAlias(server, suffix));
+            aliases.add(legacyNumberedRotationAlias(server, suffix));
+        }
+        Object storedRaw = snapshot.get("secure_" + server);
+        if (storedRaw instanceof String stored) {
+            try {
+                aliases.add(ProtectedCredentialPreferences.parseStoredCredentialPayload(server, stored).keyAlias);
+            } catch (GeneralSecurityException ignored) {
+                // Omit pref-derived alias when unreadable.
+            }
+        }
+        return aliases;
     }
 
     static boolean isCanonicalAliasOfOtherProtectedServer(SharedPreferences prefs, String alias, String thisServer) {
