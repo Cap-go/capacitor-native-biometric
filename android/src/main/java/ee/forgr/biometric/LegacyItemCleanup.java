@@ -632,10 +632,17 @@ final class LegacyItemCleanup {
             java.util.Map<String, Object> intended = editor.intendedValues();
             String payloadKey = primarySecurePayloadKey(editor.mutatedKeys());
             restoreFailedEdit(prefs, editor.mutatedKeys(), before, after, intended);
+            Object retainedPayload = payloadKey == null ? null : intended.get(payloadKey);
+            boolean retainPayload = retainedPayload instanceof String;
             SharedPreferences.Editor reapply = prefs.edit();
             for (String key : editor.mutatedKeys()) {
                 if (key.startsWith(OWNER_PREFIX) && key.endsWith(OWNER_SUFFIX)) {
-                    reapply.remove(key);
+                    Object value = intended.get(key);
+                    if (retainPayload && value instanceof Integer && (Integer) value == OWNER_DATA) {
+                        putRestoredValue(reapply, key, value);
+                    } else {
+                        reapply.remove(key);
+                    }
                     continue;
                 }
                 Object value = intended.get(key);

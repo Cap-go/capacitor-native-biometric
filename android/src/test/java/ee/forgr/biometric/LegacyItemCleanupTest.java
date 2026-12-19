@@ -1157,6 +1157,44 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void keyReplacedDataCommitFailure_retainsOwnerSoPlainSetDataReplacesProtectedCopy() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        prefs
+            .edit()
+            .putString("data_token", "plain-value")
+            .putString("secure_data_token", "old-cipher")
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_data_token", "new-cipher");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
+        } catch (java.io.IOException expected) {
+            // expected
+        }
+
+        assertEquals("new-cipher", prefs.getString("secure_data_token", null));
+        assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), -1));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+
+        LegacyItemCleanup.commitPlainWriteReplacingProtected(
+            context,
+            prefs,
+            "data_token",
+            LegacyItemCleanup.OWNER_DATA,
+            (ignoredPrefs, plainEditor) -> plainEditor.putString("data_token", "new-plain")
+        );
+
+        assertFalse(LegacyItemCleanup.hasProtected(prefs, "data_token", LegacyItemCleanup.OWNER_DATA));
+        assertEquals("new-plain", prefs.getString("data_token", null));
+        assertNull(prefs.getString("secure_data_token", null));
+        assertFalse(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+    }
+
+    @Test
     public void keyReplacedCommitFailure_restoresOwnerMarkerButKeepsNewCiphertextInMemory() throws java.io.IOException {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
