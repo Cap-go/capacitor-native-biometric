@@ -2132,7 +2132,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 if isRollback && self.ownedStagedCredentialRecoveredInPlace {
                     return
                 }
-                _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false)
+                _ = try self.deleteStagedCredentialItem(
+                    service: server,
+                    account: staged.username,
+                    failIfKept: false,
+                    matchingWriteGroup: intendedWriteGroup ?? protectedWriteAccessGroup,
+                    defaultAccessGroup: defaultAccessGroup
+                )
             },
             deleteOccupiedSlot: {
                 let attributes = try self.protectedCredentialItemAttributes(
@@ -2209,8 +2215,18 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Removes a staged credential copy: only a row with the staged credentials tag is one. Any other row at that
     /// account is kept, and failIfKept makes the call throw duplicateItem. A failed lookup throws.
     @discardableResult
-    private func deleteStagedCredentialItem(service: String, account: String, failIfKept: Bool) throws -> Bool {
-        let lookup = slotAttributes(service: service, account: account)
+    private func deleteStagedCredentialItem(
+        service: String,
+        account: String,
+        failIfKept: Bool,
+        matchingWriteGroup: String?,
+        defaultAccessGroup: String?
+    ) throws -> Bool {
+        let lookup = Self.slotLookupScopedToProtectedWriteGroup(
+            slotAttributes(service: service, account: account),
+            writeGroup: matchingWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
         switch KeychainItemOwner.classifyStagedSlot(
             lookupStatus: lookup.status,
             attributes: lookup.attributes,
@@ -2414,7 +2430,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         if let plainCredentialSiblingDeletion {
                             try plainCredentialSiblingDeletion(server, username)
                         } else {
-                            try self.deletePlainCredentialRows(forServer: server, exceptUsername: username)
+                            let siblingScopeGroup =
+                                plainWriteAccessGroup
+                                ?? (try self.plainCredentialRowForWrite(server, username)?.accessGroup)
+                                ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+                            try self.deletePlainCredentialRows(
+                                forServer: server,
+                                exceptUsername: username,
+                                matchingAccessGroup: siblingScopeGroup,
+                                filterRowsToAccessGroupScope: siblingScopeGroup != nil
+                            )
                         }
                         try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
                     } catch let partial as LegacyItemMigration.PartialCleanup {
