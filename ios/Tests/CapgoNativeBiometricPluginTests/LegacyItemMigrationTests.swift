@@ -665,6 +665,23 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(plugin.checkProtectedDataExist(dataKey))
     }
 
+    func testDataReadDoesNotDeletePlainRowWhenPlainValueChangesBeforeScopedCleanup() throws {
+        try plugin.storeDataInKeychain("stale", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+        plugin.testBeforeScopedPlainDataLegacyDeleteHook = { [self] in
+            guard let row = try plugin.plainDataRowForUndo(dataKey) else {
+                XCTFail("Expected a plain row before scoped cleanup")
+                return
+            }
+            try plugin.updatePlainDataRow(row, value: "fresh")
+        }
+        defer { plugin.testBeforeScopedPlainDataLegacyDeleteHook = nil }
+
+        XCTAssertTrue(try plugin.removeLegacyDataIfProtected(dataKey))
+        XCTAssertEqual(storedValue(service: plugin.secureDataService, account: dataKey), "fresh")
+        XCTAssertTrue(plugin.checkProtectedDataExist(dataKey))
+    }
+
     // Failed protected writes (stale credential migration). The earlier protected item is a stand-in without access
     // control, so its value can be read back to prove it was kept.
 

@@ -359,6 +359,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Called in tests after each successful plain credential row removal during legacy cleanup.
     internal var testPlainCredentialRowDeletionHook: ((_ deletedCount: Int) throws -> Void)?
 
+    /// Called in tests after stale plain data is identified and before scoped legacy deletion runs.
+    internal var testBeforeScopedPlainDataLegacyDeleteHook: (() throws -> Void)?
+
     /// When true, `storeOrRecoverOwnedStagedProtectedCredentials` records whether it read the staged secret.
     internal var testRecordStagedRecoveryPasswordReads = false
 
@@ -1440,6 +1443,67 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server, accessGroup: accessGroup)
     }
 
+    private func plainGenericDataRowHasSameIdentity(_ lhs: PlainGenericDataRow, _ rhs: PlainGenericDataRow) -> Bool {
+        if let left = lhs.persistentRef, let right = rhs.persistentRef {
+            return left == right
+        }
+        return lhs.service == rhs.service
+            && lhs.account == rhs.account
+            && lhs.accessGroup == rhs.accessGroup
+    }
+
+    private func plainRemovableDataRowInAccessGroup(key: String, matchingAccessGroup: String) throws -> PlainGenericDataRow? {
+        let account = dataAccount(key)
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: dataService,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            throw KeychainError.unhandledError(status: status)
+        }
+        guard let items = item as? [[String: Any]] else { return nil }
+        for attributes in items {
+            let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
+            if !KeychainItemOwner.protectedCredentialAccessGroupMatches(
+                itemGroup: itemGroup,
+                writeGroup: matchingAccessGroup,
+                defaultAccessGroup: Self.resolveDefaultProtectedCredentialAccessGroup()
+            ) {
+                continue
+            }
+            switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: errSecSuccess, attributes: attributes) {
+            case .absent, .kept:
+                continue
+            case .unknown(let slotStatus):
+                throw KeychainError.unhandledError(status: slotStatus)
+            case .removable:
+                guard let value = try plainGenericDataPassword(account: account, attributes: attributes) else {
+                    throw KeychainError.unexpectedPasswordData
+                }
+                return PlainGenericDataRow(
+                    service: dataService,
+                    account: account,
+                    accessGroup: itemGroup,
+                    persistentRef: attributes[kSecValuePersistentRef as String] as? Data,
+                    value: value
+                )
+            }
+        }
+        return nil
+    }
+
     func plainDataRowForUndo(_ key: String) throws -> PlainGenericDataRow? {
         let account = dataAccount(key)
         let lookup = plainDataSlotAttributesForUndo(account: account)
@@ -2039,12 +2103,30 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         default:
             return
         }
-        guard try checkProtectedOwnedDataExist(key, matchingAccessGroup: group, scopedToAccessGroup: true) else { return }
-        let logicalAccount = dataAccount(key)
-        if KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data, accessGroup: group) == .committed {
+        guard let stalePlainSnapshot = try plainRemovableDataRowInAccessGroup(key: key, matchingAccessGroup: group) else {
             return
         }
-        try deletePlainDataRows(forKey: key, matchingAccessGroup: group, filterToAccessGroup: true)
+        try testBeforeScopedPlainDataLegacyDeleteHook?()
+        switch try plainDataLegacyReadOutcome(key) {
+        case .rejectPlainReadDeleteLegacyIfPresent(let current):
+            guard current.scoped, current.accessGroup == group else { return }
+        default:
+            return
+        }
+        guard try checkProtectedOwnedDataExist(key, matchingAccessGroup: group, scopedToAccessGroup: true) else { return }
+        let logicalAccount = dataAccount(key)
+        switch KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data, accessGroup: group) {
+        case .absent:
+            break
+        case .committed, .uncommitted, .unreadable:
+            return
+        }
+        guard let currentPlainRow = try plainRemovableDataRowInAccessGroup(key: key, matchingAccessGroup: group),
+              plainGenericDataRowHasSameIdentity(stalePlainSnapshot, currentPlainRow),
+              stalePlainSnapshot.value == currentPlainRow.value else {
+            return
+        }
+        try deletePlainDataRow(stalePlainSnapshot)
     }
 
     /// True when only a staged protected copy remains at the canonical account and the plain row is stale.
