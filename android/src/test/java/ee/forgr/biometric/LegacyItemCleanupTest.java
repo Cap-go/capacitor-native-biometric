@@ -1351,4 +1351,69 @@ public class LegacyItemCleanupTest {
         assertEquals("plain-u", prefs.getString("example.com-username", null));
         assertEquals("plain-p", prefs.getString("example.com-password", null));
     }
+
+    @Test
+    public void plainWriteReplacingProtected_holdsCommitLockWhileEditorRuns() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        java.util.concurrent.CountDownLatch editorRunning = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch unblockEditor = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch secondWriteEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Exception> failure = new java.util.concurrent.atomic.AtomicReference<>();
+
+        Thread writer = new Thread(
+            () -> {
+                try {
+                    LegacyItemCleanup.commitPlainWriteReplacingProtected(
+                        context,
+                        prefs,
+                        "example.com",
+                        LegacyItemCleanup.OWNER_CREDENTIALS,
+                        (ignored, editor) -> {
+                            editorRunning.countDown();
+                            try {
+                                if (!unblockEditor.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                                    throw new java.io.IOException("timed out waiting to unblock editor");
+                                }
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new java.io.IOException(interrupted);
+                            }
+                            editor.putString("example.com-username", "u");
+                            editor.putString("example.com-password", "p");
+                        }
+                    );
+                } catch (Exception e) {
+                    failure.set(e);
+                }
+            },
+            "plain-write-holding-lock"
+        );
+        writer.start();
+        assertTrue(editorRunning.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+        Thread blockedSecond = new Thread(
+            () -> {
+                try {
+                    LegacyItemCleanup.commitPlainWriteReplacingProtected(
+                        context,
+                        prefs,
+                        "other.com",
+                        LegacyItemCleanup.OWNER_CREDENTIALS,
+                        (ignored, editor) -> secondWriteEntered.countDown()
+                    );
+                } catch (Exception e) {
+                    failure.set(e);
+                }
+            },
+            "plain-write-blocked"
+        );
+        blockedSecond.start();
+        assertFalse(secondWriteEntered.await(200, java.util.concurrent.TimeUnit.MILLISECONDS));
+
+        unblockEditor.countDown();
+        writer.join(5000);
+        blockedSecond.join(5000);
+        assertNull(failure.get());
+        assertEquals(0, secondWriteEntered.getCount());
+    }
 }

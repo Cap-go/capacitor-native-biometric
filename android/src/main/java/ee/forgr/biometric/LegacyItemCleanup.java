@@ -430,7 +430,7 @@ final class LegacyItemCleanup {
 
     @FunctionalInterface
     interface PlainWriteEditor {
-        void apply(SharedPreferences prefs, TrackingEditor editor) throws GeneralSecurityException;
+        void apply(SharedPreferences prefs, TrackingEditor editor) throws GeneralSecurityException, java.io.IOException;
     }
 
     /**

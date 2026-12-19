@@ -427,14 +427,14 @@ public class NativeBiometric extends Plugin {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 final String serverAlias = KEY_ALIAS;
-                final String encryptedUsername = encryptString(username, KEY_ALIAS);
-                final String encryptedPassword = encryptString(password, KEY_ALIAS);
                 LegacyItemCleanup.commitPlainWriteReplacingProtected(
                     getContext(),
                     prefs,
                     serverAlias,
                     LegacyItemCleanup.OWNER_CREDENTIALS,
                     (ignoredPrefs, editor) -> {
+                        String encryptedUsername = encryptString(username, KEY_ALIAS);
+                        String encryptedPassword = encryptString(password, KEY_ALIAS);
                         editor.putString(serverAlias + "-username", encryptedUsername);
                         LegacyItemCleanup.invalidateDisplacedOwner(editor, serverAlias + "-username");
                         editor.putString(serverAlias + "-password", encryptedPassword);
@@ -721,13 +721,13 @@ public class NativeBiometric extends Plugin {
             try {
                 SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
                 final String plainStorageKey = storageKey;
-                final String encryptedValue = encryptString(value, dataKeyAlias(key));
+                final String dataAlias = dataKeyAlias(key);
                 LegacyItemCleanup.commitPlainWriteReplacingProtected(
                     getContext(),
                     prefs,
                     plainStorageKey,
                     LegacyItemCleanup.OWNER_DATA,
-                    (ignoredPrefs, editor) -> editor.putString(plainStorageKey, encryptedValue)
+                    (ignoredPrefs, editor) -> editor.putString(plainStorageKey, encryptString(value, dataAlias))
                 );
                 call.resolve();
             } catch (GeneralSecurityException | IOException e) {
