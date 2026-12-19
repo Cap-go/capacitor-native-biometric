@@ -355,6 +355,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Called in tests after each successful plain credential row removal during legacy cleanup.
     internal var testPlainCredentialRowDeletionHook: ((_ deletedCount: Int) throws -> Void)?
 
+    /// When true, `storeOrRecoverOwnedStagedProtectedCredentials` records whether it read the staged secret.
+    internal var testRecordStagedRecoveryPasswordReads = false
+
+    internal private(set) var testStagedRecoveryPasswordReadRecorded = false
+
+    private var stagedRecoveryPasswordReadInFlight = false
+
     /// Replaces post-cleanup pending plain data marker removal in unit tests.
     var plainDataMarkerClearAfterReplacement: ((String) throws -> Void)?
 
@@ -2618,13 +2625,29 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let attributes = lookup.attributes else {
                 throw KeychainError.unhandledError(status: errSecInternalError)
             }
-            if try updateStagedProtectedCredentialPassword(
-                service: server,
-                account: staged.username,
-                attributes: attributes,
-                password: staged.password
-            ) {
-                return true
+            if testRecordStagedRecoveryPasswordReads {
+                testStagedRecoveryPasswordReadRecorded = false
+            }
+            stagedRecoveryPasswordReadInFlight = testRecordStagedRecoveryPasswordReads
+            defer { stagedRecoveryPasswordReadInFlight = false }
+            if stagedCredentialRowRequiresAuthentication(attributes) {
+                if try updateStagedProtectedCredentialPassword(
+                    service: server,
+                    account: staged.username,
+                    attributes: attributes,
+                    password: staged.password
+                ) {
+                    return false
+                }
+                _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
+                try storeProtectedCredentials(
+                    staged,
+                    server,
+                    accessControl,
+                    staged: true,
+                    accessGroup: accessGroup
+                )
+                return false
             }
             if let existingPassword = try protectedCredentialPassword(
                 service: server,
@@ -2655,6 +2678,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     )
                     throw error
                 }
+                return false
+            }
+            if try updateStagedProtectedCredentialPassword(
+                service: server,
+                account: staged.username,
+                attributes: attributes,
+                password: staged.password
+            ) {
                 return false
             }
             _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
@@ -2743,6 +2774,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return true
     }
 
+    private func stagedCredentialRowRequiresAuthentication(_ attributes: [String: Any]) -> Bool {
+        return attributes[kSecAttrAccessControl as String] != nil
+    }
+
     private func protectedCredentialPassword(
         service: String,
         account: String,
@@ -2755,6 +2790,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         query[kSecUseAuthenticationContext as String] = context
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if stagedRecoveryPasswordReadInFlight {
+            testStagedRecoveryPasswordReadRecorded = true
+        }
         if status == errSecItemNotFound {
             return nil
         }

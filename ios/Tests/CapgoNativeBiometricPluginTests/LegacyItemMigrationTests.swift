@@ -1724,7 +1724,12 @@ final class LegacyItemKeychainTests: XCTestCase {
             throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
         }
 
-        XCTAssertNil(storedValue(service: server, account: staged))
+        let stagedLookup = plugin.slotAttributes(service: server, account: staged)
+        XCTAssertEqual(stagedLookup.status, errSecSuccess)
+        XCTAssertNotNil(stagedLookup.attributes?[kSecAttrAccessControl as String])
+
+        plugin.testRecordStagedRecoveryPasswordReads = true
+        defer { plugin.testRecordStagedRecoveryPasswordReads = false }
 
         try plugin.storeProtectedCredentialsReplacingExisting(
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
@@ -1732,6 +1737,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             2
         )
 
+        XCTAssertFalse(plugin.testStagedRecoveryPasswordReadRecorded)
         XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
     }
