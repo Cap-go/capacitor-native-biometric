@@ -2494,32 +2494,37 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return status == errSecSuccess
     }
 
-  private func protectedCredentialPassword(
-      service: String,
-      account: String,
-      attributes: [String: Any]
-  ) throws -> String? {
-      var query = KeychainItemOwner.deletionQuery(service: service, account: account, attributes: attributes)
-      query[kSecReturnData as String] = true
-      let context = LAContext()
-      context.interactionNotAllowed = true
-      query[kSecUseAuthenticationContext as String] = context
-      var item: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &item)
-      if status == errSecItemNotFound {
-          return nil
-      }
-      guard status == errSecSuccess else {
-          throw KeychainError.unhandledError(status: status)
-      }
-      guard let payload = item as? [String: Any],
-            let data = payload[kSecValueData as String] as? Data,
-            let password = String(data: data, encoding: .utf8)
-      else {
-          return nil
-      }
-      return password
-  }
+    private func protectedCredentialPassword(
+        service: String,
+        account: String,
+        attributes: [String: Any]
+    ) throws -> String? {
+        var query = KeychainItemOwner.deletionQuery(service: service, account: account, attributes: attributes)
+        query[kSecReturnData as String] = true
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            throw KeychainError.unhandledError(status: status)
+        }
+        let data: Data?
+        if let direct = item as? Data {
+            data = direct
+        } else if let payload = item as? [String: Any] {
+            data = payload[kSecValueData as String] as? Data
+        } else {
+            data = nil
+        }
+        guard let data, let password = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return password
+    }
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     /// A failed lookup throws and leaves the plain copy in place, so the read fails without removing it.
