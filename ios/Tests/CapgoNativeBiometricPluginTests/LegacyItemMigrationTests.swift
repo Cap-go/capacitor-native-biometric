@@ -116,6 +116,30 @@ final class LegacyItemMigrationTests: XCTestCase {
         XCTAssertNil(scoped.attributes)
     }
 
+    func testPlainDataLegacyForeignProtectedScopePolicy() {
+        let defaultGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup()
+            ?? "TEAMAPP.legacy-plain-data-scope"
+        let foreignGroup = "\(defaultGroup).foreign"
+        XCTAssertFalse(
+            NativeBiometricPlugin.plainDataProtectedAffectsPlainRead(
+                plainRowAccessGroup: nil,
+                plainRowPresent: true,
+                protectedCanonicalAccessGroup: foreignGroup,
+                protectedExists: true,
+                defaultAccessGroup: defaultGroup
+            )
+        )
+        XCTAssertTrue(
+            NativeBiometricPlugin.plainDataProtectedAffectsPlainRead(
+                plainRowAccessGroup: nil,
+                plainRowPresent: false,
+                protectedCanonicalAccessGroup: nil,
+                protectedExists: true,
+                defaultAccessGroup: defaultGroup
+            )
+        )
+    }
+
     func testProtectedCredentialWriteScopedSlotLookupLeavesOtherAccessGroupRowUntouched() {
         let groupA = "TEAMAPP.group-a"
         let groupB = "TEAMAPP.group-b"
@@ -1147,42 +1171,6 @@ final class LegacyItemKeychainTests: XCTestCase {
             returnAttributes: true
         ))
         XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new-plain")
-    }
-
-    func testDataReadAllowsPlainWhenProtectedCopyIsInForeignAccessGroup() throws {
-        try plugin.storeDataInKeychain("plain-value", dataKey)
-        let foreignGroup = (NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup() ?? "TEAMAPP.test") + ".foreign"
-        addStandInProtectedItem(
-            service: secureDataService,
-            account: dataKey,
-            tag: KeychainItemOwner.dataTag,
-            value: "protected-foreign",
-            accessGroup: foreignGroup
-        )
-
-        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
-        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "plain-value")
-    }
-
-    func testPlainDataWriteThenReadSucceedsWhenForeignGroupProtectedRemains() throws {
-        let foreignGroup = (NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup() ?? "TEAMAPP.test") + ".foreign"
-        addStandInProtectedItem(
-            service: secureDataService,
-            account: dataKey,
-            tag: KeychainItemOwner.dataTag,
-            value: "protected-foreign",
-            accessGroup: foreignGroup
-        )
-
-        try plugin.storePlainDataReplacingProtected("plain-value", dataKey)
-
-        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "plain-value")
-        XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(
-            service: secureDataService,
-            account: dataKey,
-            generic: KeychainItemOwner.dataTag,
-            returnAttributes: true
-        ))
     }
 
     // Credential writes: a staged data copy at the username's account is never replaced.

@@ -813,11 +813,37 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func plainDataLegacyProtectedCheckScope(_ key: String) throws -> (group: String?, scoped: Bool) {
-        guard let row = try plainDataRowForUndo(key) else {
-            return (nil, false)
+        if let row = try plainDataRowForUndo(key) {
+            let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
+            return (group, group != nil)
         }
-        let group = row.accessGroup ?? Self.resolveDefaultProtectedCredentialAccessGroup()
-        return (group, group != nil)
+        if let defaultGroup = Self.resolveDefaultProtectedCredentialAccessGroup() {
+            return (defaultGroup, true)
+        }
+        return (nil, false)
+    }
+
+    /// Whether a protected data row in another access group should block plain reads for tests and policy checks.
+    internal static func plainDataProtectedAffectsPlainRead(
+        plainRowAccessGroup: String?,
+        plainRowPresent: Bool,
+        protectedCanonicalAccessGroup: String?,
+        protectedExists: Bool,
+        defaultAccessGroup: String?
+    ) -> Bool {
+        guard protectedExists else { return false }
+        let scopeGroup: String?
+        if plainRowPresent {
+            scopeGroup = plainRowAccessGroup ?? defaultAccessGroup
+        } else {
+            scopeGroup = defaultAccessGroup
+        }
+        guard let scopeGroup else { return false }
+        return KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: protectedCanonicalAccessGroup,
+            writeGroup: scopeGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
     }
 
     private func protectedDataPlainCleanupScope(_ key: String) throws -> PlainLegacyCleanupScope {
@@ -2203,12 +2229,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let intendedWriteGroup = plainWriteGroup ?? defaultAccessGroup
         let scopeWritesToGroup = intendedWriteGroup != nil
         let canonicalSlot = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: credentials.username, matchingAccessGroup: intendedWriteGroup),
+            slotAttributes(service: server, account: credentials.username),
             writeGroup: intendedWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
         let stagedSlot = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username, matchingAccessGroup: intendedWriteGroup),
+            slotAttributes(service: server, account: staged.username),
             writeGroup: intendedWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2241,11 +2267,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     return .added
                 } catch KeychainError.duplicateItem {
                     let slot = Self.slotLookupScopedToProtectedWriteGroup(
-                        self.slotAttributes(
-                            service: server,
-                            account: credentials.username,
-                            matchingAccessGroup: intendedWriteGroup
-                        ),
+                        self.slotAttributes(service: server, account: credentials.username),
                         writeGroup: intendedWriteGroup,
                         defaultAccessGroup: defaultAccessGroup
                     )
@@ -2387,7 +2409,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws -> Bool {
         let writeGroup = intendedWriteGroup ?? accessGroup
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username, matchingAccessGroup: writeGroup),
+            slotAttributes(service: server, account: staged.username),
             writeGroup: writeGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2416,6 +2438,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             )
             if existingPassword == staged.password {
                 return true
+            }
+            if existingPassword == nil,
+               try updateStagedProtectedCredentialPassword(
+                   service: server,
+                   account: staged.username,
+                   attributes: attributes,
+                   password: staged.password
+               ) {
+                return false
             }
             guard let existingPassword else {
                 throw KeychainError.duplicateItem
@@ -2460,7 +2491,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         defaultAccessGroup: String?
     ) throws -> Bool {
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: service, account: account, matchingAccessGroup: matchingWriteGroup),
+            slotAttributes(service: service, account: account),
             writeGroup: matchingWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2492,6 +2523,28 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw KeychainError.unhandledError(status: status)
         }
         return status == errSecSuccess
+    }
+
+    @discardableResult
+    private func updateStagedProtectedCredentialPassword(
+        service: String,
+        account: String,
+        attributes: [String: Any],
+        password: String
+    ) throws -> Bool {
+        guard let passwordData = password.data(using: .utf8) else {
+            return false
+        }
+        let query = KeychainItemOwner.deletionQuery(service: service, account: account, attributes: attributes)
+        let update: [String: Any] = [kSecValueData as String: passwordData]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            return false
+        }
+        guard status == errSecSuccess else {
+            throw KeychainError.unhandledError(status: status)
+        }
+        return true
     }
 
     private func protectedCredentialPassword(
