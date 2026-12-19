@@ -672,8 +672,7 @@ final class LegacyItemCleanup {
                     ) {
                         int ownerValue = (Integer) value;
                         boolean retainOwner =
-                            ownerValue == OWNER_DATA ||
-                            (ownerValue == OWNER_CREDENTIALS && retainedStorageKey.startsWith(DATA_KEY_PREFIX));
+                            ownerValue == OWNER_DATA || (ownerValue == OWNER_CREDENTIALS && retainedStorageKey.startsWith(DATA_KEY_PREFIX));
                         if (retainOwner) {
                             putRestoredValue(reapply, key, value);
                             continue;
