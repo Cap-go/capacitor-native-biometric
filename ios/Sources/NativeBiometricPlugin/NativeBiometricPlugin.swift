@@ -1284,7 +1284,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
         do {
             let logicalAccount = dataAccount(key)
-            var markerGroups = pendingPlainDataMarkerAccessGroups(forDataKey: key)
+            let markerGroups = try pendingPlainDataMarkerAccessGroups(forDataKey: key)
             try deleteDataFromKeychain(key)
             try deleteProtectedData(key, includingUntagged: true)
             try clearPendingPlainDataMarkers(logicalAccount, in: markerGroups)
