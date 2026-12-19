@@ -101,16 +101,30 @@ final class LegacyItemCleanup {
      * `data_accounts` when its `-password` sibling exists. In that case the entry is left alone.
      */
     static boolean isDataKeyAmbiguous(SharedPreferences prefs, String storageKey) {
+        if (!storageKey.startsWith(DATA_KEY_PREFIX)) {
+            return false;
+        }
         return hasCredentialSibling(prefs, storageKey);
     }
 
     /** Queues removal of the plain credential entries on an editor that also writes the protected entry. */
     static void removeCredentials(SharedPreferences prefs, SharedPreferences.Editor editor, String server) {
-        if (isCredentialServerAmbiguous(prefs, server)) {
+        if (isCredentialServerAmbiguous(server)) {
             return;
         }
-        editor.remove(credentialUsernameKey(server));
-        editor.remove(credentialPasswordKey(server));
+        maybeRemovePlainCredentialField(prefs, editor, credentialUsernameKey(server));
+        maybeRemovePlainCredentialField(prefs, editor, credentialPasswordKey(server));
+    }
+
+    private static void maybeRemovePlainCredentialField(SharedPreferences prefs, SharedPreferences.Editor editor, String fieldKey) {
+        if (!(prefs.getAll().get(fieldKey) instanceof String)) {
+            return;
+        }
+        Integer owner = recordedOwner(prefs.getAll(), fieldKey);
+        if (owner != null && owner != OWNER_CREDENTIALS) {
+            return;
+        }
+        editor.remove(fieldKey);
     }
 
     /** Queues removal of the plain data entry on an editor that also writes the protected entry. */
@@ -773,11 +787,11 @@ final class LegacyItemCleanup {
      */
     static boolean dropCredentialsIfProtected(SharedPreferences prefs, String server) {
         synchronized (commitLock(prefs)) {
-            if (isProtectedWritePending(server)) {
-                return false;
-            }
             if (isCredentialServerAmbiguous(prefs, server) || !hasProtected(prefs, server, OWNER_CREDENTIALS)) {
                 return false;
+            }
+            if (isProtectedWritePending(server)) {
+                return true;
             }
             SharedPreferences.Editor editor = prefs.edit();
             removeCredentials(prefs, editor, server);
@@ -796,11 +810,11 @@ final class LegacyItemCleanup {
      */
     static boolean dropDataIfProtected(SharedPreferences prefs, String storageKey) {
         synchronized (commitLock(prefs)) {
-            if (isProtectedWritePending(storageKey)) {
-                return false;
-            }
             if (!hasProtected(prefs, storageKey, OWNER_DATA)) {
                 return false;
+            }
+            if (isProtectedWritePending(storageKey)) {
+                return true;
             }
             SharedPreferences.Editor editor = prefs.edit();
             removeData(prefs, editor, storageKey);

@@ -951,7 +951,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     if let deleteProtected {
                         try deleteProtected()
                     } else {
-                        try self.deleteProtectedData(key, includingUntagged: true)
+                        try self.deleteProtectedDataReplacingWithPlainWrite(key)
                     }
                     do {
                         if let plainDataMarkerClearAfterReplacement {
@@ -1304,6 +1304,29 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return false
         }
         return canonical.status == errSecItemNotFound || canonical.status == errSecSuccess
+    }
+
+    /// Removes data-tagged protected copies for a plain write. Untagged legacy data without credential eligibility is
+    /// removed. Ambiguous untagged protected items (passcode accessibility, no owner tag) are kept.
+    private func deleteProtectedDataReplacingWithPlainWrite(_ key: String) throws {
+        var removed = false
+        do {
+            removed = try deleteTaggedProtectedDataItem(account: dataAccount(key), tag: KeychainItemOwner.dataTag)
+            let slot = dataAccount(key)
+            let lookup = slotAttributes(service: secureDataService, account: slot)
+            if lookup.status == errSecSuccess, let attributes = lookup.attributes {
+                if !KeychainItemOwner.isOwnerTagged(attributes: attributes),
+                   !KeychainItemOwner.isEligibleCredentialItem(attributes: attributes) {
+                    removed = try deleteProtectedDataItem(account: slot, failIfKept: false) || removed
+                }
+            }
+            for stagedAccount in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
+                let stagedRemoved = try deleteTaggedProtectedDataItem(account: stagedAccount, tag: KeychainItemOwner.stagedDataTag)
+                removed = removed || stagedRemoved
+            }
+        } catch {
+            throw removed ? LegacyItemMigration.PartialCleanup(underlying: error) : error
+        }
     }
 
     /// Removes the protected data item of a key, and its staged copy. Only items positively written as data are

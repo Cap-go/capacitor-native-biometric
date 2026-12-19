@@ -59,6 +59,8 @@ public class AuthActivity extends AppCompatActivity {
     /** True once the new ciphertext is on the in-memory preferences editor; keeps the replacement key if disk commit fails. */
     private boolean credentialCiphertextInstalledInPreferences;
     private String credentialEncryptIntendedCiphertext;
+    private String credentialRegenerationStagedAlias;
+    private String credentialRegenerationRetireAlias;
     private int maxAttempts;
     private int counter = 0;
     private int authValidityDuration;
@@ -408,8 +410,8 @@ public class AuthActivity extends AppCompatActivity {
      * Deletes the Keystore key of a protected entry. Plain credentials of a server named like the alias use the same
      * alias, so the key is never deleted or regenerated while they exist: the write fails instead, and their key stays.
      */
-    private void deleteCredentialKey(KeyStore ks, String server) throws GeneralSecurityException {
-        String alias = SECURE_KEY_PREFIX + server;
+    private void deleteCredentialKeyAtAlias(KeyStore ks, String alias, String serverForPlainCredentialCheck)
+        throws GeneralSecurityException {
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
         if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias)) {
             throw new GeneralSecurityException("The Keystore key is used by stored credentials of another server");
@@ -419,15 +421,34 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
+    private void deleteCredentialKey(KeyStore ks, String server) throws GeneralSecurityException {
+        deleteCredentialKeyAtAlias(ks, CredentialKeyRegeneration.canonicalAlias(server), server);
+    }
+
+    private String resolveCredentialKeyAlias(KeyStore ks, String server) throws GeneralSecurityException {
+        if (credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null) {
+            return credentialRegenerationStagedAlias;
+        }
+        String canonical = CredentialKeyRegeneration.canonicalAlias(server);
+        String staged = CredentialKeyRegeneration.stagedAlias(server);
+        if (ks.containsAlias(canonical)) {
+            return canonical;
+        }
+        if (ks.containsAlias(staged)) {
+            return staged;
+        }
+        return canonical;
+    }
+
     private SecretKey getOrCreateCredentialKey(String server, int accessControl) throws GeneralSecurityException, IOException {
         return getOrCreateCredentialKey(server, accessControl, 0);
     }
 
     private SecretKey getOrCreateCredentialKey(String server, int accessControl, int authValidityDuration)
         throws GeneralSecurityException, IOException {
-        String alias = SECURE_KEY_PREFIX + server;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
+        String alias = resolveCredentialKeyAlias(ks, server);
 
         if (ks.containsAlias(alias)) {
             int storedScheme = getStoredCredentialAuthScheme(server);
@@ -602,9 +623,15 @@ public class AuthActivity extends AppCompatActivity {
         }
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        deleteCredentialKey(ks, server);
+        String activeAlias = resolveCredentialKeyAlias(ks, server);
+        String destinationAlias = CredentialKeyRegeneration.rotationDestinationForActiveAlias(activeAlias, server);
+        credentialRegenerationRetireAlias = activeAlias;
+        credentialRegenerationStagedAlias = destinationAlias;
+        if (ks.containsAlias(destinationAlias)) {
+            ks.deleteEntry(destinationAlias);
+        }
         credentialKeyGenerated = true;
-        createNewCredentialKey(server, accessControl, authValidityDuration);
+        createNewCredentialKeyForAlias(destinationAlias, server, accessControl, authValidityDuration);
         credentialKeyRegeneratedForEncrypt = true;
     }
 
@@ -624,7 +651,8 @@ public class AuthActivity extends AppCompatActivity {
                 // (key created with time-based auth on older Android).
                 KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
                 ks.load(null);
-                deleteCredentialKey(ks, server);
+                String failedAlias = resolveCredentialKeyAlias(ks, server);
+                deleteCredentialKeyAtAlias(ks, failedAlias, server);
                 key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
                 cipher.init(Cipher.ENCRYPT_MODE, key);
             }
@@ -637,7 +665,16 @@ public class AuthActivity extends AppCompatActivity {
 
     private SecretKey createNewCredentialKey(String server, int accessControl, int authValidityDuration)
         throws GeneralSecurityException, IOException {
-        String alias = SECURE_KEY_PREFIX + server;
+        return createNewCredentialKeyForAlias(
+            CredentialKeyRegeneration.canonicalAlias(server),
+            server,
+            accessControl,
+            authValidityDuration
+        );
+    }
+
+    private SecretKey createNewCredentialKeyForAlias(String alias, String server, int accessControl, int authValidityDuration)
+        throws GeneralSecurityException, IOException {
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         SecretKey key;
@@ -671,12 +708,26 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private SecretKey requireCredentialKeyAfterRegeneration(KeyStore ks, String server) throws GeneralSecurityException {
-        String alias = SECURE_KEY_PREFIX + server;
+        String alias = resolveCredentialKeyAlias(ks, server);
         SecretKey key = (SecretKey) ks.getKey(alias, null);
         if (key == null) {
             throw new GeneralSecurityException("Credential key missing after regeneration");
         }
         return key;
+    }
+
+    private void finishCredentialKeyRotationAfterSuccessfulEncrypt(String server) throws GeneralSecurityException, IOException {
+        if (!credentialKeyRegeneratedForEncrypt || credentialRegenerationStagedAlias == null) {
+            return;
+        }
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        String retireAlias = credentialRegenerationRetireAlias;
+        if (retireAlias != null && !retireAlias.equals(credentialRegenerationStagedAlias) && ks.containsAlias(retireAlias)) {
+            deleteCredentialKeyAtAlias(ks, retireAlias, server);
+        }
+        credentialRegenerationStagedAlias = null;
+        credentialRegenerationRetireAlias = null;
     }
 
     private void restoreCredentialKeyAfterFailedRegeneration(String server) {
@@ -688,8 +739,17 @@ public class AuthActivity extends AppCompatActivity {
             return;
         }
         try {
-            if (
-                credentialKeyRegeneratedForEncrypt &&
+            if (credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null) {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                if (ks.containsAlias(credentialRegenerationStagedAlias)) {
+                    try {
+                        ks.deleteEntry(credentialRegenerationStagedAlias);
+                    } catch (KeyStoreException ignored) {
+                        // Best effort only.
+                    }
+                }
+            } else if (
                 shouldDeleteReplacementCredentialKeyOnRestore(
                     credentialEncryptPersisted,
                     credentialCiphertextInstalledInPreferences,
@@ -720,6 +780,8 @@ public class AuthActivity extends AppCompatActivity {
             credentialRegenerationBackup = null;
             credentialCiphertextInstalledInPreferences = false;
             credentialEncryptIntendedCiphertext = null;
+            credentialRegenerationStagedAlias = null;
+            credentialRegenerationRetireAlias = null;
         }
     }
 
@@ -867,6 +929,15 @@ public class AuthActivity extends AppCompatActivity {
     private void encryptAndStoreCredentials(Cipher cipher) {
         try {
             String server = getIntent().getStringExtra("server");
+            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            if (
+                "setSecureData".equals(mode) &&
+                shouldPersistSymmetricFormatMarker(mode, authValidityDuration, prefs, server) &&
+                !symmetricFormatMetadataSlotAvailable(prefs, server)
+            ) {
+                finishActivity("error", 0, "Storage key conflicts with an existing protected entry");
+                return;
+            }
             byte[] plaintext;
             if ("setSecureData".equals(mode)) {
                 String value = getIntent().getStringExtra("value");
@@ -890,7 +961,6 @@ public class AuthActivity extends AppCompatActivity {
             String encoded = Base64.encodeToString(combined, Base64.DEFAULT);
             credentialEncryptIntendedCiphertext = encoded;
 
-            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
             java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
             LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
             editor.putString("secure_" + server, encoded);
@@ -899,12 +969,10 @@ public class AuthActivity extends AppCompatActivity {
             } else {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
             }
-            if (credentialKeyGenerated || credentialKeyRegeneratedForEncrypt) {
-                int accessControl = getIntent().getIntExtra("accessControl", 2);
-                stageCredentialKeyMetadata(editor, server, accessControl, authValidityDuration);
-                if (shouldPersistSymmetricFormatMarker(mode, authValidityDuration, prefs, server)) {
-                    editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(server), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
-                }
+            final boolean recordCredentialKeyMetadata = credentialKeyGenerated || credentialKeyRegeneratedForEncrypt;
+            final int accessControlForMetadata = getIntent().getIntExtra("accessControl", 2);
+            if (recordCredentialKeyMetadata) {
+                stageCredentialKeyMetadata(editor, server, accessControlForMetadata, authValidityDuration);
             }
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
@@ -925,10 +993,14 @@ public class AuthActivity extends AppCompatActivity {
                     } else {
                         LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, server);
                     }
+                    if (recordCredentialKeyMetadata && shouldPersistSymmetricFormatMarker(mode, authValidityDuration, prefsArg, server)) {
+                        plainEditor.putInt(AsymmetricSecureDataHelper.secureFormatKey(server), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
+                    }
                 },
                 server
             );
 
+            finishCredentialKeyRotationAfterSuccessfulEncrypt(server);
             credentialEncryptPersisted = true;
             credentialCiphertextInstalledInPreferences = false;
             credentialKeyRegenerationPrepared = false;
@@ -984,7 +1056,7 @@ public class AuthActivity extends AppCompatActivity {
      */
     private boolean credentialKeyNeedsRegenerationForEncrypt(String server, int accessControl, int authValidityDuration, KeyStore ks)
         throws GeneralSecurityException, IOException {
-        String alias = SECURE_KEY_PREFIX + server;
+        String alias = resolveCredentialKeyAlias(ks, server);
         if (!ks.containsAlias(alias)) {
             return false;
         }

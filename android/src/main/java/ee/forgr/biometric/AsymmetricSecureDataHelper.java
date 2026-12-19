@@ -151,9 +151,7 @@ final class AsymmetricSecureDataHelper {
     ) throws GeneralSecurityException {
         String activeAlias = resolveAsymmetricAlias(context, storageKey);
         if (requiresAsymmetricAccessControlRotation(prefs, storageKey, accessControl) && activeAliasExists) {
-            String canonical = asymmetricAlias(storageKey);
-            String staged = stagedAsymmetricAlias(storageKey);
-            String destinationAlias = canonical.equals(activeAlias) ? staged : canonical;
+            String destinationAlias = pickAsymmetricRotationDestination(prefs, storageKey, activeAlias);
             return new AccessControlRotationPlan(true, activeAlias, destinationAlias);
         }
         return new AccessControlRotationPlan(false, activeAlias, null);
@@ -199,8 +197,38 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
+    static String pickAsymmetricRotationDestination(SharedPreferences prefs, String storageKey, String activeAlias)
+        throws GeneralSecurityException {
+        java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
+        String canonical = asymmetricAlias(storageKey);
+        String staged = stagedAsymmetricAlias(storageKey);
+        if (canonical.equals(activeAlias)) {
+            candidates.add(staged);
+        } else {
+            candidates.add(canonical);
+        }
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            candidates.add(ASYMMETRIC_ROTATION_KEY_PREFIX + storageKey + "_" + suffix);
+        }
+        for (String candidate : candidates) {
+            if (!LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
+                return candidate;
+            }
+        }
+        throw new GeneralSecurityException("Cannot rotate asymmetric key while plain credentials reserve every staging alias");
+    }
+
+    static void refuseStorageKeyCollidingWithCredentialFormatSlot(SharedPreferences prefs, String storageKey)
+        throws GeneralSecurityException {
+        if (prefs.getAll().get(secureFormatKey(storageKey)) instanceof String) {
+            throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+        }
+    }
+
     static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
         throws GeneralSecurityException, IOException {
+        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
         byte[] aesKey = new byte[AES_KEY_SIZE_BYTES];
         new SecureRandom().nextBytes(aesKey);
 
@@ -377,7 +405,6 @@ final class AsymmetricSecureDataHelper {
         );
         if (rotationPlan.rotate) {
             String destinationAlias = rotationPlan.stagedAlias;
-            refuseRotationDestinationReservedByPlainCredentials(prefs, destinationAlias);
             boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && accessControl == 1;
             boolean created = false;
             if (ks.containsAlias(destinationAlias)) {

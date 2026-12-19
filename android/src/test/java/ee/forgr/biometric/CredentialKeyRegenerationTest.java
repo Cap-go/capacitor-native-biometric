@@ -1,5 +1,6 @@
 package ee.forgr.biometric;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -22,5 +23,14 @@ public class CredentialKeyRegenerationTest {
     @Test
     public void ignoresRequestedZeroAccessControl() {
         assertFalse(CredentialKeyRegeneration.needsRegenerationForExistingAlias(0, 0, 2, 0));
+    }
+
+    @Test
+    public void rotationDestination_alternatesBetweenCanonicalAndStaged() {
+        String server = "example.com";
+        String canonical = CredentialKeyRegeneration.canonicalAlias(server);
+        String staged = CredentialKeyRegeneration.stagedAlias(server);
+        assertEquals(staged, CredentialKeyRegeneration.rotationDestinationForActiveAlias(canonical, server));
+        assertEquals(canonical, CredentialKeyRegeneration.rotationDestinationForActiveAlias(staged, server));
     }
 }

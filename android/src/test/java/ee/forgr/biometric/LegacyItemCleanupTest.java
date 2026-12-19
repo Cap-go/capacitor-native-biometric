@@ -254,6 +254,25 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void dataPrefixedCredentialServer_retiresPlainPairDespitePlainDataAtServerSlot() {
+        prefs
+            .edit()
+            .putString("data_token", "plain-data")
+            .putString("data_token-username", "u")
+            .putString("data_token-password", "p")
+            .commit();
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_token");
+        editor.commit();
+        assertNull(prefs.getString("data_token-username", null));
+        assertNull(prefs.getString("data_token-password", null));
+        assertEquals("plain-data", prefs.getString("data_token", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_token", null));
+    }
+
+    @Test
     public void read_ignoresPlainCredentialsOfSecurePrefixedServer() {
         prefs
             .edit()
@@ -1213,7 +1232,7 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void dropCredentialsIfProtected_skipsWhileProtectedWritePending() {
+    public void dropCredentialsIfProtected_suppressesPlainReadWhileProtectedWritePending() {
         prefs
             .edit()
             .putString("secure_example.com", "cipher")
@@ -1223,10 +1242,27 @@ public class LegacyItemCleanupTest {
             .commit();
         LegacyItemCleanup.beginProtectedWrite("example.com");
         try {
-            assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+            assertTrue(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
             assertEquals("u", prefs.getString("example.com-username", null));
         } finally {
             LegacyItemCleanup.endProtectedWrite("example.com");
+        }
+    }
+
+    @Test
+    public void dropDataIfProtected_suppressesPlainReadWhileProtectedWritePending() {
+        prefs
+            .edit()
+            .putString("data_token", "plain")
+            .putString("secure_data_token", "cipher")
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        LegacyItemCleanup.beginProtectedWrite("data_token");
+        try {
+            assertTrue(LegacyItemCleanup.dropDataIfProtected(prefs, "data_token"));
+            assertEquals("plain", prefs.getString("data_token", null));
+        } finally {
+            LegacyItemCleanup.endProtectedWrite("data_token");
         }
     }
 

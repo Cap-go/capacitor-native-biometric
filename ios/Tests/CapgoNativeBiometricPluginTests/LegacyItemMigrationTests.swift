@@ -1003,6 +1003,19 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
     }
 
+    func testPlainDataWriteKeepsAmbiguousUntaggedLegacyProtectedCredentialAtDataSlot() throws {
+        addLegacyUntaggedProtectedCredential(service: secureDataService, account: dataKey, value: "credential-pw")
+
+        try plugin.storePlainDataReplacingProtected("new-plain", dataKey)
+
+        XCTAssertTrue(KeychainExistenceCheck.protectedItemExists(
+            service: secureDataService,
+            account: dataKey,
+            returnAttributes: true
+        ))
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new-plain")
+    }
+
     // Credential writes: a staged data copy at the username's account is never replaced.
 
     func testCredentialWriteKeepsAStagedDataCopyAtTheUsernameAccount() {

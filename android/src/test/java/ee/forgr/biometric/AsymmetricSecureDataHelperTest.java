@@ -178,6 +178,27 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void pickAsymmetricRotationDestination_skipsAliasReservedByPlainCredentials() throws GeneralSecurityException {
+        String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        prefs.edit().putString(LegacyItemCleanup.credentialUsernameKey(staged), "u").commit();
+        String picked = AsymmetricSecureDataHelper.pickAsymmetricRotationDestination(prefs, STORAGE_KEY, canonical);
+        assertNotEquals(staged, picked);
+        assertFalse(LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, picked));
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithCredentialFormatSlot_rejectsOccupiedFormatPref() throws GeneralSecurityException {
+        prefs.edit().putString(AsymmetricSecureDataHelper.secureFormatKey(STORAGE_KEY), "credential-cipher").commit();
+        try {
+            AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, STORAGE_KEY);
+            fail("Expected collision rejection");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
+    }
+
+    @Test
     public void abortPendingRotation_onlyWhenStagedAliasWasCreatedThisOperation() {
         AsymmetricSecureDataHelper.EncryptResult skipAbort = new AsymmetricSecureDataHelper.EncryptResult(
             "cipher",
