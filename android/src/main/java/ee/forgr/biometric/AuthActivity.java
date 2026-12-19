@@ -624,10 +624,14 @@ public class AuthActivity extends AppCompatActivity {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         String activeAlias = resolveCredentialKeyAlias(ks, server);
-        String destinationAlias = CredentialKeyRegeneration.rotationDestinationForActiveAlias(activeAlias, server);
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        String destinationAlias = CredentialKeyRegeneration.pickRotationDestination(prefs, server, activeAlias);
         credentialRegenerationRetireAlias = activeAlias;
         credentialRegenerationStagedAlias = destinationAlias;
         if (ks.containsAlias(destinationAlias)) {
+            if (CredentialKeyRegeneration.isCanonicalAliasOfOtherProtectedServer(prefs, destinationAlias, server)) {
+                throw new GeneralSecurityException("Credential key rotation destination belongs to another server");
+            }
             ks.deleteEntry(destinationAlias);
         }
         credentialKeyGenerated = true;
@@ -723,7 +727,13 @@ public class AuthActivity extends AppCompatActivity {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         String retireAlias = credentialRegenerationRetireAlias;
-        if (retireAlias != null && !retireAlias.equals(credentialRegenerationStagedAlias) && ks.containsAlias(retireAlias)) {
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        if (
+            retireAlias != null &&
+            !retireAlias.equals(credentialRegenerationStagedAlias) &&
+            ks.containsAlias(retireAlias) &&
+            mayDeleteCredentialKeystoreAliasForRotation(prefs, retireAlias, server)
+        ) {
             deleteCredentialKeyAtAlias(ks, retireAlias, server);
         }
         credentialRegenerationStagedAlias = null;
@@ -769,7 +779,13 @@ public class AuthActivity extends AppCompatActivity {
                 credentialRegenerationBackup.canRestorePreferences(prefs, server)
             ) {
                 credentialRegenerationBackup.restorePreferences(prefs, server);
-                createNewCredentialKey(server, credentialRegenerationBackup.accessControl, credentialRegenerationBackup.validityDuration);
+                if (shouldRegenerateCanonicalKeyAfterFailedRotationRestore(credentialRegenerationStagedAlias)) {
+                    createNewCredentialKey(
+                        server,
+                        credentialRegenerationBackup.accessControl,
+                        credentialRegenerationBackup.validityDuration
+                    );
+                }
             }
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort recovery only.
@@ -783,6 +799,16 @@ public class AuthActivity extends AppCompatActivity {
             credentialRegenerationStagedAlias = null;
             credentialRegenerationRetireAlias = null;
         }
+    }
+
+    /** Package-visible for unit tests. */
+    static boolean shouldRegenerateCanonicalKeyAfterFailedRotationRestore(String stagedRotationAlias) {
+        return stagedRotationAlias == null;
+    }
+
+    /** Package-visible for unit tests. */
+    static boolean mayDeleteCredentialKeystoreAliasForRotation(SharedPreferences prefs, String alias, String server) {
+        return !CredentialKeyRegeneration.isCanonicalAliasOfOtherProtectedServer(prefs, alias, server);
     }
 
     /** Package-visible for unit tests. */

@@ -1,10 +1,13 @@
 package ee.forgr.biometric;
 
+import android.content.SharedPreferences;
+import java.security.GeneralSecurityException;
+
 /** Decides when an existing credential Keystore key must be replaced before encrypting. */
 final class CredentialKeyRegeneration {
 
     private static final String SECURE_KEY_PREFIX = "NativeBiometricSecure_";
-    private static final String ROTATION_KEY_INFIX = "Rotation_";
+    static final String CREDENTIAL_ROTATION_PREFIX = "NativeBiometricCredentialRotation_";
 
     private CredentialKeyRegeneration() {}
 
@@ -13,13 +16,49 @@ final class CredentialKeyRegeneration {
     }
 
     static String stagedAlias(String server) {
-        return SECURE_KEY_PREFIX + ROTATION_KEY_INFIX + server;
+        return CREDENTIAL_ROTATION_PREFIX + server;
     }
 
     static String rotationDestinationForActiveAlias(String activeAlias, String server) {
         String canonical = canonicalAlias(server);
         String staged = stagedAlias(server);
         return canonical.equals(activeAlias) ? staged : canonical;
+    }
+
+    static String pickRotationDestination(SharedPreferences prefs, String server, String activeAlias) throws GeneralSecurityException {
+        java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
+        candidates.add(rotationDestinationForActiveAlias(activeAlias, server));
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            candidates.add(CREDENTIAL_ROTATION_PREFIX + server + "_" + suffix);
+        }
+        for (String candidate : candidates) {
+            if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
+                continue;
+            }
+            if (isCanonicalAliasOfOtherProtectedServer(prefs, candidate, server)) {
+                continue;
+            }
+            return candidate;
+        }
+        throw new GeneralSecurityException("Cannot stage credential key rotation");
+    }
+
+    static boolean isCanonicalAliasOfOtherProtectedServer(SharedPreferences prefs, String alias, String thisServer) {
+        java.util.Map<String, ?> all = prefs.getAll();
+        for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
+            String name = entry.getKey();
+            if (!name.startsWith("secure_") || !(entry.getValue() instanceof String)) {
+                continue;
+            }
+            String otherServer = name.substring("secure_".length());
+            if (otherServer.equals(thisServer)) {
+                continue;
+            }
+            if (canonicalAlias(otherServer).equals(alias)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean needsRegenerationForExistingAlias(
