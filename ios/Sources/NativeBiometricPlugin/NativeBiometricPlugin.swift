@@ -206,7 +206,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedCredentialsReplacingExisting(credentials, server, accessControl)
-                try clearAllPendingPlainCredentialsMarkers(forServer: server)
                 call.resolve()
             } catch {
                 call.reject(error.localizedDescription)
@@ -1114,7 +1113,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedDataReplacingExisting(value, key, accessControl)
-                try clearAllPendingPlainDataMarkers(forLogicalAccount: dataAccount(key), dataKey: key)
                 call.resolve()
             } catch {
                 call.reject(error.localizedDescription)
@@ -1285,9 +1283,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         do {
+            let logicalAccount = dataAccount(key)
+            var markerGroups = pendingPlainDataMarkerAccessGroups(forDataKey: key)
             try deleteDataFromKeychain(key)
             try deleteProtectedData(key, includingUntagged: true)
-            try clearAllPendingPlainDataMarkers(forLogicalAccount: dataAccount(key), dataKey: key)
+            try clearPendingPlainDataMarkers(logicalAccount, in: markerGroups)
             call.resolve()
         } catch {
             call.reject(error.localizedDescription)
@@ -1965,6 +1965,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     accessGroup: protectedWriteAccessGroup
                 )
             }
+        )
+        let logicalAccount = dataAccount(key)
+        try clearPendingPlainDataMarkersAfterProtectedWrite(
+            logicalAccount: logicalAccount,
+            protectedWriteAccessGroup: protectedWriteAccessGroup,
+            plainWriteAccessGroup: plainWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
         )
     }
 
@@ -2711,6 +2718,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             }
         )
+        try clearPendingPlainCredentialsMarkersAfterProtectedWrite(
+            server: server,
+            protectedWriteAccessGroup: protectedWriteAccessGroup,
+            plainWriteAccessGroup: plainWriteGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
     }
 
     /// Stores a staged credential copy, or overwrites an owned staged copy left from an interrupted earlier write.
@@ -3347,6 +3360,86 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func pendingPlainCredentialMarkerAccessGroups(
+        protectedWriteAccessGroup: String?,
+        plainWriteAccessGroup: String?,
+        defaultAccessGroup: String?
+    ) -> Set<String> {
+        var groups = Set<String>()
+        if let protectedWriteAccessGroup {
+            groups.insert(protectedWriteAccessGroup)
+        }
+        if let plainWriteAccessGroup {
+            groups.insert(plainWriteAccessGroup)
+        }
+        if let defaultAccessGroup {
+            groups.insert(defaultAccessGroup)
+        }
+        return groups
+    }
+
+    private func clearPendingPlainCredentialsMarkersAfterProtectedWrite(
+        server: String,
+        protectedWriteAccessGroup: String?,
+        plainWriteAccessGroup: String?,
+        defaultAccessGroup: String?
+    ) throws {
+        let groups = pendingPlainCredentialMarkerAccessGroups(
+            protectedWriteAccessGroup: protectedWriteAccessGroup,
+            plainWriteAccessGroup: plainWriteAccessGroup,
+            defaultAccessGroup: defaultAccessGroup
+        )
+        for group in groups {
+            try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: group)
+        }
+        if groups.isEmpty {
+            try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: nil)
+        }
+    }
+
+    private func pendingPlainDataMarkerAccessGroups(forDataKey dataKey: String) throws -> Set<String> {
+        var groups = pendingPlainCredentialMarkerAccessGroups(
+            protectedWriteAccessGroup: nil,
+            plainWriteAccessGroup: try plainDataRowForUndo(dataKey)?.accessGroup,
+            defaultAccessGroup: Self.resolveDefaultProtectedCredentialAccessGroup()
+        )
+        if let protectedGroup = try protectedDataRowAccessGroup(forKey: dataKey) {
+            groups.insert(protectedGroup)
+        }
+        return groups
+    }
+
+    private func protectedDataRowAccessGroup(forKey key: String) throws -> String? {
+        let account = dataAccount(key)
+        let lookup = slotAttributes(service: secureDataService, account: account, matchingAccessGroup: nil)
+        return lookup.attributes?[kSecAttrAccessGroup as String] as? String
+    }
+
+    private func clearPendingPlainDataMarkersAfterProtectedWrite(
+        logicalAccount: String,
+        protectedWriteAccessGroup: String?,
+        plainWriteAccessGroup: String?,
+        defaultAccessGroup: String?
+    ) throws {
+        try clearPendingPlainDataMarkers(
+            logicalAccount,
+            in: pendingPlainCredentialMarkerAccessGroups(
+                protectedWriteAccessGroup: protectedWriteAccessGroup,
+                plainWriteAccessGroup: plainWriteAccessGroup,
+                defaultAccessGroup: defaultAccessGroup
+            )
+        )
+    }
+
+    private func clearPendingPlainDataMarkers(_ logicalAccount: String, in groups: Set<String>) throws {
+        for group in groups {
+            try clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: group)
+        }
+        if groups.isEmpty {
+            try clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: nil)
+        }
+    }
+
     private func clearAllPendingPlainCredentialsMarkers(forServer server: String) throws {
         var groups = Set<String>()
         if let defaultGroup = Self.resolveDefaultProtectedCredentialAccessGroup() {
@@ -3359,20 +3452,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: group)
         }
         try clearPendingPlainCredentialsMarkerAfterReplacement(server, accessGroup: nil)
-    }
-
-    private func clearAllPendingPlainDataMarkers(forLogicalAccount logicalAccount: String, dataKey: String) throws {
-        var groups = Set<String>()
-        if let defaultGroup = Self.resolveDefaultProtectedCredentialAccessGroup() {
-            groups.insert(defaultGroup)
-        }
-        if let rowGroup = try plainDataRowForUndo(dataKey)?.accessGroup {
-            groups.insert(rowGroup)
-        }
-        for group in groups {
-            try clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: group)
-        }
-        try clearPendingPlainDataMarkerAfterReplacement(logicalAccount, accessGroup: nil)
     }
 
     // Delete user Credentials from Keychain
