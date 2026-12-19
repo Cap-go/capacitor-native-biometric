@@ -415,6 +415,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         )
     }
 
+    private func resolvedProtectedCredentialWriteAccessGroup(canonicalSlot: (status: OSStatus, attributes: [String: Any]?)) -> String? {
+        if canonicalSlot.status == errSecSuccess,
+           let group = canonicalSlot.attributes?[kSecAttrAccessGroup as String] as? String {
+            return group
+        }
+        return Self.defaultProtectedCredentialAccessGroup
+    }
+
     private func internetPasswordUnscopedSearchQuery(
         server: String,
         account: String? = nil,
@@ -1674,8 +1682,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     ) throws {
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let canonicalSlot = slotAttributes(service: server, account: credentials.username)
-        let protectedWriteAccessGroup = canonicalSlot.attributes?[kSecAttrAccessGroup as String] as? String
-        let scopeSuperseded = Self.defaultProtectedCredentialAccessGroup != nil || protectedWriteAccessGroup != nil
+        let protectedWriteAccessGroup = resolvedProtectedCredentialWriteAccessGroup(canonicalSlot: canonicalSlot)
+        let scopeSuperseded = protectedWriteAccessGroup != nil
         let removeOtherAccount = deleteOtherAccount ?? { account in
             let attributes = try self.protectedCredentialItemAttributes(
                 service: server,
@@ -1869,8 +1877,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// A plain write replaces any earlier protected item for the same server in the plain row access group, so the
     /// latest write is the one that is read.
     func removeProtectedCredentialsReplacedByPlainWrite(_ server: String, matchingAccessGroup accessGroup: String? = nil) throws {
-        let scope = Self.defaultProtectedCredentialAccessGroup != nil || accessGroup != nil
-        try deleteProtectedCredentials(server, matchingAccessGroup: accessGroup, scopedToAccessGroup: scope)
+        let writeGroup = accessGroup ?? Self.defaultProtectedCredentialAccessGroup
+        try deleteProtectedCredentials(
+            server,
+            matchingAccessGroup: writeGroup,
+            scopedToAccessGroup: writeGroup != nil
+        )
     }
 
     /// Implicit cleanups call this without includeAmbiguous, so under a data service name they only remove items tagged
@@ -1903,12 +1915,21 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             return
         }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: server]
-
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError.unhandledError(status: status)
+        var removed = false
+        let items = try protectedCredentialItems(
+            server,
+            includeAmbiguous: includeAmbiguous,
+            matchingAccessGroup: accessGroup,
+            scopedToAccessGroup: scopedToAccessGroup
+        )
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String else { continue }
+            do {
+                let deleted = try deleteProtectedCredentialItem(service: server, account: account, attributes: item)
+                removed = removed || deleted
+            } catch {
+                throw removed ? LegacyItemMigration.PartialCleanup(underlying: error) : error
+            }
         }
     }
 

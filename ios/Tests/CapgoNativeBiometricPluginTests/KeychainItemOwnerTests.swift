@@ -905,5 +905,8 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
         XCTAssertFalse(KeychainItemOwner.protectedCredentialAccessGroupMatches(
             itemGroup: "TEAMAPP.shared", writeGroup: "TEAMAPP.other", defaultAccessGroup: defaultGroup
         ))
+        XCTAssertTrue(KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: nil, writeGroup: defaultGroup, defaultAccessGroup: defaultGroup
+        ))
     }
 }

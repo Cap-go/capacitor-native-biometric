@@ -21,7 +21,9 @@ enum KeychainItemOwner {
         defaultAccessGroup: String?
     ) -> Bool {
         if let writeGroup {
-            return itemGroup == writeGroup
+            if itemGroup == writeGroup { return true }
+            if itemGroup == nil, let defaultAccessGroup, writeGroup == defaultAccessGroup { return true }
+            return false
         }
         guard let itemGroup else { return true }
         guard let defaultAccessGroup else { return true }
