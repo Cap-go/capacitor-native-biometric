@@ -655,15 +655,31 @@ final class LegacyItemCleanup {
             restoreFailedEdit(prefs, editor.mutatedKeys(), before, after, intended);
             Object retainedPayload = payloadKey == null ? null : intended.get(payloadKey);
             boolean retainPayload = retainedPayload instanceof String;
+            String retainedStorageKey = protectedStorageKey;
+            if (retainedStorageKey == null && payloadKey != null && payloadKey.startsWith(SECURE_PREFIX)) {
+                retainedStorageKey = payloadKey.substring(SECURE_PREFIX.length());
+            }
             SharedPreferences.Editor reapply = prefs.edit();
             for (String key : editor.mutatedKeys()) {
                 if (key.startsWith(OWNER_PREFIX) && key.endsWith(OWNER_SUFFIX)) {
                     Object value = intended.get(key);
-                    if (retainPayload && value instanceof Integer && (Integer) value == OWNER_DATA) {
-                        putRestoredValue(reapply, key, value);
-                    } else {
-                        reapply.remove(key);
+                    String ownerStorageKey = key.substring(OWNER_PREFIX.length(), key.length() - OWNER_SUFFIX.length());
+                    if (
+                        retainPayload &&
+                        retainedStorageKey != null &&
+                        retainedStorageKey.equals(ownerStorageKey) &&
+                        value instanceof Integer
+                    ) {
+                        int ownerValue = (Integer) value;
+                        boolean retainOwner =
+                            ownerValue == OWNER_DATA ||
+                            (ownerValue == OWNER_CREDENTIALS && retainedStorageKey.startsWith(DATA_KEY_PREFIX));
+                        if (retainOwner) {
+                            putRestoredValue(reapply, key, value);
+                            continue;
+                        }
                     }
+                    reapply.remove(key);
                     continue;
                 }
                 Object value = intended.get(key);

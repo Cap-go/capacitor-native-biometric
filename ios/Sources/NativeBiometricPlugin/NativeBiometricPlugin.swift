@@ -951,7 +951,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     if let deleteProtected {
                         try deleteProtected()
                     } else {
-                        try self.deleteProtectedData(key)
+                        try self.deleteProtectedData(key, includingUntagged: true)
                     }
                     do {
                         if let plainDataMarkerClearAfterReplacement {

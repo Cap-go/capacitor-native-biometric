@@ -993,6 +993,16 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new")
     }
 
+    func testPlainDataWriteReplacesUntaggedLegacyProtectedCopy() throws {
+        addStandInProtectedItem(service: secureDataService, account: dataKey)
+
+        try plugin.storePlainDataReplacingProtected("new", dataKey)
+
+        XCTAssertFalse(plugin.checkOwnedProtectedDataExist(dataKey))
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "new")
+        XCTAssertFalse(try plugin.removeLegacyDataIfProtected(dataKey))
+    }
+
     // Credential writes: a staged data copy at the username's account is never replaced.
 
     func testCredentialWriteKeepsAStagedDataCopyAtTheUsernameAccount() {

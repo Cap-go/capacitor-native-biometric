@@ -927,6 +927,37 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void failedCommitAfterKeyReplacement_keepsCredentialOwnerForDataPrefixedServer() {
+        prefs
+            .edit()
+            .putString("secure_data_login", "old")
+            .putInt(LegacyItemCleanup.ownerKey("data_login"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_data_login", "new-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_login", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+                prefs,
+                editor,
+                before,
+                true,
+                (ignoredPrefs, plainEditor) -> {},
+                "data_login"
+            );
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("new-ciphertext", prefs.getString("secure_data_login", null));
+        assertTrue(LegacyItemCleanup.hasProtected(prefs, "data_login", LegacyItemCleanup.OWNER_CREDENTIALS));
+    }
+
+    @Test
     public void failedCommitWithTheSameKey_restoresTheEarlierCiphertext() {
         storeProtectedCredentials();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
