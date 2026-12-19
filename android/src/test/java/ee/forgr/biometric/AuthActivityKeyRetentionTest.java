@@ -42,6 +42,18 @@ public class AuthActivityKeyRetentionTest {
     }
 
     @Test
+    public void timedSecureData_mustNotPersistFormatMarkerWhenSlotHoldsCredentialCiphertext() {
+        String prefsName = "AuthActivityKeyRetentionTest_format_collision";
+        SharedPreferences prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+        String collidingKey = AsymmetricSecureDataHelper.secureFormatKey("data_site");
+        prefs.edit().clear().commit();
+        prefs.edit().putString(collidingKey, "protected-credential-ciphertext").commit();
+        assertFalse(AuthActivity.symmetricFormatMetadataSlotAvailable(prefs, "data_site"));
+        assertFalse(AuthActivity.shouldPersistSymmetricFormatMarker("setSecureData", 60, prefs, "data_site"));
+        assertTrue(AuthActivity.shouldPersistSymmetricFormatMarker("setSecureData", 60, prefs, "data_other"));
+    }
+
+    @Test
     public void replacementKeyKeptWhenCiphertextInstalledBeforeCommitFails() {
         assertFalse(AuthActivity.shouldDeleteReplacementCredentialKeyOnRestore(false, true, null, null, null));
     }

@@ -728,6 +728,32 @@ public class AuthActivity extends AppCompatActivity {
         return authValidityDuration > 0 && "setSecureData".equals(mode);
     }
 
+    /**
+     * {@link AsymmetricSecureDataHelper#secureFormatKey} for storage {@code data_site} equals the credential payload
+     * pref for server {@code data_site_format}. When that slot already holds ciphertext, it must not be overwritten
+     * with symmetric format metadata.
+     */
+    static boolean symmetricFormatMetadataSlotAvailable(SharedPreferences prefs, String dataStorageKey) {
+        if (prefs == null || dataStorageKey == null) {
+            return true;
+        }
+        Object existing = prefs.getAll().get(AsymmetricSecureDataHelper.secureFormatKey(dataStorageKey));
+        return !(existing instanceof String);
+    }
+
+    /** Package-visible for unit tests. */
+    static boolean shouldPersistSymmetricFormatMarker(
+        String mode,
+        int authValidityDuration,
+        SharedPreferences prefs,
+        String storageKey
+    ) {
+        return (
+            shouldPersistSymmetricFormatMarker(mode, authValidityDuration) &&
+            symmetricFormatMetadataSlotAvailable(prefs, storageKey)
+        );
+    }
+
     /** Package-visible for unit tests. */
     static boolean shouldDeleteReplacementCredentialKeyOnRestore(
         boolean encryptPersisted,
@@ -884,7 +910,7 @@ public class AuthActivity extends AppCompatActivity {
             if (credentialKeyGenerated || credentialKeyRegeneratedForEncrypt) {
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
                 stageCredentialKeyMetadata(editor, server, accessControl, authValidityDuration);
-                if (shouldPersistSymmetricFormatMarker(mode, authValidityDuration)) {
+                if (shouldPersistSymmetricFormatMarker(mode, authValidityDuration, prefs, server)) {
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(server), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
                 }
             }
