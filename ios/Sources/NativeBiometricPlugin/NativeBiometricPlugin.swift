@@ -810,7 +810,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func deletePlainLegacyFinishingProtectedCredentialWrite(_ server: String) throws {
-        try deleteScopedPlainCredentialRowsForMigration(server, exceptUsername: nil)
+        try deleteScopedPlainCredentialRowsForMigration(forServer: server, exceptUsername: nil)
     }
 
     func deletePlainLegacyFinishingProtectedDataWrite(_ key: String) throws {
@@ -1606,6 +1606,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return false
         case .rejectPlainReadDeleteLegacyIfPresent:
             try? deleteDataFromKeychain(key)
+            return true
+        case .rejectPlainReadWithoutDeletingPlain:
             return true
         case .rejectPlainReadKeepLegacy(let error):
             throw error
