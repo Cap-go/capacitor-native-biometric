@@ -804,6 +804,20 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void markProtectedCredentialOwners_leavesAmbiguousPlainDataFieldUnmarked() {
+        prefs.edit().putString("data_accounts-username", "plain-data").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_data_accounts", "cipher");
+        LegacyItemCleanup.markProtectedCredentialOwners(editor, "data_accounts", before);
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
+        editor.commit();
+
+        assertEquals("plain-data", prefs.getString("data_accounts-username", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_accounts-username")));
+    }
+
+    @Test
     public void markProtectedCredentialOwners_preservesDataOwnerMarkerOnIndependentFieldPayload() {
         prefs
             .edit()

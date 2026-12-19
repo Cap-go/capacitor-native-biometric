@@ -902,6 +902,44 @@ final class LegacyItemCleanup {
         return snapshot.get(SECURE_PREFIX + storageKey) instanceof String;
     }
 
+    private static boolean plainCredentialFieldHasSibling(java.util.Map<String, ?> snapshot, String fieldKey) {
+        if (fieldKey.endsWith(USERNAME_SUFFIX)) {
+            String base = fieldKey.substring(0, fieldKey.length() - USERNAME_SUFFIX.length());
+            return snapshot.get(credentialPasswordKey(base)) instanceof String;
+        }
+        if (fieldKey.endsWith(PASSWORD_SUFFIX)) {
+            String base = fieldKey.substring(0, fieldKey.length() - PASSWORD_SUFFIX.length());
+            return snapshot.get(credentialUsernameKey(base)) instanceof String;
+        }
+        return false;
+    }
+
+    /**
+     * True when a `data_` credential field can be marked as credential owned without clobbering an independent data
+     * entry stored at the same storage name.
+     */
+    static boolean shouldAssignCredentialOwnerToField(java.util.Map<String, ?> beforeSnapshot, String server, String fieldKey) {
+        if (independentDataProtectedEntryExists(beforeSnapshot, fieldKey)) {
+            return false;
+        }
+        if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(beforeSnapshot, fieldKey))) {
+            return true;
+        }
+        if (recordedOwner(beforeSnapshot, fieldKey) != null) {
+            return false;
+        }
+        if (!fieldKey.startsWith(DATA_KEY_PREFIX)) {
+            return true;
+        }
+        if (!(beforeSnapshot.get(fieldKey) instanceof String)) {
+            return true;
+        }
+        if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(beforeSnapshot, server))) {
+            return true;
+        }
+        return plainCredentialFieldHasSibling(beforeSnapshot, fieldKey);
+    }
+
     /** Records credential ownership for a protected credential write without clobbering sibling data markers. */
     static void markProtectedCredentialOwners(SharedPreferences.Editor editor, String server, java.util.Map<String, ?> beforeSnapshot) {
         markOwner(editor, server, OWNER_CREDENTIALS);
@@ -909,11 +947,11 @@ final class LegacyItemCleanup {
             return;
         }
         String usernameField = credentialUsernameKey(server);
-        if (!independentDataProtectedEntryExists(beforeSnapshot, usernameField)) {
+        if (shouldAssignCredentialOwnerToField(beforeSnapshot, server, usernameField)) {
             markOwner(editor, usernameField, OWNER_CREDENTIALS);
         }
         String passwordField = credentialPasswordKey(server);
-        if (!independentDataProtectedEntryExists(beforeSnapshot, passwordField)) {
+        if (shouldAssignCredentialOwnerToField(beforeSnapshot, server, passwordField)) {
             markOwner(editor, passwordField, OWNER_CREDENTIALS);
         }
     }
