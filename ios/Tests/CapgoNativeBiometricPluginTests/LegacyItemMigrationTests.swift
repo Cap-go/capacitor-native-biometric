@@ -1506,28 +1506,6 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertFalse(protectedItemExists(service: server, account: staged))
     }
 
-    private func addStandInProtectedItemStatus(
-        service: String,
-        account: String,
-        tag: Data? = nil,
-        value: String = "secret",
-        accessGroup: String? = nil
-    ) -> OSStatus {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: Data(value.utf8)
-        ]
-        if let tag {
-            query[kSecAttrGeneric as String] = tag
-        }
-        if let accessGroup {
-            query[kSecAttrAccessGroup as String] = accessGroup
-        }
-        return SecItemAdd(query as CFDictionary, nil)
-    }
-
     // Partial protected cleanup keeps the plain write and reports it.
 
     func testPartialCleanupKeepsPlainDataOnRead() throws {

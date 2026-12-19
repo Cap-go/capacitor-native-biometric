@@ -740,7 +740,7 @@ public class AuthActivity extends AppCompatActivity {
             retireAlias != null &&
             !retireAlias.equals(credentialRegenerationStagedAlias) &&
             ks.containsAlias(retireAlias) &&
-            mayDeleteCredentialKeystoreAliasForRotation(prefs, retireAlias, server)
+            mayDeleteCredentialKeystoreAliasForRotation(prefs, retireAlias, server, credentialRegenerationStagedAlias)
         ) {
             deleteCredentialKeyAtAlias(ks, retireAlias, server);
         }
@@ -778,6 +778,10 @@ public class AuthActivity extends AppCompatActivity {
                     }
                 }
             } else if (
+                shouldDeleteActiveCredentialKeyAfterFailedRegeneration(
+                    credentialKeyRegenerationPrepared,
+                    credentialKeyRegeneratedForEncrypt
+                ) &&
                 shouldDeleteReplacementCredentialKeyOnRestore(
                     credentialEncryptPersisted,
                     credentialCiphertextInstalledInPreferences,
@@ -829,9 +833,43 @@ public class AuthActivity extends AppCompatActivity {
         return keyReplaced && !stagedCredentialKeyRotation;
     }
 
+    /**
+     * Whether the predecessor alias of a staged credential-key rotation may be deleted after prefs record the staged
+     * alias. Ignores the pending protected-write guard for this server so the encrypting activity can retire its own
+     * predecessor once the migration commits.
+     */
+    static boolean mayDeleteCredentialKeystoreAliasForRotation(
+        SharedPreferences prefs,
+        String retireAlias,
+        String server,
+        String stagedActiveAlias
+    ) {
+        if (retireAlias == null || retireAlias.equals(stagedActiveAlias)) {
+            return false;
+        }
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, retireAlias)) {
+            return false;
+        }
+        if (CredentialKeyRegeneration.isAliasReservedByOtherProtectedServer(prefs, retireAlias, server)) {
+            return false;
+        }
+        try {
+            String activeAlias = CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, null);
+            if (!stagedActiveAlias.equals(activeAlias)) {
+                return false;
+            }
+        } catch (GeneralSecurityException e) {
+            return false;
+        }
+        return true;
+    }
+
     /** Package-visible for unit tests. */
-    static boolean mayDeleteCredentialKeystoreAliasForRotation(SharedPreferences prefs, String alias, String server) {
-        return CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, alias, server);
+    static boolean shouldDeleteActiveCredentialKeyAfterFailedRegeneration(boolean regenerationPrepared, boolean regeneratedForEncrypt) {
+        if (regenerationPrepared && !regeneratedForEncrypt) {
+            return false;
+        }
+        return true;
     }
 
     /** Package-visible for unit tests. */

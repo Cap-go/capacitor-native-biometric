@@ -72,7 +72,39 @@ public class AuthActivityCredentialRotationTest {
             CredentialKeyRegeneration.canonicalAlias("example.com")
         );
         assertNotEquals(otherCanonical, picked);
-        assertFalse(AuthActivity.mayDeleteCredentialKeystoreAliasForRotation(prefs, otherCanonical, "example.com"));
+        assertFalse(
+            AuthActivity.mayDeleteCredentialKeystoreAliasForRotation(
+                prefs,
+                otherCanonical,
+                "example.com",
+                CredentialKeyRegeneration.stagedAlias("example.com")
+            )
+        );
+    }
+
+    @Test
+    public void stagedRotationAllowsPredecessorDeleteWhilePendingProtectedWriteActive() throws Exception {
+        String server = "example.com";
+        String canonical = CredentialKeyRegeneration.canonicalAlias(server);
+        String staged = CredentialKeyRegeneration.stagedAlias(server);
+        prefs
+            .edit()
+            .putString("secure_" + server, ProtectedCredentialPreferences.formatStoredCredentialPayload(server, staged, "cipher"))
+            .commit();
+        LegacyItemCleanup.beginProtectedWrite(server);
+        try {
+            assertTrue(AuthActivity.mayDeleteCredentialKeystoreAliasForRotation(prefs, canonical, server, staged));
+            assertFalse(CredentialKeyRegeneration.mayDeleteCredentialKeystoreAlias(prefs, canonical, server));
+        } finally {
+            LegacyItemCleanup.endProtectedWrite(server);
+        }
+    }
+
+    @Test
+    public void failedStagedKeyGeneration_mustNotDeleteActiveCredentialKeyOnRestore() {
+        assertFalse(AuthActivity.shouldDeleteActiveCredentialKeyAfterFailedRegeneration(true, false));
+        assertTrue(AuthActivity.shouldDeleteActiveCredentialKeyAfterFailedRegeneration(false, false));
+        assertTrue(AuthActivity.shouldDeleteActiveCredentialKeyAfterFailedRegeneration(true, true));
     }
 
     @Test

@@ -681,15 +681,17 @@ final class LegacyItemCleanup {
         Runnable afterSuccessfulCommit
     ) throws java.io.IOException {
         synchronized (commitLock(prefs)) {
+            boolean committed = false;
             beginProtectedWrite(protectedStorageKey);
             try {
                 removePlain.apply(prefs, protectedEditor);
                 commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced, protectedStorageKey);
-                if (afterSuccessfulCommit != null) {
-                    afterSuccessfulCommit.run();
-                }
+                committed = true;
             } finally {
                 endProtectedWrite(protectedStorageKey);
+                if (committed && afterSuccessfulCommit != null) {
+                    afterSuccessfulCommit.run();
+                }
             }
         }
     }
