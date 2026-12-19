@@ -174,7 +174,13 @@ enum KeychainPendingPlainReplacement {
         guard add == errSecSuccess else { throw NativeBiometricPlugin.KeychainError.unhandledError(status: add) }
     }
 
-    static func pendingPlainCredentialUsername(logicalServer: String) -> String? {
+    enum PendingUsernameMarkerSnapshot {
+        case absent
+        case username(String)
+        case unreadable(NativeBiometricPlugin.KeychainError)
+    }
+
+    static func pendingPlainCredentialUsernameSnapshot(logicalServer: String) throws -> PendingUsernameMarkerSnapshot {
         let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -185,9 +191,26 @@ enum KeychainPendingPlainReplacement {
             kSecReturnData as String: true
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-        guard let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return .absent
+        }
+        guard status == errSecSuccess else {
+            throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
+        }
+        guard let data = item as? Data, let username = String(data: data, encoding: .utf8) else {
+            return .unreadable(.unexpectedPasswordData)
+        }
+        return .username(username)
+    }
+
+    static func pendingPlainCredentialUsername(logicalServer: String) -> String? {
+        switch (try? pendingPlainCredentialUsernameSnapshot(logicalServer: logicalServer)) {
+        case .username(let name):
+            return name
+        case .absent, .unreadable, nil:
+            return nil
+        }
     }
 
     static func clearPendingPlainCredentialUsername(logicalServer: String) {
@@ -202,11 +225,17 @@ enum KeychainPendingPlainReplacement {
     }
 
     /// Restores the pending plain credential username marker to an earlier value, or clears it when absent before.
-    static func restorePendingPlainCredentialUsername(logicalServer: String, previousUsername: String?) throws {
-        if let previousUsername {
-            try setPendingPlainCredentialUsername(logicalServer: logicalServer, username: previousUsername)
-        } else {
+    static func restorePendingPlainCredentialUsername(
+        logicalServer: String,
+        snapshot: PendingUsernameMarkerSnapshot
+    ) throws {
+        switch snapshot {
+        case .absent:
             clearPendingPlainCredentialUsername(logicalServer: logicalServer)
+        case .username(let previousUsername):
+            try setPendingPlainCredentialUsername(logicalServer: logicalServer, username: previousUsername)
+        case .unreadable(let error):
+            throw error
         }
     }
 }

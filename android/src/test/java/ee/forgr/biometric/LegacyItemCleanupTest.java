@@ -1125,6 +1125,58 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void replacesEarlierCiphertext_falseWhenBothProtectedCredentialSuffixSiblingsExist() {
+        prefs
+            .edit()
+            .putString("secure_acct-username", "cipher-u")
+            .putString("secure_acct-password", "cipher-p")
+            .putInt(LegacyItemCleanup.ownerKey("acct-username"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .putInt(LegacyItemCleanup.ownerKey("acct-password"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-password", true));
+    }
+
+    @Test
+    public void dropCredentialsIfProtected_skipsWhileProtectedWritePending() {
+        prefs
+            .edit()
+            .putString("secure_example.com", "cipher")
+            .putInt(LegacyItemCleanup.ownerKey("example.com"), LegacyItemCleanup.OWNER_CREDENTIALS)
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .commit();
+        LegacyItemCleanup.beginProtectedWrite("example.com");
+        try {
+            assertFalse(LegacyItemCleanup.dropCredentialsIfProtected(prefs, "example.com"));
+            assertEquals("u", prefs.getString("example.com-username", null));
+        } finally {
+            LegacyItemCleanup.endProtectedWrite("example.com");
+        }
+    }
+
+    @Test
+    public void keyReplacedCommitFailure_restoresOwnerMarkerButKeepsNewCiphertextInMemory() throws java.io.IOException {
+        storeProtectedCredentials();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_example.com", "new-cipher");
+        LegacyItemCleanup.markOwner(editor, "example.com", LegacyItemCleanup.OWNER_CREDENTIALS);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitPairedWithKey(prefs, editor, before, true);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("new-cipher", prefs.getString("secure_example.com", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("example.com")));
+    }
+
+    @Test
     public void protectedCommitFailure_preservesPlainCredentialsWhenKeyReplaced() throws java.io.IOException {
         prefs.edit().putString("example.com-username", "plain-u").putString("example.com-password", "plain-p").commit();
         storeProtectedCredentials();
@@ -1135,8 +1187,13 @@ public class LegacyItemCleanupTest {
 
         boolean threw = false;
         try {
-            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(prefs, protectedEditor, before, true, (prefsArg, plainEditor) ->
-                LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, "example.com")
+            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+                prefs,
+                protectedEditor,
+                before,
+                true,
+                (prefsArg, plainEditor) -> LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, "example.com"),
+                "example.com"
             );
         } catch (java.io.IOException expected) {
             threw = true;

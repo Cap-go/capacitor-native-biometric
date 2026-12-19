@@ -473,11 +473,6 @@ public class AuthActivity extends AppCompatActivity {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        storeAuthValidityDuration(server, authValidityDuration);
-        storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
-        if (accessControl > 0) {
-            storeAccessControl(server, accessControl);
-        }
         return key;
     }
 
@@ -659,12 +654,20 @@ public class AuthActivity extends AppCompatActivity {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        storeAuthValidityDuration(server, authValidityDuration);
-        storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
-        if (accessControl > 0) {
-            storeAccessControl(server, accessControl);
-        }
         return key;
+    }
+
+    private void stageCredentialKeyMetadata(
+        LegacyItemCleanup.TrackingEditor editor,
+        String server,
+        int accessControl,
+        int authValidityDuration
+    ) {
+        editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
+        editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
+        if (accessControl > 0) {
+            editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
+        }
     }
 
     private void restoreCredentialKeyAfterFailedRegeneration(String server) {
@@ -864,6 +867,13 @@ public class AuthActivity extends AppCompatActivity {
             } else {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_CREDENTIALS);
             }
+            if (credentialKeyGenerated || credentialKeyRegeneratedForEncrypt) {
+                int accessControl = getIntent().getIntExtra("accessControl", 2);
+                stageCredentialKeyMetadata(editor, server, accessControl, authValidityDuration);
+                if (authValidityDuration > 0) {
+                    editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(server), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
+                }
+            }
             // The migration reports success only once the protected entry and the plain removal are on disk. When the
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
             // its key can read. A first protected write restores the snapshot, so the plain value stays.
@@ -872,13 +882,20 @@ public class AuthActivity extends AppCompatActivity {
                 credentialCiphertextInstalledInPreferences = true;
             }
             final boolean secureDataMode = "setSecureData".equals(mode);
-            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(prefs, editor, before, keyReplaced, (prefsArg, plainEditor) -> {
-                if (secureDataMode) {
-                    LegacyItemCleanup.removeData(prefsArg, plainEditor, server);
-                } else {
-                    LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, server);
-                }
-            });
+            LegacyItemCleanup.commitProtectedPairedWithKeyThenRemovePlain(
+                prefs,
+                editor,
+                before,
+                keyReplaced,
+                (prefsArg, plainEditor) -> {
+                    if (secureDataMode) {
+                        LegacyItemCleanup.removeData(prefsArg, plainEditor, server);
+                    } else {
+                        LegacyItemCleanup.removeCredentials(prefsArg, plainEditor, server);
+                    }
+                },
+                server
+            );
 
             credentialEncryptPersisted = true;
             credentialCiphertextInstalledInPreferences = false;

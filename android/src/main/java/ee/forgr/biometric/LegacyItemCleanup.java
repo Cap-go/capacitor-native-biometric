@@ -503,22 +503,56 @@ final class LegacyItemCleanup {
         return secureName;
     }
 
+    private static boolean isRecordedCredentialOwner(java.util.Map<String, ?> snapshot, String storageKey) {
+        return Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(snapshot, storageKey));
+    }
+
+    private static boolean looksLikePlainCredentialHalfInSnapshot(java.util.Map<String, ?> snapshot, String prefKey) {
+        if (!(snapshot.get(prefKey) instanceof String)) {
+            return false;
+        }
+        if (prefKey.startsWith(SECURE_PREFIX)) {
+            String storageKey = storageKeyFromSecurePayloadName(prefKey);
+            if (isRecordedCredentialOwner(snapshot, storageKey)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean protectedCredentialSiblingPayloadInSnapshot(java.util.Map<String, ?> snapshot, String prefKey) {
+        if (!prefKey.startsWith(SECURE_PREFIX)) {
+            return false;
+        }
+        if (!(snapshot.get(prefKey) instanceof String)) {
+            return false;
+        }
+        return isRecordedCredentialOwner(snapshot, storageKeyFromSecurePayloadName(prefKey));
+    }
+
     private static boolean hasCredentialSiblingInSnapshot(java.util.Map<String, ?> snapshot, String secureName) {
+        String storageKey = storageKeyFromSecurePayloadName(secureName);
         if (secureName.endsWith(USERNAME_SUFFIX)) {
             String siblingBase = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
-            String storageKey = storageKeyFromSecurePayloadName(secureName);
             if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
                 return false;
             }
-            return snapshot.get(credentialPasswordKey(siblingBase)) instanceof String;
+            String siblingKey = credentialPasswordKey(siblingBase);
+            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingKey)) {
+                return true;
+            }
+            return protectedCredentialSiblingPayloadInSnapshot(snapshot, siblingKey);
         }
         if (secureName.endsWith(PASSWORD_SUFFIX)) {
             String siblingBase = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
-            String storageKey = storageKeyFromSecurePayloadName(secureName);
             if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
                 return false;
             }
-            return snapshot.get(credentialUsernameKey(siblingBase)) instanceof String;
+            String siblingKey = credentialUsernameKey(siblingBase);
+            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingKey)) {
+                return true;
+            }
+            return protectedCredentialSiblingPayloadInSnapshot(snapshot, siblingKey);
         }
         return false;
     }
@@ -549,14 +583,17 @@ final class LegacyItemCleanup {
         TrackingEditor protectedEditor,
         java.util.Map<String, ?> before,
         boolean keyReplaced,
-        PlainRemovalEditor removePlain
+        PlainRemovalEditor removePlain,
+        String protectedStorageKey
     ) throws java.io.IOException {
         synchronized (commitLock(prefs)) {
-            commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced);
-            java.util.Map<String, ?> afterProtected = snapshot(prefs);
-            TrackingEditor plainEditor = trackEdit(prefs);
-            removePlain.apply(prefs, plainEditor);
-            commitOrRestoreLocked(prefs, plainEditor, afterProtected);
+            beginProtectedWrite(protectedStorageKey);
+            try {
+                removePlain.apply(prefs, protectedEditor);
+                commitPairedWithKeyLocked(prefs, protectedEditor, before, keyReplaced);
+            } finally {
+                endProtectedWrite(protectedStorageKey);
+            }
         }
     }
 
@@ -565,6 +602,19 @@ final class LegacyItemCleanup {
         synchronized (commitLock(prefs)) {
             commitPairedWithKeyLocked(prefs, editor, before, keyReplaced);
         }
+    }
+
+    private static String primarySecurePayloadKey(java.util.Set<String> mutatedKeys) {
+        for (String name : mutatedKeys) {
+            if (!name.startsWith(SECURE_PREFIX)) {
+                continue;
+            }
+            if (payloadKeyForIntroducedMetadata(name) != null) {
+                continue;
+            }
+            return name;
+        }
+        return null;
     }
 
     private static void commitPairedWithKeyLocked(
@@ -578,6 +628,23 @@ final class LegacyItemCleanup {
             return;
         }
         if (!editor.commit()) {
+            java.util.Map<String, ?> after = snapshot(prefs);
+            java.util.Map<String, Object> intended = editor.intendedValues();
+            String payloadKey = primarySecurePayloadKey(editor.mutatedKeys());
+            restoreFailedEdit(prefs, editor.mutatedKeys(), before, after, intended);
+            SharedPreferences.Editor reapply = prefs.edit();
+            for (String key : editor.mutatedKeys()) {
+                if (key.startsWith(OWNER_PREFIX) && key.endsWith(OWNER_SUFFIX)) {
+                    reapply.remove(key);
+                    continue;
+                }
+                Object value = intended.get(key);
+                if (value == null || value == TrackingEditor.ABSENT) {
+                    continue;
+                }
+                putRestoredValue(reapply, key, value);
+            }
+            reapply.apply();
             throw new java.io.IOException("Failed to persist the change");
         }
     }
@@ -593,6 +660,10 @@ final class LegacyItemCleanup {
     ) {
         String secureName = SECURE_PREFIX + storageKey;
         if (!(before.get(secureName) instanceof String)) {
+            return false;
+        }
+        Object validity = before.get("secure_" + storageKey + "_validity");
+        if (validity instanceof Integer && (Integer) validity > 0) {
             return false;
         }
         Object format = before.get(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
@@ -671,13 +742,18 @@ final class LegacyItemCleanup {
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropCredentialsIfProtected(SharedPreferences prefs, String server) {
-        if (isCredentialServerAmbiguous(prefs, server) || !hasProtected(prefs, server, OWNER_CREDENTIALS)) {
-            return false;
+        synchronized (commitLock(prefs)) {
+            if (isProtectedWritePending(server)) {
+                return false;
+            }
+            if (isCredentialServerAmbiguous(prefs, server) || !hasProtected(prefs, server, OWNER_CREDENTIALS)) {
+                return false;
+            }
+            SharedPreferences.Editor editor = prefs.edit();
+            removeCredentials(prefs, editor, server);
+            editor.apply();
+            return true;
         }
-        SharedPreferences.Editor editor = prefs.edit();
-        removeCredentials(prefs, editor, server);
-        editor.apply();
-        return true;
     }
 
     /**
@@ -689,12 +765,17 @@ final class LegacyItemCleanup {
      * @return true when a protected copy exists (the plain read must then fail)
      */
     static boolean dropDataIfProtected(SharedPreferences prefs, String storageKey) {
-        if (!hasProtected(prefs, storageKey, OWNER_DATA)) {
-            return false;
+        synchronized (commitLock(prefs)) {
+            if (isProtectedWritePending(storageKey)) {
+                return false;
+            }
+            if (!hasProtected(prefs, storageKey, OWNER_DATA)) {
+                return false;
+            }
+            SharedPreferences.Editor editor = prefs.edit();
+            removeData(prefs, editor, storageKey);
+            editor.apply();
+            return true;
         }
-        SharedPreferences.Editor editor = prefs.edit();
-        removeData(prefs, editor, storageKey);
-        editor.apply();
-        return true;
     }
 }

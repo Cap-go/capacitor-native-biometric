@@ -698,7 +698,8 @@ public class NativeBiometric extends Plugin {
                         editor,
                         before,
                         keyReplaced,
-                        (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey)
+                        (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
+                        storageKey
                     );
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))

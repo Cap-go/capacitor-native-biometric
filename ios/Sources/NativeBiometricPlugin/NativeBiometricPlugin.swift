@@ -383,9 +383,38 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static var defaultInternetPasswordAccessGroup: String? {
+        if let groups = Bundle.main.object(forInfoDictionaryKey: "keychain-access-groups") as? [String],
+           let first = groups.first,
+           !first.isEmpty {
+            return first
+        }
         guard let prefix = Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String,
               let bundle = Bundle.main.bundleIdentifier else { return nil }
         return "\(prefix)\(bundle)"
+    }
+
+    private func internetPasswordUnscopedSearchQuery(
+        server: String,
+        account: String? = nil,
+        matchLimit: CFString = kSecMatchLimitOne,
+        returnAttributes: Bool = false,
+        returnData: Bool = false
+    ) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server
+        ]
+        if let account {
+            query[kSecAttrAccount as String] = account
+        }
+        query[kSecMatchLimit as String] = matchLimit
+        if returnAttributes {
+            query[kSecReturnAttributes as String] = true
+        }
+        if returnData {
+            query[kSecReturnData as String] = true
+        }
+        return query
     }
 
     private func internetPasswordItemQuery(server: String, account: String? = nil) -> [String: Any] {
@@ -450,17 +479,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     func deletePlainLegacyFinishingProtectedCredentialWrite(_ server: String) throws {
-        if KeychainPendingPlainReplacement.markerPhase(account: server, kind: .credentials) == .uncommitted {
-            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: server, kind: .credentials)
-        }
         try deleteCredentialsFromKeychain(server)
     }
 
     func deletePlainLegacyFinishingProtectedDataWrite(_ key: String) throws {
-        let logicalAccount = dataAccount(key)
-        if KeychainPendingPlainReplacement.markerPhase(account: logicalAccount, kind: .data) == .uncommitted {
-            try KeychainPendingPlainReplacement.markPlainUpdateCommitted(account: logicalAccount, kind: .data)
-        }
         try deleteDataFromKeychain(key)
     }
 
@@ -512,7 +534,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         kind: KeychainPendingPlainReplacement.Kind,
         markerSnapshotOnPlainRollback: PlainReplacementMarkerSnapshot
     ) throws -> () throws -> Void {
-        let usernameMarkerBefore = KeychainPendingPlainReplacement.pendingPlainCredentialUsername(logicalServer: logicalServer)
+        let usernameMarkerBefore = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(logicalServer: logicalServer)
         do {
             if let pendingPlainCredentialUsernameWriter {
                 try pendingPlainCredentialUsernameWriter(logicalServer, username)
@@ -525,7 +547,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
                 try KeychainPendingPlainReplacement.restorePendingPlainCredentialUsername(
                     logicalServer: logicalServer,
-                    previousUsername: usernameMarkerBefore
+                    snapshot: usernameMarkerBefore
                 )
             } catch let rollbackError {
                 throw LegacyItemMigration.RollbackFailed(cleanupError: error, rollbackError: rollbackError)
@@ -538,7 +560,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             try self.restorePlainReplacementMarker(account: account, kind: kind, to: markerSnapshotOnPlainRollback)
             try KeychainPendingPlainReplacement.restorePendingPlainCredentialUsername(
                 logicalServer: logicalServer,
-                previousUsername: previousUsernameMarker
+                snapshot: previousUsernameMarker
             )
         }
     }
@@ -1586,13 +1608,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     if let previous = try self.plainCredentialPassword(server, username) {
                         try self.updateCredentialRow(server, username, credentials.password)
                         let undoPlain = { try self.updateCredentialRow(server, username, previous) }
-                        try self.commitPlainReplacementMarkerIfNeeded(
-                            needsCommit: needsMarkerCommit,
-                            account: server,
-                            kind: .credentials,
-                            undo: undoPlain
-                        )
-                        return try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
+                        let undo = try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
                             logicalServer: server,
                             username: username,
                             undoPlain: undoPlain,
@@ -1600,16 +1616,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             kind: .credentials,
                             markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback
                         )
+                        try self.commitPlainReplacementMarkerIfNeeded(
+                            needsCommit: needsMarkerCommit,
+                            account: server,
+                            kind: .credentials,
+                            undo: undoPlain
+                        )
+                        return undo
                     }
                     try self.storeCredentialsInKeychain(credentials, server)
                     let undoPlain = { try self.deleteCredentialRow(server, username) }
-                    try self.commitPlainReplacementMarkerIfNeeded(
-                        needsCommit: needsMarkerCommit,
-                        account: server,
-                        kind: .credentials,
-                        undo: undoPlain
-                    )
-                    return try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
+                    let undo = try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
                         logicalServer: server,
                         username: username,
                         undoPlain: undoPlain,
@@ -1617,6 +1634,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         kind: .credentials,
                         markerSnapshotOnPlainRollback: markerSnapshotOnPlainRollback
                     )
+                    try self.commitPlainReplacementMarkerIfNeeded(
+                        needsCommit: needsMarkerCommit,
+                        account: server,
+                        kind: .credentials,
+                        undo: undoPlain
+                    )
+                    return undo
                 },
                 deleteProtected: {
                     if let deleteProtected {
@@ -1652,7 +1676,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// The password of the plain credential row of one server and username, nil when there is none.
     func plainCredentialPassword(_ server: String, _ username: String) throws -> String? {
-        let query = internetPasswordSearchQuery(server: server, account: username, returnData: true)
+        if let password = try plainCredentialPasswordFromQuery(
+            internetPasswordSearchQuery(server: server, account: username, returnData: true)
+        ) {
+            return password
+        }
+        return try plainCredentialPasswordFromQuery(
+            internetPasswordUnscopedSearchQuery(server: server, account: username, returnData: true)
+        )
+    }
+
+    private func plainCredentialPasswordFromQuery(_ query: [String: Any]) throws -> String? {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
@@ -1711,16 +1745,41 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // Get user Credentials from Keychain
     func getCredentialsFromKeychain(_ server: String) throws -> Credentials {
-        if let preferred = KeychainPendingPlainReplacement.pendingPlainCredentialUsername(logicalServer: server),
-           let password = try plainCredentialPassword(server, preferred) {
-            return Credentials(username: preferred, password: password)
+        let preferred = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(logicalServer: server)
+        switch preferred {
+        case .username(let name):
+            if let password = try plainCredentialPassword(server, name) {
+                return Credentials(username: name, password: password)
+            }
+        case .unreadable(let error):
+            throw error
+        case .absent:
+            break
         }
 
-        let query = internetPasswordSearchQuery(server: server, returnAttributes: true, returnData: true)
+        if let credentials = try credentialsFromKeychainSearch(internetPasswordSearchQuery(
+            server: server,
+            returnAttributes: true,
+            returnData: true
+        )) {
+            return credentials
+        }
+        if let credentials = try credentialsFromKeychainSearch(internetPasswordUnscopedSearchQuery(
+            server: server,
+            returnAttributes: true,
+            returnData: true
+        )) {
+            return credentials
+        }
+        throw KeychainError.noPassword
+    }
 
+    private func credentialsFromKeychainSearch(_ query: [String: Any]) throws -> Credentials? {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status != errSecItemNotFound else { throw KeychainError.noPassword }
+        if status == errSecItemNotFound {
+            return nil
+        }
         guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
 
         guard let existingItem = item as? [String: Any],
@@ -1731,14 +1790,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             throw KeychainError.unexpectedPasswordData
         }
 
-        let credentials = Credentials(username: username, password: password)
-        return credentials
+        return Credentials(username: username, password: password)
     }
 
     // Delete user Credentials from Keychain
     func deleteCredentialsFromKeychain(_ server: String)throws {
-        let query: [String: Any] = [kSecClass as String: kSecClassInternetPassword,
-                                    kSecAttrServer as String: server]
+        let query = internetPasswordItemQuery(server: server)
 
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError.unhandledError(status: status) }

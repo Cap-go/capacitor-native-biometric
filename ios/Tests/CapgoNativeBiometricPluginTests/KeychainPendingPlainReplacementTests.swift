@@ -31,6 +31,15 @@ final class KeychainPendingPlainReplacementTests: XCTestCase {
         super.tearDown()
     }
 
+    func testPendingUsernameSnapshotAbsentWhenMarkerMissing() throws {
+        switch try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(logicalServer: "missing-server") {
+        case .absent:
+            break
+        default:
+            XCTFail("Expected absent username marker snapshot")
+        }
+    }
+
     func testIsMarkerItemRecognizesUsernameMarkerTag() {
         XCTAssertTrue(KeychainPendingPlainReplacement.isMarkerItem(attributes: [
             kSecAttrGeneric as String: KeychainPendingPlainReplacement.credentialsUsernameTag
