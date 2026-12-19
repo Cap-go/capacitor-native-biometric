@@ -1794,7 +1794,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         try KeychainPendingPlainReplacement.mark(account: dataKey, kind: .data)
         try? KeychainPendingPlainReplacement.clear(account: dataKey, kind: .credentials)
         XCTAssertTrue(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
-        KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
+        try KeychainPendingPlainReplacement.clear(account: dataKey, kind: .data)
         XCTAssertFalse(KeychainPendingPlainReplacement.exists(account: dataKey, kind: .data))
     }
 
