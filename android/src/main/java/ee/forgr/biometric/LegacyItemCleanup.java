@@ -530,29 +530,47 @@ final class LegacyItemCleanup {
         return isRecordedCredentialOwner(snapshot, storageKeyFromSecurePayloadName(prefKey));
     }
 
+    private static boolean isDataOwnedStorageKey(java.util.Map<String, ?> snapshot, String storageKey) {
+        if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
+            return true;
+        }
+        if (!storageKey.startsWith(DATA_KEY_PREFIX)) {
+            return false;
+        }
+        if (storageKey.endsWith(USERNAME_SUFFIX)) {
+            String base = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length());
+            return Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, base));
+        }
+        if (storageKey.endsWith(PASSWORD_SUFFIX)) {
+            String base = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length());
+            return Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, base));
+        }
+        return false;
+    }
+
     private static boolean hasCredentialSiblingInSnapshot(java.util.Map<String, ?> snapshot, String secureName) {
         String storageKey = storageKeyFromSecurePayloadName(secureName);
-        if (secureName.endsWith(USERNAME_SUFFIX)) {
-            String siblingBase = secureName.substring(0, secureName.length() - USERNAME_SUFFIX.length());
-            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
+        if (storageKey.endsWith(USERNAME_SUFFIX)) {
+            if (isDataOwnedStorageKey(snapshot, storageKey)) {
                 return false;
             }
-            String siblingKey = credentialPasswordKey(siblingBase);
-            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingKey)) {
+            String siblingServer = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length()) + PASSWORD_SUFFIX;
+            String siblingPlainKey = credentialPasswordKey(siblingServer.substring(0, siblingServer.length() - PASSWORD_SUFFIX.length()));
+            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey)) {
                 return true;
             }
-            return protectedCredentialSiblingPayloadInSnapshot(snapshot, siblingKey);
+            return protectedCredentialSiblingPayloadInSnapshot(snapshot, SECURE_PREFIX + siblingServer);
         }
-        if (secureName.endsWith(PASSWORD_SUFFIX)) {
-            String siblingBase = secureName.substring(0, secureName.length() - PASSWORD_SUFFIX.length());
-            if (Integer.valueOf(OWNER_DATA).equals(recordedOwner(snapshot, storageKey))) {
+        if (storageKey.endsWith(PASSWORD_SUFFIX)) {
+            if (isDataOwnedStorageKey(snapshot, storageKey)) {
                 return false;
             }
-            String siblingKey = credentialUsernameKey(siblingBase);
-            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingKey)) {
+            String siblingServer = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length()) + USERNAME_SUFFIX;
+            String siblingPlainKey = credentialUsernameKey(siblingServer.substring(0, siblingServer.length() - USERNAME_SUFFIX.length()));
+            if (looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey)) {
                 return true;
             }
-            return protectedCredentialSiblingPayloadInSnapshot(snapshot, siblingKey);
+            return protectedCredentialSiblingPayloadInSnapshot(snapshot, SECURE_PREFIX + siblingServer);
         }
         return false;
     }

@@ -724,6 +724,11 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     /** Package-visible for unit tests. */
+    static boolean shouldPersistSymmetricFormatMarker(String mode, int authValidityDuration) {
+        return authValidityDuration > 0 && "setSecureData".equals(mode);
+    }
+
+    /** Package-visible for unit tests. */
     static boolean shouldDeleteReplacementCredentialKeyOnRestore(
         boolean encryptPersisted,
         boolean ciphertextInstalledInPreferences,
@@ -879,7 +884,7 @@ public class AuthActivity extends AppCompatActivity {
             if (credentialKeyGenerated || credentialKeyRegeneratedForEncrypt) {
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
                 stageCredentialKeyMetadata(editor, server, accessControl, authValidityDuration);
-                if (authValidityDuration > 0) {
+                if (shouldPersistSymmetricFormatMarker(mode, authValidityDuration)) {
                     editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(server), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
                 }
             }

@@ -213,7 +213,8 @@ enum KeychainPendingPlainReplacement {
         }
     }
 
-    static func clearPendingPlainCredentialUsername(logicalServer: String) {
+    @discardableResult
+    static func clearPendingPlainCredentialUsername(logicalServer: String) throws -> Bool {
         let rowAccount = usernameMarkerAccount(logicalServer: logicalServer)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -221,7 +222,11 @@ enum KeychainPendingPlainReplacement {
             kSecAttrAccount as String: rowAccount,
             kSecAttrGeneric as String: credentialsUsernameTag
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
+        }
+        return status == errSecSuccess
     }
 
     /// Restores the pending plain credential username marker to an earlier value, or clears it when absent before.
@@ -231,7 +236,7 @@ enum KeychainPendingPlainReplacement {
     ) throws {
         switch snapshot {
         case .absent:
-            clearPendingPlainCredentialUsername(logicalServer: logicalServer)
+            try clearPendingPlainCredentialUsername(logicalServer: logicalServer)
         case .username(let previousUsername):
             try setPendingPlainCredentialUsername(logicalServer: logicalServer, username: previousUsername)
         case .unreadable(let error):

@@ -819,17 +819,10 @@ public class NativeBiometric extends Plugin {
             editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-            if (
-                !deleteKeystoreAliasesIfPresent(
-                    keyAlias,
-                    "NativeBiometricSecure_" + storageKey,
-                    AsymmetricSecureDataHelper.asymmetricAlias(storageKey)
-                )
-            ) {
+            if (!deleteDataKeystoreAliasesAfterPrefsRemoved(prefs, storageKey, keyAlias)) {
                 call.reject("Preferences were removed but the Keystore key could not be deleted");
                 return;
             }
-            AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
 
             call.resolve();
         } catch (IOException e) {
@@ -1022,6 +1015,25 @@ public class NativeBiometric extends Plugin {
             keyStore.load(null);
         }
         return keyStore;
+    }
+
+    private boolean deleteDataKeystoreAliasesAfterPrefsRemoved(SharedPreferences prefs, String storageKey, String keyAlias) {
+        if (!deleteKeystoreAliasesIfPresent(keyAlias, "NativeBiometricSecure_" + storageKey)) {
+            return false;
+        }
+        String canonicalAlias = AsymmetricSecureDataHelper.asymmetricAlias(storageKey);
+        if (!LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, canonicalAlias)) {
+            if (!deleteKeystoreAliasesIfPresent(canonicalAlias)) {
+                return false;
+            }
+        }
+        String stagedAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(storageKey);
+        if (!LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, stagedAlias)) {
+            if (!deleteKeystoreAliasesIfPresent(stagedAlias)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean deleteKeystoreAliasesIfPresent(String... aliases) {

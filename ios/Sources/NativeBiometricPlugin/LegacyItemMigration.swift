@@ -32,10 +32,10 @@ enum LegacyItemMigration {
         removeAddedProtected: () throws -> Void,
         deleteLegacy: () throws -> Void,
         supersededProtected: (_ stagedInUse: Bool) throws -> [String],
-        deleteSuperseded: (String) throws -> Void,
+        deleteSuperseded: (String) throws -> Bool,
         addStaged: () throws -> Void,
         removeStaged: () throws -> Void,
-        deleteOccupiedSlot: () throws -> Void,
+        deleteOccupiedSlot: () throws -> Bool,
         addToSlot: () throws -> Void
     ) throws {
         switch try addProtected() {
@@ -44,8 +44,9 @@ enum LegacyItemMigration {
             do {
                 let superseded = try supersededProtected(false)
                 for item in superseded {
-                    try deleteSuperseded(item)
-                    retired += 1
+                    if try deleteSuperseded(item) {
+                        retired += 1
+                    }
                 }
                 try deleteLegacy()
             } catch {
@@ -64,11 +65,13 @@ enum LegacyItemMigration {
             do {
                 let superseded = try supersededProtected(true)
                 for item in superseded {
-                    try deleteSuperseded(item)
+                    if try deleteSuperseded(item) {
+                        retired += 1
+                    }
+                }
+                if try deleteOccupiedSlot() {
                     retired += 1
                 }
-                try deleteOccupiedSlot()
-                retired += 1
                 try deleteLegacy()
             } catch {
                 if retired == 0 {

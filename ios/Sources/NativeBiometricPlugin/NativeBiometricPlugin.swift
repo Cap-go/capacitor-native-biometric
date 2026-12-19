@@ -427,10 +427,18 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let server: String
         let account: String
         let port: Int?
+        let path: String?
         let accessGroup: String?
+        let persistentRef: Data?
         let password: String
 
         func mutationQuery() -> [String: Any] {
+            if let persistentRef {
+                return [
+                    kSecClass as String: kSecClassInternetPassword,
+                    kSecValuePersistentRef as String: persistentRef
+                ]
+            }
             var query: [String: Any] = [
                 kSecClass as String: kSecClassInternetPassword,
                 kSecAttrServer as String: server,
@@ -438,6 +446,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             ]
             if let port {
                 query[kSecAttrPort as String] = port
+            }
+            if let path {
+                query[kSecAttrPath as String] = path
             }
             if let accessGroup {
                 query[kSecAttrAccessGroup as String] = accessGroup
@@ -467,7 +478,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         account: String? = nil,
         matchLimit: CFString = kSecMatchLimitOne,
         returnAttributes: Bool = false,
-        returnData: Bool = false
+        returnData: Bool = false,
+        returnPersistentRef: Bool = false
     ) -> [String: Any] {
         var query = internetPasswordItemQuery(server: server, account: account)
         query[kSecMatchLimit as String] = matchLimit
@@ -476,6 +488,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         if returnData {
             query[kSecReturnData as String] = true
+        }
+        if returnPersistentRef {
+            query[kSecReturnPersistentRef as String] = true
         }
         return query
     }
@@ -486,29 +501,64 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         case unknown(NativeBiometricPlugin.KeychainError)
     }
 
-    private func ownedProtectedDataMigrationLookup(_ key: String) -> OwnedProtectedDataMigrationLookup {
-        if checkOwnedProtectedDataExist(key) {
-            return .owned
-        }
-        let slot = dataAccount(key)
-        let canonical = slotAttributes(service: secureDataService, account: slot)
-        switch canonical.status {
+    private enum OwnedProtectedDataSlotClassification {
+        case owned
+        case absent
+        case otherItem
+        case unknown(NativeBiometricPlugin.KeychainError)
+    }
+
+    private func classifyOwnedProtectedDataSlot(service: String, account: String, staged: Bool) -> OwnedProtectedDataSlotClassification {
+        let lookup = slotAttributes(service: service, account: account)
+        switch lookup.status {
         case errSecItemNotFound:
-            break
+            return .absent
         case errSecSuccess:
-            break
+            guard let attributes = lookup.attributes else {
+                return .unknown(.unhandledError(status: errSecInternalError))
+            }
+            if staged {
+                if KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.stagedDataTag) {
+                    return .owned
+                }
+                if KeychainItemOwner.isCredentialOwned(attributes: attributes) {
+                    return .otherItem
+                }
+                return .otherItem
+            }
+            if KeychainItemOwner.isTagged(attributes: attributes, tag: KeychainItemOwner.dataTag) {
+                return .owned
+            }
+            if KeychainItemOwner.isCredentialOwned(attributes: attributes) {
+                return .otherItem
+            }
+            if KeychainItemOwner.isCanonicalDataItem(attributes: attributes) {
+                return .owned
+            }
+            return .otherItem
         default:
-            return .unknown(.unhandledError(status: canonical.status))
+            return .unknown(.unhandledError(status: lookup.status))
+        }
+    }
+
+    private func ownedProtectedDataMigrationLookup(_ key: String) -> OwnedProtectedDataMigrationLookup {
+        let slot = dataAccount(key)
+        switch classifyOwnedProtectedDataSlot(service: secureDataService, account: slot, staged: false) {
+        case .owned:
+            return .owned
+        case .unknown(let error):
+            return .unknown(error)
+        case .absent, .otherItem:
+            break
         }
         for stagedAccount in KeychainItemOwner.stagedAccounts(for: slot) {
-            let staged = slotAttributes(service: secureDataService, account: stagedAccount)
-            switch staged.status {
-            case errSecItemNotFound:
+            switch classifyOwnedProtectedDataSlot(service: secureDataService, account: stagedAccount, staged: true) {
+            case .owned:
+                return .owned
+            case .unknown(let error):
+                return .unknown(error)
+            case .absent, .otherItem:
                 continue
-            case errSecSuccess:
-                continue
-            default:
-                return .unknown(.unhandledError(status: staged.status))
             }
         }
         return .absent
@@ -946,14 +996,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func clearPendingPlainCredentialsMarkerAfterReplacement(_ server: String) throws {
         guard KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) else {
-            KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
+            try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
             return
         }
         KeychainPendingPlainReplacement.clear(account: server, kind: .credentials)
         if KeychainPendingPlainReplacement.exists(account: server, kind: .credentials) {
             throw LegacyItemMigration.PartialCleanup(underlying: KeychainError.unhandledError(status: errSecInternalError))
         }
-        KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
+        try KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(logicalServer: server)
     }
 
     /// The plain data value of a key, read only when the slot holds plain data, so no prompt is shown. nil when there
@@ -1163,7 +1213,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                 }
             },
-            removeAddedProtected: { try self.deleteProtectedDataItem(account: slot) },
+            removeAddedProtected: { _ = try self.deleteProtectedDataItem(account: slot) },
             deleteLegacy: deleteLegacy,
             supersededProtected: { stagedInUse in
                 // A staged copy left by an earlier write is superseded by the new value at the slot. Only a row with
@@ -1183,7 +1233,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return superseded
             },
-            deleteSuperseded: { account in try self.deleteProtectedDataItem(account: account, staged: true) },
+            deleteSuperseded: { account in
+                try self.deleteProtectedDataItem(account: account, staged: true)
+            },
             addStaged: {
                 // Any row at the staged account (another key's data, a credential) is kept: the add fails with
                 // duplicateItem before anything is removed. An own staged copy never gets here, the slot is replaced
@@ -1527,12 +1579,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ server: String,
         _ accessControl: Int,
         deleteLegacy: () throws -> Void = {},
-        deleteOtherAccount: ((String) throws -> Void)? = nil
+        deleteOtherAccount: ((String) throws -> Bool)? = nil
     ) throws {
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let removeOtherAccount = deleteOtherAccount ?? { account in
             let attributes = try self.protectedCredentialItemAttributes(service: server, account: account)
-            try self.deleteProtectedCredentialItem(service: server, account: account, attributes: attributes)
+            return try self.deleteProtectedCredentialItem(service: server, account: account, attributes: attributes)
         }
         try LegacyItemMigration.replaceLegacy(
             addProtected: {
@@ -1592,7 +1644,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             removeAddedProtected: {
                 let attributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
-                try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
+                return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
             deleteLegacy: deleteLegacy,
             supersededProtected: { stagedInUse in
@@ -1610,7 +1662,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             removeStaged: { try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
             deleteOccupiedSlot: {
                 let attributes = try self.protectedCredentialItemAttributes(service: server, account: credentials.username)
-                try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
+                return try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
             addToSlot: { try self.storeProtectedCredentials(credentials, server, accessControl) }
         )
@@ -1618,7 +1670,8 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Removes a staged credential copy: only a row with the staged credentials tag is one. Any other row at that
     /// account is kept, and failIfKept makes the call throw duplicateItem. A failed lookup throws.
-    private func deleteStagedCredentialItem(service: String, account: String, failIfKept: Bool) throws {
+    @discardableResult
+    private func deleteStagedCredentialItem(service: String, account: String, failIfKept: Bool) throws -> Bool {
         let lookup = slotAttributes(service: service, account: account)
         switch KeychainItemOwner.classifyStagedSlot(
             lookupStatus: lookup.status,
@@ -1626,17 +1679,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             tag: KeychainItemOwner.stagedCredentialsTag
         ) {
         case .absent:
-            return
+            return false
         case .kept:
             if failIfKept { throw KeychainError.duplicateItem }
-            return
+            return false
         case .unknown(let status):
             throw KeychainError.unhandledError(status: status)
         case .removable:
             guard let attributes = lookup.attributes else {
                 throw KeychainError.unhandledError(status: errSecInternalError)
             }
-            try deleteProtectedCredentialItem(service: service, account: account, attributes: attributes)
+            return try deleteProtectedCredentialItem(service: service, account: account, attributes: attributes)
         }
     }
 
@@ -1736,7 +1789,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                             logicalServer: server
                         )
                     }
-                    if let previousRow = try self.plainCredentialRow(server, username) {
+                    if let previousRow = try self.plainCredentialRowForWrite(server, username) {
                         try self.updateCredentialRow(previousRow, password: credentials.password)
                         let snapshot = previousRow
                         let undoPlain = { try self.restorePlainCredentialRow(snapshot) }
@@ -1758,7 +1811,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         return undo
                     }
                     try self.storeCredentialsInKeychain(credentials, server)
-                    let undoPlain = { try self.deleteCredentialRow(server, username) }
+                    let undoPlain = {
+                        if let added = try self.plainCredentialRowForWrite(server, username) {
+                            try self.deleteCredentialRow(added)
+                        } else {
+                            try self.deleteCredentialRow(server, username)
+                        }
+                    }
                     let undo = try self.assignPendingPlainCredentialUsernameAfterPlainWrite(
                         logicalServer: server,
                         username: username,
@@ -1813,15 +1872,34 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try plainCredentialRow(server, username)?.password
     }
 
-    /// The plain credential row a write or read would target for one server and username.
+    /// The plain credential row a read would target for one server and username.
     func plainCredentialRow(_ server: String, _ username: String) throws -> PlainInternetPasswordRow? {
         if let row = try plainCredentialRowFromQuery(
-            internetPasswordSearchQuery(server: server, account: username, returnAttributes: true, returnData: true)
+            internetPasswordSearchQuery(
+                server: server,
+                account: username,
+                returnAttributes: true,
+                returnData: true,
+                returnPersistentRef: true
+            )
         ) {
             return row
         }
         return try plainCredentialRowFromQuery(
             internetPasswordUnscopedSearchQuery(server: server, account: username, returnAttributes: true, returnData: true)
+        )
+    }
+
+    /// The plain credential row a write or undo would target in the default access group only.
+    func plainCredentialRowForWrite(_ server: String, _ username: String) throws -> PlainInternetPasswordRow? {
+        try plainCredentialRowFromQuery(
+            internetPasswordSearchQuery(
+                server: server,
+                account: username,
+                returnAttributes: true,
+                returnData: true,
+                returnPersistentRef: true
+            )
         )
     }
 
@@ -1841,7 +1919,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 server: server,
                 account: account,
                 port: nil,
+                path: nil,
                 accessGroup: Self.defaultInternetPasswordAccessGroup,
+                persistentRef: nil,
                 password: password
             )
         }
@@ -1860,8 +1940,18 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return nil
         }
         let port = attributes[kSecAttrPort as String] as? Int
+        let path = attributes[kSecAttrPath as String] as? String
         let accessGroup = attributes[kSecAttrAccessGroup as String] as? String
-        return PlainInternetPasswordRow(server: server, account: account, port: port, accessGroup: accessGroup, password: password)
+        let persistentRef = attributes[kSecValuePersistentRef as String] as? Data
+        return PlainInternetPasswordRow(
+            server: server,
+            account: account,
+            port: port,
+            path: path,
+            accessGroup: accessGroup,
+            persistentRef: persistentRef,
+            password: password
+        )
     }
 
     /// Updates the password of one identified plain credential row.
@@ -1878,13 +1968,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Removes one plain credential row (server and username).
     func deleteCredentialRow(_ server: String, _ username: String) throws {
-        if let row = try plainCredentialRow(server, username) {
-            let status = SecItemDelete(row.mutationQuery() as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError.unhandledError(status: status) }
+        if let row = try plainCredentialRowForWrite(server, username) {
+            try deleteCredentialRow(row)
             return
         }
         let query = internetPasswordItemQuery(server: server, account: username)
         let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError.unhandledError(status: status) }
+    }
+
+    private func deleteCredentialRow(_ row: PlainInternetPasswordRow) throws {
+        let status = SecItemDelete(row.mutationQuery() as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError.unhandledError(status: status) }
     }
 

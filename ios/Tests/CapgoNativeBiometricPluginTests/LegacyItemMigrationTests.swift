@@ -26,10 +26,10 @@ final class LegacyItemMigrationTests: XCTestCase {
                     try step(stagedInUse ? "listSupersededKeepStaged" : "listSuperseded")
                     return superseded
                 },
-                deleteSuperseded: { item in try step("delete:" + item) },
+                deleteSuperseded: { item in try step("delete:" + item); return true },
                 addStaged: { try step("addStaged") },
                 removeStaged: { try step("removeStaged") },
-                deleteOccupiedSlot: { try step("deleteSlot") },
+                deleteOccupiedSlot: { try step("deleteSlot"); return true },
                 addToSlot: { try step("addToSlot") }
             )
             return (steps, false)
@@ -151,10 +151,10 @@ final class LegacyItemMigrationTests: XCTestCase {
                 },
                 deleteLegacy: { throw StepError() },
                 supersededProtected: { _ in [] },
-                deleteSuperseded: { _ in },
+                deleteSuperseded: { _ in false },
                 addStaged: {},
                 removeStaged: {},
-                deleteOccupiedSlot: {},
+                deleteOccupiedSlot: { false },
                 addToSlot: {}
             )
             XCTFail("expected throw")
@@ -175,7 +175,7 @@ final class LegacyItemMigrationTests: XCTestCase {
                 removeAddedProtected: {},
                 deleteLegacy: { throw StepError() },
                 supersededProtected: { _ in [] },
-                deleteSuperseded: { _ in },
+                deleteSuperseded: { _ in false },
                 addStaged: {},
                 removeStaged: { throw RollbackFail() },
                 deleteOccupiedSlot: { throw StepError() },
@@ -1140,8 +1140,52 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertEqual(internetPasswordPassword(server: server, account: username, port: 8443), "pw-8443")
     }
 
-    private func internetPasswordPassword(server: String, account: String, port: Int) -> String? {
-        let query: [String: Any] = [
+    func testFailedProtectedCleanupRestoresEachPathDistinctCredentialRowOnSamePort() throws {
+        let username = "path-user"
+        let port = 443
+        defer {
+            for path in ["/api", "/other"] {
+                SecItemDelete([
+                    kSecClass as String: kSecClassInternetPassword,
+                    kSecAttrServer as String: server,
+                    kSecAttrAccount as String: username,
+                    kSecAttrPort as String: port,
+                    kSecAttrPath as String: path
+                ] as CFDictionary)
+            }
+        }
+        for (path, password) in [("/api", "pw-api"), ("/other", "pw-other")] {
+            let item: [String: Any] = [
+                kSecClass as String: kSecClassInternetPassword,
+                kSecAttrServer as String: server,
+                kSecAttrAccount as String: username,
+                kSecAttrPort as String: port,
+                kSecAttrPath as String: path,
+                kSecValueData as String: Data(password.utf8)
+            ]
+            XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+        }
+        addStandInProtectedItem(service: server, account: username, tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertThrowsError(try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: username, password: "attempt"),
+            server,
+            deleteProtected: { throw WriteError() }
+        )) { error in
+            XCTAssertTrue(error is WriteError)
+        }
+
+        XCTAssertEqual(internetPasswordPassword(server: server, account: username, port: port, path: "/api"), "pw-api")
+        XCTAssertEqual(internetPasswordPassword(server: server, account: username, port: port, path: "/other"), "pw-other")
+    }
+
+    func testPlainCredentialWriteUsesScopedRowNotUnscopedFallback() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "scoped", password: "scoped-pw"), server)
+        XCTAssertEqual(try plugin.plainCredentialRowForWrite(server, "scoped")?.password, "scoped-pw")
+    }
+
+    private func internetPasswordPassword(server: String, account: String, port: Int, path: String? = nil) -> String? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassInternetPassword,
             kSecAttrServer as String: server,
             kSecAttrAccount as String: account,
@@ -1149,6 +1193,9 @@ final class LegacyItemKeychainTests: XCTestCase {
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true
         ]
+        if let path {
+            query[kSecAttrPath as String] = path
+        }
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
               let data = item as? Data,

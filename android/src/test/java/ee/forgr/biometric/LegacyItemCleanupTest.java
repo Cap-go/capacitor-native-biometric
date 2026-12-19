@@ -998,7 +998,7 @@ public class LegacyItemCleanupTest {
     public void suffixCredentialSnapshot_withoutOwnerMarker_doesNotThrowWhenCheckingSibling() {
         prefs.edit().putString("secure_acct-username", "cipher").putString("acct-password", "p").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
     }
 
     @Test
@@ -1132,6 +1132,13 @@ public class LegacyItemCleanupTest {
         before.put(LegacyItemCleanup.ownerKey("acct-username"), LegacyItemCleanup.OWNER_CREDENTIALS);
 
         assertFalse(LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, "acct-username", true));
+    }
+
+    @Test
+    public void replacesEarlierCiphertext_falseWhenUnmarkedPlainCredentialPairExists() {
+        prefs.edit().putString("secure_acct-username", "cipher-u").putString("acct-password", "p").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
     }
 
     @Test

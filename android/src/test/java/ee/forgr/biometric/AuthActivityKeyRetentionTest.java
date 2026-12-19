@@ -1,5 +1,6 @@
 package ee.forgr.biometric;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -19,6 +20,25 @@ public class AuthActivityKeyRetentionTest {
     @Before
     public void setUp() {
         context = RuntimeEnvironment.getApplication();
+    }
+
+    @Test
+    public void timedCredentialEncrypt_mustNotPersistSymmetricFormatMarker() {
+        assertFalse(AuthActivity.shouldPersistSymmetricFormatMarker("setCredentials", 60));
+        assertFalse(AuthActivity.shouldPersistSymmetricFormatMarker("setCredentials", 0));
+    }
+
+    @Test
+    public void timedSecureDataEncrypt_mayPersistSymmetricFormatMarker() {
+        assertTrue(AuthActivity.shouldPersistSymmetricFormatMarker("setSecureData", 60));
+        assertFalse(AuthActivity.shouldPersistSymmetricFormatMarker("setSecureData", 0));
+    }
+
+    @Test
+    public void symmetricFormatKey_forServerSite_collidesWithSecurePayloadOfSiteFormatServer() {
+        String collidingFormatKey = AsymmetricSecureDataHelper.secureFormatKey("site");
+        String otherServerPayloadKey = "secure_" + "site_format";
+        assertEquals(otherServerPayloadKey, collidingFormatKey);
     }
 
     @Test

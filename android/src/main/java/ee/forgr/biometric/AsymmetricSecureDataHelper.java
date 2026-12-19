@@ -212,7 +212,13 @@ final class AsymmetricSecureDataHelper {
         byte[] ciphertext = aesCipher.doFinal(plaintext);
 
         KeyPairCreation creation = getOrCreateKeyPair(context, storageKey, accessControl);
-        byte[] wrappedKey = rsaWrap(aesKey, creation.entry.getCertificate().getPublicKey());
+        byte[] wrappedKey;
+        try {
+            wrappedKey = rsaWrap(aesKey, creation.entry.getCertificate().getPublicKey());
+        } catch (GeneralSecurityException | RuntimeException e) {
+            deleteUncommittedStagedAliasIfNeeded(creation);
+            throw e;
+        }
 
         String base64Ciphertext = Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
         String storedPayload = formatStoredAsymmetricPayload(storageKey, creation.aliasUsedForEncryption, base64Ciphertext);
@@ -391,14 +397,19 @@ final class AsymmetricSecureDataHelper {
                 }
             }
             created = true;
-            return new KeyPairCreation(
-                requirePrivateKeyEntry(ks, destinationAlias),
-                false,
-                activeAlias,
-                destinationAlias,
-                destinationAlias,
-                created
-            );
+            try {
+                return new KeyPairCreation(
+                    requirePrivateKeyEntry(ks, destinationAlias),
+                    false,
+                    activeAlias,
+                    destinationAlias,
+                    destinationAlias,
+                    created
+                );
+            } catch (GeneralSecurityException e) {
+                ks.deleteEntry(destinationAlias);
+                throw e;
+            }
         }
 
         boolean keyReplaced = false;
@@ -457,6 +468,22 @@ final class AsymmetricSecureDataHelper {
             throw e;
         } catch (Exception e) {
             throw new GeneralSecurityException("Failed to load keystore key", e);
+        }
+    }
+
+    private static void deleteUncommittedStagedAliasIfNeeded(KeyPairCreation creation) {
+        if (!creation.uncommittedStagedAliasCreated) {
+            return;
+        }
+        try {
+            KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
+            ks.load(null);
+            String alias = creation.aliasUsedForEncryption;
+            if (alias != null && ks.containsAlias(alias)) {
+                ks.deleteEntry(alias);
+            }
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best effort
         }
     }
 
