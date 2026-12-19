@@ -2047,7 +2047,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 scopedToAccessGroup: scopeProtectedCleanup
             )
             let slot = dataAccount(key)
-            let lookup = slotAttributes(service: secureDataService, account: slot)
+            let lookup = slotAttributes(
+                service: secureDataService,
+                account: slot,
+                matchingAccessGroup: scopeProtectedCleanup ? plainWriteGroup : nil
+            )
             switch lookup.status {
             case errSecSuccess:
                 guard let attributes = lookup.attributes else {

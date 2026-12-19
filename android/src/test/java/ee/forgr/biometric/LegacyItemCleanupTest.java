@@ -804,6 +804,20 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void markProtectedCredentialOwners_doesNotMarkAbsentCredentialFields() {
+        prefs.edit().putString("secure_data_token", "cipher").commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_data_token", "cipher");
+        LegacyItemCleanup.markProtectedCredentialOwners(editor, "data_token", before);
+        editor.commit();
+
+        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), -1));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token-username")));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token-password")));
+    }
+
+    @Test
     public void markProtectedCredentialOwners_leavesIndependentDataUsernamePasswordPairUnmarked() {
         prefs.edit().putString("data_accounts-username", "plain-a").putString("data_accounts-password", "plain-b").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);

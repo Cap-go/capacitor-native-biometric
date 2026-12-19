@@ -920,7 +920,7 @@ final class LegacyItemCleanup {
             return true;
         }
         if (!(beforeSnapshot.get(fieldKey) instanceof String)) {
-            return true;
+            return false;
         }
         if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(beforeSnapshot, server))) {
             return true;
