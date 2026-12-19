@@ -226,6 +226,7 @@ final class AsymmetricSecureDataHelper {
             candidates.add(staged);
         } else {
             candidates.add(canonical);
+            candidates.add(staged);
         }
         for (int suffix = 2; suffix <= 4; suffix++) {
             candidates.add(numberedAsymmetricRotationAlias(storageKey, suffix));

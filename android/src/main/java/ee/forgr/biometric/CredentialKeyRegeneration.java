@@ -106,6 +106,10 @@ final class CredentialKeyRegeneration {
     static String pickRotationDestination(SharedPreferences prefs, String server, String activeAlias) throws GeneralSecurityException {
         java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
         candidates.add(rotationDestinationForActiveAlias(activeAlias, server));
+        String staged = stagedAlias(server);
+        if (!staged.equals(activeAlias)) {
+            candidates.add(staged);
+        }
         for (int suffix = 2; suffix <= 4; suffix++) {
             candidates.add(numberedRotationAlias(server, suffix));
         }

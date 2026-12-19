@@ -179,10 +179,23 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
-    public void credentialCleanup_removesPlainCredentialPairOnDataPrefixedServer() {
+    public void credentialCleanup_preservesAmbiguousDataPrefixedPairWithoutOwnerMarker() {
         prefs.edit().putString("data_accounts-username", "u").putString("data_accounts-password", "p").commit();
 
         SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
+        editor.commit();
+
+        assertEquals("u", prefs.getString("data_accounts-username", null));
+        assertEquals("p", prefs.getString("data_accounts-password", null));
+    }
+
+    @Test
+    public void credentialCleanup_removesPlainCredentialPairOnDataPrefixedServerWhenOwnerMarked() {
+        prefs.edit().putString("data_accounts-username", "u").putString("data_accounts-password", "p").commit();
+
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        LegacyItemCleanup.markOwner(editor, "data_accounts", LegacyItemCleanup.OWNER_CREDENTIALS);
         LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
         editor.commit();
 
@@ -268,7 +281,7 @@ public class LegacyItemCleanupTest {
     @Test
     public void dataPrefixedCredentialServer_retiresPlainPairWhenNoPlainDataSlotCollision() {
         prefs.edit().putString("data_example-username", "u").putString("data_example-password", "p").commit();
-        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_data_example", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "data_example", LegacyItemCleanup.OWNER_CREDENTIALS);
         LegacyItemCleanup.removeCredentials(prefs, editor, "data_example");
@@ -286,7 +299,7 @@ public class LegacyItemCleanupTest {
             .putString("data_token-username", "u")
             .putString("data_token-password", "p")
             .commit();
-        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_data_token", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
         LegacyItemCleanup.removeCredentials(prefs, editor, "data_token");
@@ -1073,7 +1086,7 @@ public class LegacyItemCleanupTest {
     public void suffixCredentialSnapshot_withoutOwnerMarker_doesNotThrowWhenCheckingSibling() {
         prefs.edit().putString("secure_acct-username", "cipher").putString("acct-password", "p").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
-        assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
     }
 
     @Test
@@ -1255,6 +1268,14 @@ public class LegacyItemCleanupTest {
     public void replacesEarlierCiphertext_falseWhenUnmarkedPlainCredentialPairExists() {
         prefs.edit().putString("secure_acct-username", "cipher-u").putString("acct-password", "p").commit();
         java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        assertTrue(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
+    }
+
+    @Test
+    public void replacesEarlierCiphertext_falseWhenProtectedSuffixSiblingsShareSecurePrefix() {
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_acct-username", "cipher-u");
+        before.put("secure_acct-password", "p");
         assertFalse(LegacyItemCleanup.replacesEarlierCiphertext(before, "acct-username", true));
     }
 

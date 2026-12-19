@@ -96,6 +96,17 @@ public class CredentialKeyRegenerationTest {
     }
 
     @Test
+    public void pickRotationDestination_includesUnnumberedStagedWhenActiveIsNumbered() throws Exception {
+        String server = "example.com";
+        String active = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
+        String staged = CredentialKeyRegeneration.stagedAlias(server);
+        String canonical = CredentialKeyRegeneration.canonicalAlias(server);
+        prefs.edit().putString(LegacyItemCleanup.credentialUsernameKey(canonical), "u").commit();
+        String picked = CredentialKeyRegeneration.pickRotationDestination(prefs, server, active);
+        assertEquals(staged, picked);
+    }
+
+    @Test
     public void example2ProtectedPayload_reservesStagedAliasFromExampleDeletion() throws Exception {
         String example2Staged = CredentialKeyRegeneration.stagedAlias("example_2");
         prefs

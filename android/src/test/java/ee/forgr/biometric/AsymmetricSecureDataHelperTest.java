@@ -332,6 +332,16 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void pickAsymmetricRotationDestination_includesStagedWhenActiveIsNumbered() throws GeneralSecurityException {
+        String active = AsymmetricSecureDataHelper.numberedAsymmetricRotationAlias(STORAGE_KEY, 2);
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
+        prefs.edit().putString(LegacyItemCleanup.credentialUsernameKey(canonical), "u").commit();
+        String picked = AsymmetricSecureDataHelper.pickAsymmetricRotationDestination(prefs, STORAGE_KEY, active);
+        assertEquals(staged, picked);
+    }
+
+    @Test
     public void pickAsymmetricRotationDestination_neverSelectsActiveAlias() throws GeneralSecurityException {
         String active = AsymmetricSecureDataHelper.numberedAsymmetricRotationAlias(STORAGE_KEY, 2);
         String picked = AsymmetricSecureDataHelper.pickAsymmetricRotationDestination(prefs, STORAGE_KEY, active);

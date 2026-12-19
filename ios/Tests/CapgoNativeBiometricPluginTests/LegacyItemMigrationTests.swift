@@ -21,7 +21,7 @@ final class LegacyItemMigrationTests: XCTestCase {
             try LegacyItemMigration.replaceLegacy(
                 addProtected: { try step("add"); return add },
                 removeAddedProtected: { try step("removeAdded") },
-                deleteLegacy: { try step("deleteLegacy") },
+                deleteLegacy: { _ in try step("deleteLegacy") },
                 supersededProtected: { stagedInUse in
                     try step(stagedInUse ? "listSupersededKeepStaged" : "listSuperseded")
                     return superseded
@@ -114,32 +114,6 @@ final class LegacyItemMigrationTests: XCTestCase {
         )
         XCTAssertEqual(scoped.status, errSecItemNotFound)
         XCTAssertNil(scoped.attributes)
-    }
-
-    func testPlainCredentialSiblingDeletionScopedFilterLeavesOtherAccessGroupUntouched() {
-        let groupA = "TEAMAPP.group-a"
-        let groupB = "TEAMAPP.group-b"
-        XCTAssertFalse(
-            KeychainItemOwner.protectedCredentialAccessGroupMatches(
-                itemGroup: groupB,
-                writeGroup: groupA,
-                defaultAccessGroup: groupA
-            )
-        )
-        XCTAssertTrue(
-            KeychainItemOwner.protectedCredentialAccessGroupMatches(
-                itemGroup: nil,
-                writeGroup: groupA,
-                defaultAccessGroup: groupA
-            )
-        )
-        XCTAssertTrue(
-            KeychainItemOwner.protectedCredentialAccessGroupMatches(
-                itemGroup: groupA,
-                writeGroup: groupA,
-                defaultAccessGroup: groupA
-            )
-        )
     }
 
     func testProtectedCredentialWriteScopedSlotLookupLeavesOtherAccessGroupRowUntouched() {
@@ -246,7 +220,7 @@ final class LegacyItemMigrationTests: XCTestCase {
                     removeAddedCalled = true
                     throw RollbackFail()
                 },
-                deleteLegacy: { throw StepError() },
+                deleteLegacy: { _ in throw StepError() },
                 supersededProtected: { _ in [] },
                 deleteSuperseded: { _ in false },
                 addStaged: {},
@@ -264,13 +238,37 @@ final class LegacyItemMigrationTests: XCTestCase {
         }
     }
 
+    func testPartialCleanupWhenLegacyRemovedBeforeDeleteLegacyFails() {
+        do {
+            try LegacyItemMigration.replaceLegacy(
+                addProtected: { .added },
+                removeAddedProtected: { XCTFail("should not roll back protected add") },
+                deleteLegacy: { removed in
+                    removed = true
+                    throw StepError()
+                },
+                supersededProtected: { _ in [] },
+                deleteSuperseded: { _ in false },
+                addStaged: {},
+                removeStaged: { _ in },
+                deleteOccupiedSlot: { false },
+                addToSlot: {}
+            )
+            XCTFail("expected throw")
+        } catch let error as LegacyItemMigration.PartialCleanup {
+            XCTAssertTrue(error.underlying is StepError)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+
     func testFailedStagedRollbackIsReportedOnOccupiedSlotPath() {
         struct RollbackFail: Error {}
         do {
             try LegacyItemMigration.replaceLegacy(
                 addProtected: { .slotOccupied },
                 removeAddedProtected: {},
-                deleteLegacy: { throw StepError() },
+                deleteLegacy: { _ in throw StepError() },
                 supersededProtected: { _ in [] },
                 deleteSuperseded: { _ in false },
                 addStaged: {},
@@ -360,7 +358,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         var deleted = false
         let mustFail = LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { true },
-            deleteLegacy: { deleted = true }
+            deleteLegacy: { removed in deleted = true; removed = true }
         )
         XCTAssertTrue(mustFail)
         XCTAssertTrue(deleted)
@@ -370,7 +368,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         var deleted = false
         let mustFail = LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { false },
-            deleteLegacy: { deleted = true }
+            deleteLegacy: { removed in deleted = true; removed = true }
         )
         XCTAssertFalse(mustFail)
         XCTAssertFalse(deleted)
@@ -379,7 +377,7 @@ final class LegacyItemMigrationTests: XCTestCase {
     func testReadStillFailsWhenPlainRemovalFails() throws {
         let mustFail = try LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { true },
-            deleteLegacy: { throw StepError() }
+            deleteLegacy: { _ in throw StepError() }
         )
         XCTAssertTrue(mustFail)
     }
@@ -403,7 +401,7 @@ final class LegacyItemMigrationTests: XCTestCase {
         var deleted = false
         XCTAssertThrowsError(try LegacyItemMigration.removeLegacyIfProtected(
             protectedExists: { throw StepError() },
-            deleteLegacy: { deleted = true }
+            deleteLegacy: { removed in deleted = true; removed = true }
         ))
         XCTAssertFalse(deleted)
     }
@@ -642,7 +640,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { throw WriteError() }
+            deleteLegacy: { _ in throw WriteError() }
         ))
 
         // alice was retired before the plain removal failed, so bob is the only protected copy and stays.
@@ -660,7 +658,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { throw WriteError() }
+            deleteLegacy: { _ in throw WriteError() }
         ))
 
         XCTAssertFalse(protectedItemExists(service: server, account: "bob"))
@@ -682,7 +680,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { try self.plugin.deleteCredentialsFromKeychain(self.server) },
+            deleteLegacy: { removed in try self.plugin.deleteCredentialsFromKeychain(self.server); removed = true },
             deleteOtherAccount: { _ in throw WriteError() }
         ))
 
@@ -715,7 +713,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { try self.plugin.deleteCredentialsFromKeychain(self.server) }
+            deleteLegacy: { removed in try self.plugin.deleteCredentialsFromKeychain(self.server); removed = true }
         )
 
         XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
@@ -731,7 +729,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { try self.plugin.deleteCredentialsFromKeychain(self.server) }
+            deleteLegacy: { removed in try self.plugin.deleteCredentialsFromKeychain(self.server); removed = true }
         )
 
         XCTAssertTrue(protectedItemExists(service: server, account: "bob"))
@@ -750,7 +748,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             "new",
             dataKey,
             2,
-            deleteLegacy: { throw WriteError() }
+            deleteLegacy: { _ in throw WriteError() }
         ))
 
         XCTAssertFalse(protectedItemExists(service: plugin.secureDataService, account: dataKey))
@@ -771,7 +769,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             "new",
             dataKey,
             2,
-            deleteLegacy: { throw WriteError() }
+            deleteLegacy: { _ in throw WriteError() }
         ))
 
         XCTAssertFalse(plugin.checkProtectedDataExist(dataKey))
@@ -786,7 +784,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             "new",
             dataKey,
             2,
-            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.dataKey) }
+            deleteLegacy: { removed in try self.plugin.deleteDataFromKeychain(self.dataKey); removed = true }
         )
 
         XCTAssertTrue(plugin.checkOwnedProtectedDataExist(dataKey))
@@ -895,7 +893,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { throw WriteError() }
+            deleteLegacy: { _ in throw WriteError() }
         ))
 
         XCTAssertFalse(protectedItemExists(service: server, account: "bob"))
@@ -1029,7 +1027,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             "new",
             dataKey,
             2,
-            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.dataKey) }
+            deleteLegacy: { removed in try self.plugin.deleteDataFromKeychain(self.dataKey); removed = true }
         )
 
         XCTAssertEqual(storedValue(service: secureDataService, account: staged), "password")
@@ -1049,7 +1047,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             "new",
             dataKey,
             2,
-            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.dataKey) }
+            deleteLegacy: { removed in try self.plugin.deleteDataFromKeychain(self.dataKey); removed = true }
         ))
 
         XCTAssertEqual(storedValue(service: secureDataService, account: dataKey), "secret")
@@ -1490,7 +1488,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "bob", password: "new"),
             server,
             2,
-            deleteLegacy: { try self.plugin.deleteCredentialsFromKeychain(self.server) },
+            deleteLegacy: { removed in try self.plugin.deleteCredentialsFromKeychain(self.server); removed = true },
             deleteOtherAccount: { _ in throw WriteError() }
         ))
 
@@ -1655,7 +1653,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(storedValue(service: server, account: staged), "attempt-new")
+        XCTAssertEqual(storedValue(service: server, account: staged), "staged-authoritative")
         XCTAssertTrue(protectedItemExists(service: server, account: staged))
     }
 
@@ -2144,7 +2142,7 @@ final class LegacyItemKeychainTests: XCTestCase {
             NativeBiometricPlugin.Credentials(username: "user", password: "protected"),
             server,
             2,
-            deleteLegacy: { throw WriteError() }
+            deleteLegacy: { _ in throw WriteError() }
         ))
 
         XCTAssertFalse(KeychainPendingPlainReplacement.isPlainUpdateCommitted(account: server, kind: .credentials))

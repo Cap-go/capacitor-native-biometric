@@ -123,9 +123,32 @@ final class LegacyItemCleanup {
      * `accounts-username`) rather than credentials for server `data_accounts`. Without an owner marker, only a
      * complete username and password pair is treated as credential storage.
      */
-    private static boolean plainCredentialFieldOwnershipEstablished(SharedPreferences prefs, String server, String fieldKey) {
-        Integer owner = recordedOwner(prefs.getAll(), fieldKey);
+    private static Integer pendingOrRecordedOwner(SharedPreferences prefs, SharedPreferences.Editor editor, String key) {
+        String marker = ownerKey(key);
+        if (editor instanceof TrackingEditor) {
+            TrackingEditor tracked = (TrackingEditor) editor;
+            if (tracked.mutatedKeys().contains(marker)) {
+                Object pending = tracked.intendedValues().get(marker);
+                if (pending instanceof Integer) {
+                    return (Integer) pending;
+                }
+                return null;
+            }
+        }
+        return recordedOwner(prefs.getAll(), key);
+    }
+
+    private static boolean plainCredentialFieldOwnershipEstablished(
+        SharedPreferences prefs,
+        SharedPreferences.Editor editor,
+        String server,
+        String fieldKey
+    ) {
+        Integer owner = pendingOrRecordedOwner(prefs, editor, fieldKey);
         if (Integer.valueOf(OWNER_CREDENTIALS).equals(owner)) {
+            return true;
+        }
+        if (Integer.valueOf(OWNER_CREDENTIALS).equals(pendingOrRecordedOwner(prefs, editor, server))) {
             return true;
         }
         if (owner != null) {
@@ -134,7 +157,7 @@ final class LegacyItemCleanup {
         if (!fieldKey.startsWith(DATA_KEY_PREFIX)) {
             return true;
         }
-        return prefs.contains(credentialUsernameKey(server)) && prefs.contains(credentialPasswordKey(server));
+        return false;
     }
 
     private static void maybeRemovePlainCredentialField(
@@ -146,11 +169,11 @@ final class LegacyItemCleanup {
         if (!(prefs.getAll().get(fieldKey) instanceof String)) {
             return;
         }
-        Integer owner = recordedOwner(prefs.getAll(), fieldKey);
+        Integer owner = pendingOrRecordedOwner(prefs, editor, fieldKey);
         if (owner != null && owner != OWNER_CREDENTIALS) {
             return;
         }
-        if (!plainCredentialFieldOwnershipEstablished(prefs, server, fieldKey)) {
+        if (!plainCredentialFieldOwnershipEstablished(prefs, editor, server, fieldKey)) {
             return;
         }
         editor.remove(fieldKey);
@@ -585,8 +608,17 @@ final class LegacyItemCleanup {
         return Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(snapshot, storageKey));
     }
 
-    private static boolean looksLikePlainCredentialHalfInSnapshot(java.util.Map<String, ?> snapshot, String prefKey) {
+    private static boolean looksLikePlainCredentialHalfInSnapshot(
+        java.util.Map<String, ?> snapshot,
+        String prefKey,
+        String securePayloadName
+    ) {
         if (!(snapshot.get(prefKey) instanceof String)) {
+            return false;
+        }
+        boolean securePayload = securePayloadName.startsWith(SECURE_PREFIX);
+        boolean prefKeySecured = prefKey.startsWith(SECURE_PREFIX);
+        if (securePayload != prefKeySecured) {
             return false;
         }
         if (prefKey.startsWith(SECURE_PREFIX)) {
@@ -596,6 +628,23 @@ final class LegacyItemCleanup {
             }
         }
         return true;
+    }
+
+    private static String credentialSiblingPrefKeyForSecureName(String secureName, boolean usernameSide) {
+        String storageKey = storageKeyFromSecurePayloadName(secureName);
+        boolean secured = secureName.startsWith(SECURE_PREFIX);
+        if (usernameSide) {
+            if (!storageKey.endsWith(USERNAME_SUFFIX)) {
+                return null;
+            }
+            String base = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length());
+            return secured ? SECURE_PREFIX + base + PASSWORD_SUFFIX : credentialPasswordKey(base);
+        }
+        if (!storageKey.endsWith(PASSWORD_SUFFIX)) {
+            return null;
+        }
+        String base = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length());
+        return secured ? SECURE_PREFIX + base + USERNAME_SUFFIX : credentialUsernameKey(base);
     }
 
     private static boolean isDataOwnedStorageKey(java.util.Map<String, ?> snapshot, String storageKey) {
@@ -622,17 +671,15 @@ final class LegacyItemCleanup {
             if (isDataOwnedStorageKey(snapshot, storageKey)) {
                 return false;
             }
-            String siblingServer = storageKey.substring(0, storageKey.length() - USERNAME_SUFFIX.length()) + PASSWORD_SUFFIX;
-            String siblingPlainKey = credentialPasswordKey(siblingServer.substring(0, siblingServer.length() - PASSWORD_SUFFIX.length()));
-            return looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey);
+            String siblingPlainKey = credentialSiblingPrefKeyForSecureName(secureName, true);
+            return siblingPlainKey != null && looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey, secureName);
         }
         if (storageKey.endsWith(PASSWORD_SUFFIX)) {
             if (isDataOwnedStorageKey(snapshot, storageKey)) {
                 return false;
             }
-            String siblingServer = storageKey.substring(0, storageKey.length() - PASSWORD_SUFFIX.length()) + USERNAME_SUFFIX;
-            String siblingPlainKey = credentialUsernameKey(siblingServer.substring(0, siblingServer.length() - USERNAME_SUFFIX.length()));
-            return looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey);
+            String siblingPlainKey = credentialSiblingPrefKeyForSecureName(secureName, false);
+            return siblingPlainKey != null && looksLikePlainCredentialHalfInSnapshot(snapshot, siblingPlainKey, secureName);
         }
         return false;
     }

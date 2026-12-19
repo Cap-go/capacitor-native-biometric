@@ -1295,6 +1295,9 @@ public class AuthActivity extends AppCompatActivity {
             if (e instanceof UserNotAuthenticatedException) {
                 throw e;
             }
+            if (credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null) {
+                throw e;
+            }
             // KeyPermanentlyInvalidatedException (biometric enrollment changed) — delete and recreate.
             deleteCredentialKey(ks, server);
             key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);

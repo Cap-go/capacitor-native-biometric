@@ -363,6 +363,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// True when `addStaged` overwrote an owned staged credential in place; rollback must not delete it.
     private var ownedStagedCredentialRecoveredInPlace = false
+    private var ownedStagedCredentialRollbackSnapshot: Credentials?
 
     private enum PlainReplacementMarkerSnapshot {
         case absent
@@ -384,9 +385,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    struct PlainLegacyCleanupScope {
+        let accessGroup: String?
+        let scoped: Bool
+    }
+
     private enum PlainLegacyReadOutcome {
         case allowPlainRead
-        case rejectPlainReadDeleteLegacyIfPresent
+        case rejectPlainReadDeleteLegacyIfPresent(scope: PlainLegacyCleanupScope)
         /// Pending plain-replacement marker: block plain reads but keep the plain row until protected cleanup finishes.
         case rejectPlainReadWithoutDeletingPlain
         case rejectPlainReadKeepLegacy(Error)
@@ -727,13 +733,27 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return .rejectPlainReadKeepLegacy(KeychainError.unhandledError(status: errSecDecode))
         case .committed:
             return .allowPlainRead
-        case .uncommitted, .absent:
+        case .uncommitted:
             switch ownedProtectedDataMigrationLookup(key) {
             case .owned:
-                return .rejectPlainReadDeleteLegacyIfPresent
+                return .rejectPlainReadWithoutDeletingPlain
             case .absent:
                 if stagedProtectedDataWithoutCanonicalData(key) {
-                    return .rejectPlainReadDeleteLegacyIfPresent
+                    return .rejectPlainReadWithoutDeletingPlain
+                }
+                return .allowPlainRead
+            case .unknown(let error):
+                return .rejectPlainReadKeepLegacy(error)
+            }
+        case .absent:
+            switch ownedProtectedDataMigrationLookup(key) {
+            case .owned:
+                let scope = try protectedDataPlainCleanupScope(key)
+                return .rejectPlainReadDeleteLegacyIfPresent(scope: scope)
+            case .absent:
+                if stagedProtectedDataWithoutCanonicalData(key) {
+                    let scope = try protectedDataPlainCleanupScope(key)
+                    return .rejectPlainReadDeleteLegacyIfPresent(scope: scope)
                 }
                 return .allowPlainRead
             case .unknown(let error):
@@ -760,15 +780,37 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return .allowPlainRead
         case .absent:
             let scope = try plainCredentialLegacyProtectedCheckScope(server)
+            let cleanupScope = PlainLegacyCleanupScope(accessGroup: scope.group, scoped: scope.scoped)
             if try checkProtectedCredentialsExist(
                 server,
                 matchingAccessGroup: scope.group,
                 scopedToAccessGroup: scope.scoped
             ) {
-                return .rejectPlainReadDeleteLegacyIfPresent
+                return .rejectPlainReadDeleteLegacyIfPresent(scope: cleanupScope)
             }
             return .allowPlainRead
         }
+    }
+
+    private func protectedDataPlainCleanupScope(_ key: String) throws -> PlainLegacyCleanupScope {
+        let slot = dataAccount(key)
+        let accounts = [slot] + KeychainItemOwner.stagedAccounts(for: slot)
+        for account in accounts {
+            switch classifyOwnedProtectedDataSlot(service: secureDataService, account: account, staged: account != slot) {
+            case .owned:
+                let lookup = slotAttributes(service: secureDataService, account: account)
+                if lookup.status == errSecSuccess,
+                   let group = lookup.attributes?[kSecAttrAccessGroup as String] as? String {
+                    return PlainLegacyCleanupScope(accessGroup: group, scoped: true)
+                }
+                return PlainLegacyCleanupScope(accessGroup: nil, scoped: false)
+            case .unknown(let error):
+                throw error
+            case .absent, .otherItem:
+                continue
+            }
+        }
+        return PlainLegacyCleanupScope(accessGroup: nil, scoped: false)
     }
 
     private func plainCredentialLegacyProtectedCheckScope(
@@ -933,7 +975,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     value,
                     key,
                     accessControl,
-                    deleteLegacy: { try self.deletePlainLegacyFinishingProtectedDataWrite(key) }
+                    deleteLegacy: { removed in
+                        try self.deletePlainLegacyFinishingProtectedDataWrite(key)
+                        removed = true
+                    }
                 )
                 try clearPendingPlainDataMarkerAfterReplacement(dataAccount(key))
                 call.resolve()
@@ -1430,6 +1475,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func deleteAllPlainDataRows(forKey key: String) throws {
+        try deletePlainDataRows(forKey: key, matchingAccessGroup: nil, filterToAccessGroup: false)
+    }
+
+    private func deletePlainDataRows(
+        forKey key: String,
+        matchingAccessGroup: String?,
+        filterToAccessGroup: Bool
+    ) throws {
         let account = dataAccount(key)
         let context = LAContext()
         context.interactionNotAllowed = true
@@ -1449,6 +1502,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let items = item as? [[String: Any]] else { return }
         var seenPersistentRefs = Set<Data>()
         for attributes in items {
+            if filterToAccessGroup, let matchingAccessGroup {
+                let itemGroup = attributes[kSecAttrAccessGroup as String] as? String
+                if itemGroup != matchingAccessGroup {
+                    continue
+                }
+            }
             if let ref = attributes[kSecValuePersistentRef as String] as? Data {
                 if seenPersistentRefs.contains(ref) { continue }
                 seenPersistentRefs.insert(ref)
@@ -1472,10 +1531,14 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Looks up the attributes of an item without reading its value, so no prompt is shown.
-    func slotAttributes(service: String, account: String) -> (status: OSStatus, attributes: [String: Any]?) {
+    func slotAttributes(
+        service: String,
+        account: String,
+        matchingAccessGroup: String? = nil
+    ) -> (status: OSStatus, attributes: [String: Any]?) {
         let context = LAContext()
         context.interactionNotAllowed = true
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -1483,6 +1546,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             kSecReturnAttributes as String: true,
             kSecUseAuthenticationContext as String: context
         ]
+        if let matchingAccessGroup {
+            query[kSecAttrAccessGroup as String] = matchingAccessGroup
+        }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         return (status, item as? [String: Any])
@@ -1526,7 +1592,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ value: String,
         _ key: String,
         _ accessControl: Int,
-        deleteLegacy: () throws -> Void = {}
+        deleteLegacy: (inout Bool) throws -> Void = { _ in }
     ) throws {
         let slot = dataAccount(key)
         let staged = KeychainItemOwner.stagedAccount(slot)
@@ -1556,7 +1622,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             },
             removeAddedProtected: { _ = try self.deleteProtectedDataItem(account: slot) },
-            deleteLegacy: deleteLegacy,
+            deleteLegacy: { removed in
+                try deleteLegacy(&removed)
+            },
             supersededProtected: { stagedInUse in
                 // A staged copy left by an earlier write is superseded by the new value at the slot. Only a row with
                 // the staged data tag is one: a credential or the data of another key at that account is left alone.
@@ -1629,14 +1697,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         switch try plainDataLegacyReadOutcome(key) {
         case .allowPlainRead:
             return false
-        case .rejectPlainReadDeleteLegacyIfPresent:
-            try? deleteDataFromKeychain(key)
+        case .rejectPlainReadDeleteLegacyIfPresent(let scope):
+            try? deletePlainDataRowsScopedForProtectedRead(key, scope: scope)
             return true
         case .rejectPlainReadWithoutDeletingPlain:
             return true
         case .rejectPlainReadKeepLegacy(let error):
             throw error
         }
+    }
+
+    private func deletePlainDataRowsScopedForProtectedRead(_ key: String, scope: PlainLegacyCleanupScope) throws {
+        if scope.scoped, let group = scope.accessGroup {
+            try deletePlainDataRows(forKey: key, matchingAccessGroup: group, filterToAccessGroup: true)
+            return
+        }
+        try deletePlainDataRowForMigrationCleanup(key)
     }
 
     /// True when only a staged protected copy remains at the canonical account and the plain row is stale.
@@ -2033,22 +2109,23 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ credentials: Credentials,
         _ server: String,
         _ accessControl: Int,
-        deleteLegacy: (() throws -> Void)? = nil,
+        deleteLegacy: ((inout Bool) throws -> Void)? = nil,
         deleteOtherAccount: ((String) throws -> Bool)? = nil
     ) throws {
         ownedStagedCredentialRecoveredInPlace = false
+        ownedStagedCredentialRollbackSnapshot = nil
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let plainWriteGroup = try? plainCredentialRowForWrite(server, credentials.username)?.accessGroup
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
         let intendedWriteGroup = plainWriteGroup ?? defaultAccessGroup
         let scopeWritesToGroup = intendedWriteGroup != nil
         let canonicalSlot = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: credentials.username),
+            slotAttributes(service: server, account: credentials.username, matchingAccessGroup: intendedWriteGroup),
             writeGroup: intendedWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
         let stagedSlot = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username),
+            slotAttributes(service: server, account: staged.username, matchingAccessGroup: intendedWriteGroup),
             writeGroup: intendedWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2081,7 +2158,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     return .added
                 } catch KeychainError.duplicateItem {
                     let slot = Self.slotLookupScopedToProtectedWriteGroup(
-                        self.slotAttributes(service: server, account: credentials.username),
+                        self.slotAttributes(
+                            service: server,
+                            account: credentials.username,
+                            matchingAccessGroup: intendedWriteGroup
+                        ),
                         writeGroup: intendedWriteGroup,
                         defaultAccessGroup: defaultAccessGroup
                     )
@@ -2127,7 +2208,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
                 _ = try self.deleteProtectedCredentialItem(service: server, account: credentials.username, attributes: attributes)
             },
-            deleteLegacy: {
+            deleteLegacy: { removed in
                 if let deleteLegacy {
                     try deleteLegacy()
                 } else {
@@ -2137,6 +2218,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         scopedToAccessGroup: scopeSuperseded
                     )
                 }
+                removed = true
             },
             supersededProtected: { stagedInUse in
                 try self.protectedCredentialAccounts(
@@ -2159,14 +2241,35 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 )
             },
             removeStaged: { isRollback in
-                if isRollback && self.ownedStagedCredentialRecoveredInPlace {
-                    return
+                let matchingWriteGroup = intendedWriteGroup ?? protectedWriteAccessGroup
+                if isRollback {
+                    if let rollback = self.ownedStagedCredentialRollbackSnapshot {
+                        _ = try? self.deleteStagedCredentialItem(
+                            service: server,
+                            account: staged.username,
+                            failIfKept: false,
+                            matchingWriteGroup: matchingWriteGroup,
+                            defaultAccessGroup: defaultAccessGroup
+                        )
+                        try self.storeProtectedCredentials(
+                            rollback,
+                            server,
+                            accessControl,
+                            staged: true,
+                            accessGroup: protectedWriteAccessGroup
+                        )
+                        self.ownedStagedCredentialRollbackSnapshot = nil
+                        return
+                    }
+                    if self.ownedStagedCredentialRecoveredInPlace {
+                        return
+                    }
                 }
                 _ = try self.deleteStagedCredentialItem(
                     service: server,
                     account: staged.username,
                     failIfKept: false,
-                    matchingWriteGroup: intendedWriteGroup ?? protectedWriteAccessGroup,
+                    matchingWriteGroup: matchingWriteGroup,
                     defaultAccessGroup: defaultAccessGroup
                 )
             },
@@ -2199,9 +2302,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         intendedWriteGroup: String?,
         defaultAccessGroup: String?
     ) throws -> Bool {
+        let writeGroup = intendedWriteGroup ?? accessGroup
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: server, account: staged.username),
-            writeGroup: intendedWriteGroup ?? accessGroup,
+            slotAttributes(service: server, account: staged.username, matchingAccessGroup: writeGroup),
+            writeGroup: writeGroup,
             defaultAccessGroup: defaultAccessGroup
         )
         switch KeychainItemOwner.classifyStagedSlot(
@@ -2219,22 +2323,30 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             )
             return false
         case .removable:
-            guard let attributes = lookup.attributes,
-                  let passwordData = staged.password.data(using: .utf8)
-            else {
-                throw KeychainError.unexpectedPasswordData
+            guard let attributes = lookup.attributes else {
+                throw KeychainError.unhandledError(status: errSecInternalError)
             }
-            let query = KeychainItemOwner.deletionQuery(
-                service: server,
-                account: staged.username,
-                attributes: attributes
+            let existingPassword: String?
+            if let data = attributes[kSecValueData as String] as? Data {
+                existingPassword = String(data: data, encoding: .utf8)
+            } else {
+                existingPassword = nil
+            }
+            if let existingPassword, existingPassword == staged.password {
+                return true
+            }
+            if let existingPassword {
+                ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
+            }
+            _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
+            try storeProtectedCredentials(
+                staged,
+                server,
+                accessControl,
+                staged: true,
+                accessGroup: accessGroup
             )
-            let status = SecItemUpdate(
-                query as CFDictionary,
-                [kSecValueData as String: passwordData] as CFDictionary
-            )
-            guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
-            return true
+            return false
         case .kept:
             throw KeychainError.duplicateItem
         case .unknown(let status):
@@ -2253,7 +2365,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         defaultAccessGroup: String?
     ) throws -> Bool {
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
-            slotAttributes(service: service, account: account),
+            slotAttributes(service: service, account: account, matchingAccessGroup: matchingWriteGroup),
             writeGroup: matchingWriteGroup,
             defaultAccessGroup: defaultAccessGroup
         )
@@ -2293,8 +2405,17 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         switch try plainCredentialsLegacyReadOutcome(server) {
         case .allowPlainRead:
             return false
-        case .rejectPlainReadDeleteLegacyIfPresent:
-            try? deleteScopedPlainCredentialRowsForMigration(forServer: server, exceptUsername: nil)
+        case .rejectPlainReadDeleteLegacyIfPresent(let scope):
+            if scope.scoped, let group = scope.accessGroup {
+                try? deletePlainCredentialRows(
+                    forServer: server,
+                    exceptUsername: nil,
+                    matchingAccessGroup: group,
+                    filterRowsToAccessGroupScope: true
+                )
+            } else {
+                try? deletePlainCredentialRows(forServer: server, exceptUsername: nil, matchingAccessGroup: nil)
+            }
             return true
         case .rejectPlainReadWithoutDeletingPlain:
             return true

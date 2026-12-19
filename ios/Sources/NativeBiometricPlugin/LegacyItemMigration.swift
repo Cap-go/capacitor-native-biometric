@@ -32,7 +32,7 @@ enum LegacyItemMigration {
     static func replaceLegacy(
         addProtected: () throws -> ProtectedAdd,
         removeAddedProtected: () throws -> Void,
-        deleteLegacy: () throws -> Void,
+        deleteLegacy: (inout Bool) throws -> Void,
         supersededProtected: (_ stagedInUse: Bool) throws -> [String],
         deleteSuperseded: (String) throws -> Bool,
         addStaged: () throws -> Void,
@@ -43,6 +43,7 @@ enum LegacyItemMigration {
         switch try addProtected() {
         case .added:
             var retired = 0
+            var legacyRemoved = false
             do {
                 let superseded = try supersededProtected(false)
                 for item in superseded {
@@ -50,9 +51,12 @@ enum LegacyItemMigration {
                         retired += 1
                     }
                 }
-                try deleteLegacy()
+                try deleteLegacy(&legacyRemoved)
             } catch {
                 if retired == 0 {
+                    if legacyRemoved {
+                        throw PartialCleanup(underlying: error)
+                    }
                     do {
                         try removeAddedProtected()
                     } catch let rollbackError {
@@ -64,6 +68,7 @@ enum LegacyItemMigration {
         case .slotOccupied:
             try addStaged()
             var retired = 0
+            var legacyRemoved = false
             do {
                 let superseded = try supersededProtected(true)
                 for item in superseded {
@@ -74,9 +79,12 @@ enum LegacyItemMigration {
                 if try deleteOccupiedSlot() {
                     retired += 1
                 }
-                try deleteLegacy()
+                try deleteLegacy(&legacyRemoved)
             } catch {
                 if retired == 0 {
+                    if legacyRemoved {
+                        throw PartialCleanup(underlying: error)
+                    }
                     do {
                         try removeStaged(true)
                     } catch let rollbackError {

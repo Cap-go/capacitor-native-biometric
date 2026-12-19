@@ -810,7 +810,7 @@ final class KeychainItemOwnerKeychainTests: XCTestCase {
             "new",
             key,
             2,
-            deleteLegacy: { try self.plugin.deleteDataFromKeychain(self.key) }
+            deleteLegacy: { removed in try self.plugin.deleteDataFromKeychain(self.key); removed = true }
         )
 
         XCTAssertFalse(plugin.checkDataExist(key))
