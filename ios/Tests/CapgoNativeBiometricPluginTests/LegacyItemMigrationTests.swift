@@ -1338,6 +1338,33 @@ final class LegacyItemKeychainTests: XCTestCase {
         )
     }
 
+    func testGetCredentialsFromKeychainIgnoresUsernameMarkerInForeignAccessGroup() throws {
+        let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup()
+            ?? "TEAMAPP.username-marker-scope"
+        let foreignGroup = "\(writeGroup).foreign"
+        defer {
+            try? KeychainPendingPlainReplacement.clearPendingPlainCredentialUsername(
+                logicalServer: server,
+                accessGroup: foreignGroup
+            )
+            deleteInternetPassword(server: server, account: "local")
+        }
+
+        try plugin.storeCredentialsInKeychain(
+            NativeBiometricPlugin.Credentials(username: "local", password: "local-pw"),
+            server
+        )
+        try KeychainPendingPlainReplacement.setPendingPlainCredentialUsername(
+            logicalServer: server,
+            username: "foreign-user",
+            accessGroup: foreignGroup
+        )
+
+        let creds = try plugin.getCredentialsFromKeychain(server)
+        XCTAssertEqual(creds.username, "local")
+        XCTAssertEqual(creds.password, "local-pw")
+    }
+
     func testProtectedCredentialWriteLegacyPlainCleanupLeavesForeignAccessGroupRows() throws {
         let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup()
             ?? "TEAMAPP.protected-legacy-plain-scope"

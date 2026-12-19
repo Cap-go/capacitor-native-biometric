@@ -457,7 +457,7 @@ public class NativeBiometric extends Plugin {
         }
 
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-        String encryptedData = sharedPreferences.getString("secure_" + server, null);
+        String encryptedData = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, server);
         if (encryptedData == null) {
             call.reject("No protected credentials found", "21");
             return;
@@ -623,7 +623,7 @@ public class NativeBiometric extends Plugin {
             String password = sharedPreferences.getString(KEY_ALIAS + "-password", null);
 
             boolean hasUnprotected = username != null && password != null;
-            boolean hasProtected = sharedPreferences.getString("secure_" + KEY_ALIAS, null) != null;
+            boolean hasProtected = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, KEY_ALIAS) != null;
 
             JSObject ret = new JSObject();
             ret.put("isSaved", hasUnprotected || hasProtected);
@@ -790,7 +790,7 @@ public class NativeBiometric extends Plugin {
 
         String storageKey = dataStorageKey(key);
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
-        String encryptedData = sharedPreferences.getString("secure_" + storageKey, null);
+        String encryptedData = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, storageKey);
         if (encryptedData == null) {
             call.reject("No protected data found", "21");
             return;
@@ -867,7 +867,7 @@ public class NativeBiometric extends Plugin {
         String storageKey = dataStorageKey(key);
         SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
         boolean hasUnprotected = sharedPreferences.getString(storageKey, null) != null;
-        boolean hasProtected = sharedPreferences.getString("secure_" + storageKey, null) != null;
+        boolean hasProtected = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, storageKey) != null;
 
         JSObject ret = new JSObject();
         ret.put("isSaved", hasUnprotected || hasProtected);

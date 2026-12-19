@@ -893,6 +893,21 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void readSecurePayloadStringOrNull_returnsNullForIntegerFormatSlot() {
+        prefs
+            .edit()
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey("token_format"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC)
+            .commit();
+        assertNull(LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, "token_format"));
+    }
+
+    @Test
+    public void readSecurePayloadStringOrNull_readsStringCiphertextPayload() {
+        prefs.edit().putString("secure_token", "cipher").commit();
+        assertEquals("cipher", LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, "token"));
+    }
+
+    @Test
     public void secondProtectedCredentialWrite_doesNotRemovePlainDataFieldMarkedByServerOwnerOnly() {
         prefs.edit().putString("secure_data_token", "cipher-one").commit();
         java.util.Map<String, ?> firstSnapshot = LegacyItemCleanup.snapshot(prefs);

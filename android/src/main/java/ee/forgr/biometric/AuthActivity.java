@@ -964,7 +964,7 @@ public class AuthActivity extends AppCompatActivity {
             return false;
         }
         if (server != null && intendedCiphertext != null && prefs != null) {
-            String stored = prefs.getString("secure_" + server, null);
+            String stored = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, server);
             if (intendedCiphertext.equals(stored)) {
                 return false;
             }
@@ -1039,7 +1039,7 @@ public class AuthActivity extends AppCompatActivity {
         try {
             String server = getIntent().getStringExtra("server");
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
+            String encryptedData = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, server);
             if (encryptedData == null) {
                 finishActivity("error", 21, "No protected data found");
                 return;

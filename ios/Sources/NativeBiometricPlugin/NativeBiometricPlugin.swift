@@ -2763,22 +2763,79 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 throw KeychainError.unhandledError(status: errSecInternalError)
             }
             let pendingAccount = KeychainItemOwner.pendingWriteStagedAccount(canonical)
-            _ = try deleteStagedCredentialItem(
-                service: server,
-                account: pendingAccount,
-                failIfKept: false,
-                matchingWriteGroup: writeGroup,
+            let pendingLookup = Self.slotLookupScopedToProtectedWriteGroup(
+                slotAttributes(service: server, account: pendingAccount, matchingAccessGroup: writeGroup),
+                writeGroup: writeGroup,
                 defaultAccessGroup: defaultAccessGroup
             )
-            try storeProtectedCredentials(
-                Credentials(username: pendingAccount, password: staged.password),
-                server,
-                accessControl,
-                staged: true,
-                accessGroup: accessGroup
-            )
-            ownedStagedCredentialPendingWriteAccount = pendingAccount
-            return true
+            switch KeychainItemOwner.classifyStagedSlot(
+                lookupStatus: pendingLookup.status,
+                attributes: pendingLookup.attributes,
+                tag: KeychainItemOwner.stagedCredentialsTag
+            ) {
+            case .removable:
+                guard let pendingAttributes = pendingLookup.attributes else {
+                    throw KeychainError.unhandledError(status: errSecInternalError)
+                }
+                if try updateStagedProtectedCredentialPassword(
+                    service: server,
+                    account: pendingAccount,
+                    attributes: pendingAttributes,
+                    password: staged.password
+                ) {
+                    ownedStagedCredentialPendingWriteAccount = pendingAccount
+                    return true
+                }
+                let restorePassword = try protectedCredentialPassword(
+                    service: server,
+                    account: pendingAccount,
+                    attributes: pendingAttributes
+                )
+                _ = try deleteStagedCredentialItem(
+                    service: server,
+                    account: pendingAccount,
+                    failIfKept: false,
+                    matchingWriteGroup: writeGroup,
+                    defaultAccessGroup: defaultAccessGroup
+                )
+                do {
+                    try storeProtectedCredentials(
+                        Credentials(username: pendingAccount, password: staged.password),
+                        server,
+                        accessControl,
+                        staged: true,
+                        accessGroup: accessGroup
+                    )
+                } catch {
+                    if let restorePassword {
+                        try storeProtectedCredentials(
+                            Credentials(username: pendingAccount, password: restorePassword),
+                            server,
+                            accessControl,
+                            staged: true,
+                            accessGroup: accessGroup
+                        )
+                        ownedStagedCredentialPendingWriteAccount = pendingAccount
+                    }
+                    throw error
+                }
+                ownedStagedCredentialPendingWriteAccount = pendingAccount
+                return true
+            case .absent:
+                try storeProtectedCredentials(
+                    Credentials(username: pendingAccount, password: staged.password),
+                    server,
+                    accessControl,
+                    staged: true,
+                    accessGroup: accessGroup
+                )
+                ownedStagedCredentialPendingWriteAccount = pendingAccount
+                return true
+            case .kept:
+                throw KeychainError.duplicateItem
+            case .unknown(let status):
+                throw KeychainError.unhandledError(status: status)
+            }
         case .kept:
             throw KeychainError.duplicateItem
         case .unknown(let status):
@@ -3299,7 +3356,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if try removeLegacyCredentialsIfProtected(server) {
             throw KeychainError.noPassword
         }
-        let preferred = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(logicalServer: server)
+        let scope = try plainCredentialLegacyProtectedCheckScope(server)
+        let markerGroup = scope.scoped ? scope.group : nil
+        let preferred = try KeychainPendingPlainReplacement.pendingPlainCredentialUsernameSnapshot(
+            logicalServer: server,
+            accessGroup: markerGroup
+        )
         switch preferred {
         case .username(let name):
             if let password = try plainCredentialPassword(server, name) {

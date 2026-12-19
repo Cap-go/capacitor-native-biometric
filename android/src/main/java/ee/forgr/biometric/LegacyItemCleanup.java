@@ -371,6 +371,19 @@ final class LegacyItemCleanup {
         return payloadKeyForIntroducedMetadata(preferenceKey) == null;
     }
 
+    static String securePayloadPreferenceKey(String storageKey) {
+        return SECURE_PREFIX + storageKey;
+    }
+
+    /** String protected payload only; integer format markers and other types read as absent. */
+    static String readSecurePayloadStringOrNull(SharedPreferences prefs, String storageKey) {
+        Object raw = prefs.getAll().get(securePayloadPreferenceKey(storageKey));
+        if (raw instanceof String) {
+            return (String) raw;
+        }
+        return null;
+    }
+
     /**
      * True when a coupled payload key this edit also introduced was updated by another writer, so rollback must not
      * remove the owner marker or metadata that belongs with the newer payload.
