@@ -2210,7 +2210,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             deleteLegacy: { removed in
                 if let deleteLegacy {
-                    try deleteLegacy()
+                    try deleteLegacy(&removed)
                 } else {
                     try self.deletePlainLegacyFinishingProtectedCredentialWrite(
                         server,
