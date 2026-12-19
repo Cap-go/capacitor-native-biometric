@@ -148,16 +148,16 @@ final class LegacyItemCleanup {
         if (Integer.valueOf(OWNER_CREDENTIALS).equals(owner)) {
             return true;
         }
-        if (Integer.valueOf(OWNER_CREDENTIALS).equals(pendingOrRecordedOwner(prefs, editor, server))) {
-            return true;
-        }
         if (owner != null) {
             return false;
         }
-        if (!fieldKey.startsWith(DATA_KEY_PREFIX)) {
+        if (fieldKey.startsWith(DATA_KEY_PREFIX)) {
+            return false;
+        }
+        if (Integer.valueOf(OWNER_CREDENTIALS).equals(pendingOrRecordedOwner(prefs, editor, server))) {
             return true;
         }
-        return false;
+        return true;
     }
 
     private static void maybeRemovePlainCredentialField(

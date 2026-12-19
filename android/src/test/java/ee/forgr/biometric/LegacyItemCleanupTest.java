@@ -196,11 +196,42 @@ public class LegacyItemCleanupTest {
 
         LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         LegacyItemCleanup.markOwner(editor, "data_accounts", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.markOwner(
+            editor,
+            LegacyItemCleanup.credentialUsernameKey("data_accounts"),
+            LegacyItemCleanup.OWNER_CREDENTIALS
+        );
+        LegacyItemCleanup.markOwner(
+            editor,
+            LegacyItemCleanup.credentialPasswordKey("data_accounts"),
+            LegacyItemCleanup.OWNER_CREDENTIALS
+        );
         LegacyItemCleanup.removeCredentials(prefs, editor, "data_accounts");
         editor.commit();
 
         assertNull(prefs.getString("data_accounts-username", null));
         assertNull(prefs.getString("data_accounts-password", null));
+    }
+
+    @Test
+    public void credentialCleanup_preservesAmbiguousDataFieldsWhenOnlySecureOwnerMarkerPending() {
+        prefs
+            .edit()
+            .putString("data_token", "plain-data")
+            .putString("data_token-username", "u")
+            .putString("data_token-password", "p")
+            .commit();
+
+        LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
+        editor.putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.removeCredentials(prefs, editor, "data_token");
+        editor.commit();
+
+        assertEquals("plain-data", prefs.getString("data_token", null));
+        assertEquals("u", prefs.getString("data_token-username", null));
+        assertEquals("p", prefs.getString("data_token-password", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_token", null));
     }
 
     @Test
@@ -284,6 +315,16 @@ public class LegacyItemCleanupTest {
         LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_data_example", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "data_example", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.markOwner(
+            editor,
+            LegacyItemCleanup.credentialUsernameKey("data_example"),
+            LegacyItemCleanup.OWNER_CREDENTIALS
+        );
+        LegacyItemCleanup.markOwner(
+            editor,
+            LegacyItemCleanup.credentialPasswordKey("data_example"),
+            LegacyItemCleanup.OWNER_CREDENTIALS
+        );
         LegacyItemCleanup.removeCredentials(prefs, editor, "data_example");
         editor.commit();
         assertNull(prefs.getString("data_example-username", null));
@@ -302,6 +343,16 @@ public class LegacyItemCleanupTest {
         LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
         editor.putString("secure_data_token", "ciphertext");
         LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        LegacyItemCleanup.markOwner(
+            editor,
+            LegacyItemCleanup.credentialUsernameKey("data_token"),
+            LegacyItemCleanup.OWNER_CREDENTIALS
+        );
+        LegacyItemCleanup.markOwner(
+            editor,
+            LegacyItemCleanup.credentialPasswordKey("data_token"),
+            LegacyItemCleanup.OWNER_CREDENTIALS
+        );
         LegacyItemCleanup.removeCredentials(prefs, editor, "data_token");
         editor.commit();
         assertNull(prefs.getString("data_token-username", null));
