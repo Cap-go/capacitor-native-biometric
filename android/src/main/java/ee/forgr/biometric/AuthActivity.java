@@ -813,7 +813,7 @@ public class AuthActivity extends AppCompatActivity {
                 credentialRegenerationBackup.canRestorePreferences(prefs, server)
             ) {
                 credentialRegenerationBackup.restorePreferences(prefs, server);
-                if (shouldRegenerateCanonicalKeyAfterFailedRotationRestore(credentialRegenerationStagedAlias)) {
+                if (shouldRecreateCanonicalCredentialKeyAfterFailedRestore(prefs, server, credentialRegenerationStagedAlias)) {
                     createNewCredentialKey(
                         server,
                         credentialRegenerationBackup.accessControl,
@@ -846,6 +846,18 @@ public class AuthActivity extends AppCompatActivity {
     /** Package-visible for unit tests. */
     static boolean shouldRegenerateCanonicalKeyAfterFailedRotationRestore(String stagedRotationAlias) {
         return stagedRotationAlias == null;
+    }
+
+    /** Package-visible for unit tests. */
+    static boolean shouldRecreateCanonicalCredentialKeyAfterFailedRestore(
+        SharedPreferences prefs,
+        String server,
+        String stagedRotationAlias
+    ) {
+        if (!shouldRegenerateCanonicalKeyAfterFailedRotationRestore(stagedRotationAlias)) {
+            return false;
+        }
+        return !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, CredentialKeyRegeneration.canonicalAlias(server));
     }
 
     /** Package-visible for unit tests. */

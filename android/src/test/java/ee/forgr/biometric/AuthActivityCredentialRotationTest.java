@@ -62,6 +62,16 @@ public class AuthActivityCredentialRotationTest {
     }
 
     @Test
+    public void failedRestoreMustNotRecreateCanonicalKeyWhenAliasSharedWithPlainCredentials() {
+        prefs
+            .edit()
+            .putString("NativeBiometricSecure_example.com-username", "u")
+            .putString("NativeBiometricSecure_example.com-password", "p")
+            .commit();
+        assertFalse(AuthActivity.shouldRecreateCanonicalCredentialKeyAfterFailedRestore(prefs, "example.com", null));
+    }
+
+    @Test
     public void suffixedRotationAlias_persistsInPreferencesForLaterReadsAndRotations() throws Exception {
         String server = "example.com";
         String staged = CredentialKeyRegeneration.stagedAlias(server);
