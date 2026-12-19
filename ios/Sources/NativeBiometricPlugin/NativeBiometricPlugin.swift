@@ -2430,15 +2430,15 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         if let plainCredentialSiblingDeletion {
                             try plainCredentialSiblingDeletion(server, username)
                         } else {
-                            let siblingScopeGroup =
+                            let scopedGroup =
                                 plainWriteAccessGroup
                                 ?? (try self.plainCredentialRowForWrite(server, username)?.accessGroup)
                                 ?? Self.resolveDefaultProtectedCredentialAccessGroup()
                             try self.deletePlainCredentialRows(
                                 forServer: server,
                                 exceptUsername: username,
-                                matchingAccessGroup: siblingScopeGroup,
-                                filterRowsToAccessGroupScope: siblingScopeGroup != nil
+                                matchingAccessGroup: scopedGroup,
+                                filterRowsToAccessGroupScope: scopedGroup != nil
                             )
                         }
                         try self.clearPendingPlainCredentialsMarkerAfterReplacement(server)
@@ -2710,7 +2710,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         try deletePlainCredentialRows(forServer: server, exceptUsername: exceptUsername, matchingAccessGroup: nil)
     }
 
-    private func deletePlainCredentialRows(
+    func deletePlainCredentialRows(
         forServer server: String,
         exceptUsername: String?,
         matchingAccessGroup: String?,

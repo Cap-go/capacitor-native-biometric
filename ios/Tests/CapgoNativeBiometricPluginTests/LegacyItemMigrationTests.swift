@@ -453,6 +453,30 @@ final class LegacyItemKeychainTests: XCTestCase {
         ] as CFDictionary)
     }
 
+    @discardableResult
+    private func addPlainInternetPasswordCredential(
+        server: String,
+        account: String,
+        password: String,
+        accessGroup: String? = nil
+    ) -> Bool {
+        var item: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: server,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(password.utf8)
+        ]
+        if let accessGroup {
+            item[kSecAttrAccessGroup as String] = accessGroup
+        }
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecMissingEntitlement || status == errSecNoAccessForItem {
+            return false
+        }
+        XCTAssertEqual(status, errSecSuccess)
+        return true
+    }
+
     private func addStandInProtectedItem(
         service: String,
         account: String,
@@ -1210,6 +1234,45 @@ final class LegacyItemKeychainTests: XCTestCase {
         try plugin.storePlainCredentialsReplacingProtected(NativeBiometricPlugin.Credentials(username: "old", password: "new-pw"), server)
 
         XCTAssertEqual(internetPasswordRows(server), ["old": "new-pw"])
+    }
+
+    func testPlainCredentialSiblingDeletionRemovesOnlyRowsInWriteAccessGroup() throws {
+        guard let writeGroup = NativeBiometricPlugin.resolveDefaultProtectedCredentialAccessGroup() else {
+            throw XCTSkip("Default credential access group is unavailable in this test host")
+        }
+        let foreignGroup = "\(writeGroup).foreign"
+        defer {
+            for account in ["target", "same-group-sibling", "foreign-group-user"] {
+                deleteInternetPassword(server: server, account: account)
+            }
+        }
+
+        try plugin.storeCredentialsInKeychain(
+            NativeBiometricPlugin.Credentials(username: "same-group-sibling", password: "sibling-pw"),
+            server
+        )
+        try plugin.storeCredentialsInKeychain(
+            NativeBiometricPlugin.Credentials(username: "target", password: "target-pw"),
+            server
+        )
+        guard addPlainInternetPasswordCredential(
+            server: server,
+            account: "foreign-group-user",
+            password: "foreign-pw",
+            accessGroup: foreignGroup
+        ) else {
+            throw XCTSkip("Cannot add a plain credential outside the default access group in this test host")
+        }
+        addStandInProtectedItem(service: server, account: "target", tag: KeychainItemOwner.credentialsTag)
+
+        try plugin.storePlainCredentialsReplacingProtected(
+            NativeBiometricPlugin.Credentials(username: "target", password: "updated-pw"),
+            server
+        )
+
+        XCTAssertEqual(internetPasswordRows(server)["target"], "updated-pw")
+        XCTAssertNil(internetPasswordRows(server)["same-group-sibling"])
+        XCTAssertEqual(internetPasswordRows(server)["foreign-group-user"], "foreign-pw")
     }
 
     func testFailedProtectedCleanupRestoresEachPortDistinctCredentialRow() throws {
