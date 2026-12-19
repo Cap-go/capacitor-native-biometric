@@ -1717,8 +1717,11 @@ final class LegacyItemKeychainTests: XCTestCase {
         do {
             try plugin.storeProtectedCredentials(canonical, server, 2)
             try plugin.storeProtectedCredentials(stagedCredentials, server, 2, staged: true)
-        } catch KeychainError.unhandledError(let status) where status == errSecAuthFailed || status == errSecNotAvailable {
-            throw XCTSkip("This host cannot store items that require a passcode (status \(status))")
+        } catch NativeBiometricPlugin.KeychainError.unhandledError(let status) {
+            if status == errSecAuthFailed || status == errSecNotAvailable {
+                throw XCTSkip("This host cannot store items that require a passcode (status \(status))")
+            }
+            throw NativeBiometricPlugin.KeychainError.unhandledError(status: status)
         }
 
         XCTAssertNil(storedValue(service: server, account: staged))
