@@ -41,6 +41,27 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void stagedAsymmetricAlias_doesNotCollideWithSiblingStorageKeyCanonicalAlias() {
+        String primary = "data_foo";
+        String sibling = "data_foo_staged";
+        assertNotEquals(AsymmetricSecureDataHelper.stagedAsymmetricAlias(primary), AsymmetricSecureDataHelper.asymmetricAlias(sibling));
+    }
+
+    @Test
+    public void asymmetricAliasOverrideKey_doesNotCollideWithSiblingSecurePayloadKey() {
+        String primary = "data_foo";
+        String sibling = "data_foo_asymmetric_alias";
+        assertNotEquals(AsymmetricSecureDataHelper.asymmetricAliasOverrideKey(primary), "secure_" + sibling);
+    }
+
+    @Test
+    public void resolveAsymmetricAlias_readsLegacyOverridePreference() {
+        String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
+        prefs.edit().putString(AsymmetricSecureDataHelper.legacyAsymmetricAliasOverrideKey(STORAGE_KEY), staged).commit();
+        assertEquals(staged, AsymmetricSecureDataHelper.resolveAsymmetricAlias(prefs, STORAGE_KEY));
+    }
+
+    @Test
     public void requiresRotation_whenStoredAccessControlDiffers() {
         prefs.edit().putInt("secure_" + STORAGE_KEY + "_access_control", 1).commit();
         assertTrue(AsymmetricSecureDataHelper.requiresAsymmetricAccessControlRotation(prefs, STORAGE_KEY, 2));

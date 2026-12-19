@@ -32,6 +32,8 @@ import javax.crypto.spec.SecretKeySpec;
 final class AsymmetricSecureDataHelper {
 
     static final String ASYMMETRIC_KEY_PREFIX = "NativeBiometricAsymmetric_";
+    static final String ASYMMETRIC_ROTATION_KEY_PREFIX = "NativeBiometricAsymmetricRotation_";
+    static final String ASYMMETRIC_ALIAS_OVERRIDE_PREFIX = "nb_meta_asymmetric_alias_";
     static final String FORMAT_SUFFIX = "_format";
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
@@ -139,15 +141,27 @@ final class AsymmetricSecureDataHelper {
     }
 
     static String stagedAsymmetricAlias(String storageKey) {
-        return asymmetricAlias(storageKey) + "_staged";
+        return ASYMMETRIC_ROTATION_KEY_PREFIX + storageKey;
     }
 
     static String asymmetricAliasOverrideKey(String storageKey) {
+        return ASYMMETRIC_ALIAS_OVERRIDE_PREFIX + storageKey;
+    }
+
+    static String legacyAsymmetricAliasOverrideKey(String storageKey) {
         return "secure_" + storageKey + "_asymmetric_alias";
+    }
+
+    static void clearAliasOverridePreferences(SharedPreferences.Editor editor, String storageKey) {
+        editor.remove(asymmetricAliasOverrideKey(storageKey));
+        editor.remove(legacyAsymmetricAliasOverrideKey(storageKey));
     }
 
     static String resolveAsymmetricAlias(SharedPreferences prefs, String storageKey) {
         String stored = prefs.getString(asymmetricAliasOverrideKey(storageKey), null);
+        if (stored == null || stored.isEmpty()) {
+            stored = prefs.getString(legacyAsymmetricAliasOverrideKey(storageKey), null);
+        }
         if (stored != null && !stored.isEmpty()) {
             return stored;
         }
@@ -215,11 +229,9 @@ final class AsymmetricSecureDataHelper {
             ks.load(null);
             ks.deleteEntry(asymmetricAlias(storageKey));
             ks.deleteEntry(stagedAsymmetricAlias(storageKey));
-            context
-                .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-                .edit()
-                .remove(asymmetricAliasOverrideKey(storageKey))
-                .apply();
+            SharedPreferences.Editor editor = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE).edit();
+            clearAliasOverridePreferences(editor, storageKey);
+            editor.apply();
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
