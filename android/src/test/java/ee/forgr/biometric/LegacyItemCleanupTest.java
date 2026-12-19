@@ -1200,6 +1200,48 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void rsaDataToTimedAes_failedCommitRestoresRsaCiphertextAndMetadata() {
+        prefs
+            .edit()
+            .putString("secure_data_token", "rsa-cipher")
+            .putInt(AsymmetricSecureDataHelper.secureFormatKey("data_token"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putInt("secure_data_token_access_control", 1)
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+        LegacyItemCleanup.TrackingEditor editor = new FailingDiskEditor(prefs.edit());
+        editor.putString("secure_data_token", "timed-ciphertext");
+        LegacyItemCleanup.markOwner(editor, "data_token", LegacyItemCleanup.OWNER_DATA);
+        editor.putInt(AsymmetricSecureDataHelper.secureFormatKey("data_token"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC);
+        editor.putInt("secure_data_token_validity", 30);
+
+        boolean predecessorInvalidated = AuthActivity.secureDataPredecessorInvalidatedForCommit(before, "data_token", true, false, false);
+        assertFalse(predecessorInvalidated);
+
+        boolean threw = false;
+        try {
+            LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
+                prefs,
+                editor,
+                before,
+                predecessorInvalidated,
+                (ignoredPrefs, plainEditor) -> {},
+                "data_token"
+            );
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+
+        assertTrue(threw);
+        assertEquals("rsa-cipher", prefs.getString("secure_data_token", null));
+        assertEquals(
+            AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC,
+            prefs.getInt(AsymmetricSecureDataHelper.secureFormatKey("data_token"), -1)
+        );
+        assertFalse(prefs.contains("secure_data_token_validity"));
+    }
+
+    @Test
     public void asymmetricInvalidation_ignoresStaleAsymmetricFormatWhenOwnerIsCredentials() {
         java.util.Map<String, Object> before = new java.util.HashMap<>();
         before.put("secure_acct-username", "rsa-cipher");

@@ -33,6 +33,29 @@ public class AuthActivityCredentialRotationTest {
     }
 
     @Test
+    public void secureDataPredecessorInvalidatedForCommit_rsaPredecessorStaysRestorableWhenTimedKeyGenerated() {
+        java.util.Map<String, Object> before = new java.util.HashMap<>();
+        before.put("secure_data_token", "rsa-cipher");
+        before.put(AsymmetricSecureDataHelper.secureFormatKey("data_token"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
+        before.put(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA);
+
+        assertFalse(AuthActivity.secureDataPredecessorInvalidatedForCommit(before, "data_token", true, false, false));
+    }
+
+    @Test
+    public void secureDataPredecessorInvalidatedForCommit_timedPredecessorInvalidatedWhenKeyGenerated() {
+        prefs
+            .edit()
+            .putString("secure_data_token", "old-timed")
+            .putInt("secure_data_token_validity", 30)
+            .putInt(LegacyItemCleanup.ownerKey("data_token"), LegacyItemCleanup.OWNER_DATA)
+            .commit();
+        java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
+
+        assertTrue(AuthActivity.secureDataPredecessorInvalidatedForCommit(before, "data_token", true, false, false));
+    }
+
+    @Test
     public void failedStagedRotationRestore_doesNotRegenerateCanonicalKey() {
         assertFalse(AuthActivity.shouldRegenerateCanonicalKeyAfterFailedRotationRestore("NativeBiometricCredentialRotation_example.com"));
         assertTrue(AuthActivity.shouldRegenerateCanonicalKeyAfterFailedRotationRestore(null));

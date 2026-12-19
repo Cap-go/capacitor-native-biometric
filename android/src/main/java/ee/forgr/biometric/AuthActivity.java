@@ -834,6 +834,31 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     /**
+     * Whether a failed {@code setSecureData} commit must keep new timed-AES ciphertext. RSA asymmetric predecessors stay
+     * restorable until the migration commits and retires the RSA key, so key generation alone must not force retention.
+     */
+    static boolean secureDataPredecessorInvalidatedForCommit(
+        java.util.Map<String, ?> before,
+        String server,
+        boolean credentialKeyGenerated,
+        boolean stagedCredentialKeyRotation,
+        boolean rsaPredecessorInvalidated
+    ) {
+        Object validity = before.get("secure_" + server + "_validity");
+        boolean timedPredecessor = validity instanceof Integer && (Integer) validity > 0;
+        Object format = before.get(AsymmetricSecureDataHelper.secureFormatKey(server));
+        boolean predecessorAsymmetric = format instanceof Integer && (Integer) format == AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC;
+        if (predecessorAsymmetric && !timedPredecessor) {
+            return predecessorKeyInvalidatedForCommit(
+                LegacyItemCleanup.asymmetricWriteInvalidatesPredecessor(before, server, rsaPredecessorInvalidated),
+                stagedCredentialKeyRotation
+            );
+        }
+        boolean keyReplaced = LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated);
+        return predecessorKeyInvalidatedForCommit(keyReplaced, stagedCredentialKeyRotation);
+    }
+
+    /**
      * Whether the predecessor alias of a staged credential-key rotation may be deleted after prefs record the staged
      * alias. Ignores the pending protected-write guard for this server so the encrypting activity can retire its own
      * predecessor once the migration commits.
@@ -1069,12 +1094,23 @@ public class AuthActivity extends AppCompatActivity {
             // key replaced the key of an earlier protected value, a failed commit keeps the new ciphertext, the only one
             // its key can read. A first protected write restores the snapshot, so the plain value stays.
             boolean stagedCredentialKeyRotation = credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null;
-            boolean keyReplaced = LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated);
-            boolean predecessorKeyInvalidatedForCommit = predecessorKeyInvalidatedForCommit(keyReplaced, stagedCredentialKeyRotation);
+            final boolean secureDataMode = "setSecureData".equals(mode);
+            boolean predecessorKeyInvalidatedForCommit;
+            if (secureDataMode) {
+                predecessorKeyInvalidatedForCommit = secureDataPredecessorInvalidatedForCommit(
+                    before,
+                    server,
+                    credentialKeyGenerated,
+                    stagedCredentialKeyRotation,
+                    false
+                );
+            } else {
+                boolean keyReplaced = LegacyItemCleanup.replacesEarlierCiphertext(before, server, credentialKeyGenerated);
+                predecessorKeyInvalidatedForCommit = predecessorKeyInvalidatedForCommit(keyReplaced, stagedCredentialKeyRotation);
+            }
             if (predecessorKeyInvalidatedForCommit) {
                 credentialCiphertextInstalledInPreferences = true;
             }
-            final boolean secureDataMode = "setSecureData".equals(mode);
             final String serverForCleanup = server;
             final boolean[] keyCleanupIncomplete = { false };
             final String[] keyCleanupDetail = { null };
