@@ -287,7 +287,7 @@ public class AsymmetricSecureDataHelperTest {
         assertEquals(staged, thirdRotation.retireAliasAfterCommit);
         assertEquals(canonical, thirdRotation.aliasOverrideForCommit);
         assertNotEquals(thirdRotation.retireAliasAfterCommit, thirdRotation.aliasOverrideForCommit);
-        AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(context, thirdRotation);
+        AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(context, STORAGE_KEY, thirdRotation);
     }
 
     @Test
@@ -326,13 +326,60 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
+    public void legacyNumberedAsymmetricAlias_collidesWithOtherStorageKeyStagedAlias() {
+        assertEquals(
+            AsymmetricSecureDataHelper.stagedAsymmetricAlias("data_foo_2"),
+            AsymmetricSecureDataHelper.legacyNumberedAsymmetricRotationAlias("data_foo", 2)
+        );
+        assertNotEquals(
+            AsymmetricSecureDataHelper.stagedAsymmetricAlias("data_foo_2"),
+            AsymmetricSecureDataHelper.numberedAsymmetricRotationAlias("data_foo", 2)
+        );
+    }
+
+    @Test
+    public void rotatingDataFoo_doesNotSelectDataFoo2StagedAlias() throws GeneralSecurityException {
+        String foo = "data_foo";
+        String foo2 = "data_foo_2";
+        String foo2Staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(foo2);
+        AsymmetricSecureDataHelper.putStoredAsymmetricPayloadForTests(prefs, foo2, foo2Staged, "cipher2");
+        prefs.edit().putInt(AsymmetricSecureDataHelper.secureFormatKey(foo2), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC).commit();
+        prefs
+            .edit()
+            .putString(LegacyItemCleanup.credentialUsernameKey(AsymmetricSecureDataHelper.stagedAsymmetricAlias(foo)), "u")
+            .commit();
+        String picked = AsymmetricSecureDataHelper.pickAsymmetricRotationDestination(
+            prefs,
+            foo,
+            AsymmetricSecureDataHelper.asymmetricAlias(foo)
+        );
+        assertNotEquals(foo2Staged, picked);
+        assertNotEquals(AsymmetricSecureDataHelper.legacyNumberedAsymmetricRotationAlias(foo, 2), picked);
+        assertEquals(AsymmetricSecureDataHelper.numberedAsymmetricRotationAlias(foo, 2), picked);
+    }
+
+    @Test
+    public void deletingDataFoo_preservesDataFoo2StagedAlias() throws Exception {
+        String foo = "data_foo";
+        String foo2 = "data_foo_2";
+        String foo2Staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(foo2);
+        AsymmetricSecureDataHelper.putStoredAsymmetricPayloadForTests(prefs, foo2, foo2Staged, "cipher2");
+        prefs.edit().putInt(AsymmetricSecureDataHelper.secureFormatKey(foo2), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC).commit();
+        assertTrue(AsymmetricSecureDataHelper.isAliasReservedByOtherProtectedAsymmetricData(prefs, foo2Staged, foo));
+        assertFalse(AsymmetricSecureDataHelper.mayDeleteAsymmetricKeystoreAlias(prefs, foo2Staged, foo));
+        KeyStore ks = TestAliasKeyStore.create(foo2Staged);
+        AsymmetricSecureDataHelper.deleteAsymmetricKeystoreAliasesForStorageKey(ks, prefs, foo);
+        assertTrue(ks.containsAlias(foo2Staged));
+    }
+
+    @Test
     public void deleteKeystoreAliasIfUnused_retainsRotationAliasReservedByPlainCredentials() throws Exception {
         String canonical = AsymmetricSecureDataHelper.asymmetricAlias(STORAGE_KEY);
         String staged = AsymmetricSecureDataHelper.stagedAsymmetricAlias(STORAGE_KEY);
         prefs.edit().putString(LegacyItemCleanup.credentialUsernameKey(staged), "u").commit();
         KeyStore ks = TestAliasKeyStore.create(canonical, staged);
-        AsymmetricSecureDataHelper.deleteKeystoreAliasIfUnused(ks, prefs, staged);
-        AsymmetricSecureDataHelper.deleteKeystoreAliasIfUnused(ks, prefs, canonical);
+        AsymmetricSecureDataHelper.deleteKeystoreAliasIfUnused(ks, prefs, staged, STORAGE_KEY);
+        AsymmetricSecureDataHelper.deleteKeystoreAliasIfUnused(ks, prefs, canonical, STORAGE_KEY);
         assertTrue(ks.containsAlias(staged));
         assertFalse(ks.containsAlias(canonical));
         assertTrue(TestAliasKeyStore.deletedAliases.contains(canonical));

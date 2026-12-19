@@ -704,7 +704,7 @@ public class NativeBiometric extends Plugin {
                         (prefsArg, plainEditor) -> LegacyItemCleanup.removeData(prefsArg, plainEditor, storageKey),
                         storageKey
                     );
-                    AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), encrypted);
+                    AsymmetricSecureDataHelper.finishPendingAsymmetricRotation(getContext(), storageKey, encrypted);
                     if (
                         !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, AsymmetricSecureDataHelper.symmetricLegacyAlias(storageKey))
                     ) {
@@ -1023,17 +1023,10 @@ public class NativeBiometric extends Plugin {
         if (!deleteKeystoreAliasesIfPresent(keyAlias, "NativeBiometricSecure_" + storageKey)) {
             return false;
         }
-        String canonicalAlias = AsymmetricSecureDataHelper.asymmetricAlias(storageKey);
-        if (!LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, canonicalAlias)) {
-            if (!deleteKeystoreAliasesIfPresent(canonicalAlias)) {
-                return false;
-            }
-        }
-        String stagedAlias = AsymmetricSecureDataHelper.stagedAsymmetricAlias(storageKey);
-        if (!LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, stagedAlias)) {
-            if (!deleteKeystoreAliasesIfPresent(stagedAlias)) {
-                return false;
-            }
+        try {
+            AsymmetricSecureDataHelper.deleteAsymmetricKeystoreAliasesForStorageKey(getKeyStore(), prefs, storageKey);
+        } catch (GeneralSecurityException | IOException e) {
+            return false;
         }
         return true;
     }
