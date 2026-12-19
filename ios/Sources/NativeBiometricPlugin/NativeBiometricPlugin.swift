@@ -1298,27 +1298,48 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// the call throws instead of reporting success, so a protected write or an explicit delete never resolves while a
     /// plain copy may remain. Reads ignore the error.
     func deleteDataFromKeychain(_ key: String) throws {
-        let lookup = slotAttributes(service: dataService, account: dataAccount(key))
-        switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: lookup.status, attributes: lookup.attributes) {
-        case .absent, .kept:
-            return
-        case .unknown(let status):
-            throw KeychainError.unhandledError(status: status)
-        case .removable:
-            break
-        }
+        try deleteAllPlainDataRows(forKey: key)
+    }
 
-        guard let rowAttributes = lookup.attributes else {
-            throw KeychainError.unhandledError(status: errSecInternalError)
-        }
-        let query = KeychainItemOwner.deletionQuery(
-            service: dataService,
-            account: dataAccount(key),
-            attributes: rowAttributes
-        )
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError.unhandledError(status: status)
+    private func deleteAllPlainDataRows(forKey key: String) throws {
+        let account = dataAccount(key)
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: dataService,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
+            kSecUseAuthenticationContext as String: context
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return }
+        guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+        guard let items = item as? [[String: Any]] else { return }
+        var seenPersistentRefs = Set<Data>()
+        for attributes in items {
+            if let ref = attributes[kSecValuePersistentRef as String] as? Data {
+                if seenPersistentRefs.contains(ref) { continue }
+                seenPersistentRefs.insert(ref)
+            }
+            switch KeychainItemOwner.classifyPlainDataSlot(lookupStatus: errSecSuccess, attributes: attributes) {
+            case .absent, .kept:
+                continue
+            case .unknown(let slotStatus):
+                throw KeychainError.unhandledError(status: slotStatus)
+            case .removable:
+                let row = PlainGenericDataRow(
+                    service: dataService,
+                    account: account,
+                    accessGroup: attributes[kSecAttrAccessGroup as String] as? String,
+                    persistentRef: attributes[kSecValuePersistentRef as String] as? Data,
+                    value: ""
+                )
+                try deletePlainDataRow(row)
+            }
         }
     }
 
@@ -1502,8 +1523,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Removes data-tagged protected copies for a plain write. Untagged legacy data without credential eligibility is
     /// removed. Ambiguous untagged protected items (passcode accessibility, no owner tag) are kept.
     private func deleteProtectedDataReplacingWithPlainWrite(_ key: String) throws {
-        let plainDataLookup = slotAttributes(service: dataService, account: dataAccount(key))
-        let plainWriteGroup = plainDataLookup.attributes?[kSecAttrAccessGroup as String] as? String
+        let plainWriteGroup = try plainDataRowForUndo(key)?.accessGroup
             ?? Self.resolveDefaultProtectedCredentialAccessGroup()
         let scopeProtectedCleanup = plainWriteGroup != nil
         var removed = false
