@@ -742,16 +742,8 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     /** Package-visible for unit tests. */
-    static boolean shouldPersistSymmetricFormatMarker(
-        String mode,
-        int authValidityDuration,
-        SharedPreferences prefs,
-        String storageKey
-    ) {
-        return (
-            shouldPersistSymmetricFormatMarker(mode, authValidityDuration) &&
-            symmetricFormatMetadataSlotAvailable(prefs, storageKey)
-        );
+    static boolean shouldPersistSymmetricFormatMarker(String mode, int authValidityDuration, SharedPreferences prefs, String storageKey) {
+        return (shouldPersistSymmetricFormatMarker(mode, authValidityDuration) && symmetricFormatMetadataSlotAvailable(prefs, storageKey));
     }
 
     /** Package-visible for unit tests. */
