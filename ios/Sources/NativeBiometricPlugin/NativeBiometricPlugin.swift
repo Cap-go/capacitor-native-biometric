@@ -438,7 +438,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             if let accessGroup {
                 query[kSecAttrAccessGroup as String] = accessGroup
-            } else if let group = Self.defaultInternetPasswordAccessGroup {
+            } else if let group = NativeBiometricPlugin.defaultInternetPasswordAccessGroup {
                 query[kSecAttrAccessGroup as String] = group
             }
             return query
