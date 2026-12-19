@@ -2409,26 +2409,38 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let attributes = lookup.attributes else {
                 throw KeychainError.unhandledError(status: errSecInternalError)
             }
-            let existingPassword: String?
-            if let data = attributes[kSecValueData as String] as? Data {
-                existingPassword = String(data: data, encoding: .utf8)
-            } else {
-                existingPassword = nil
-            }
-            if let existingPassword, existingPassword == staged.password {
+            let existingPassword = try protectedCredentialPassword(
+                service: server,
+                account: staged.username,
+                attributes: attributes
+            )
+            if existingPassword == staged.password {
                 return true
             }
-            if let existingPassword {
-                ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
+            guard let existingPassword else {
+                throw KeychainError.duplicateItem
             }
+            ownedStagedCredentialRollbackSnapshot = Credentials(username: staged.username, password: existingPassword)
             _ = try deleteProtectedCredentialItem(service: server, account: staged.username, attributes: attributes)
-            try storeProtectedCredentials(
-                staged,
-                server,
-                accessControl,
-                staged: true,
-                accessGroup: accessGroup
-            )
+            do {
+                try storeProtectedCredentials(
+                    staged,
+                    server,
+                    accessControl,
+                    staged: true,
+                    accessGroup: accessGroup
+                )
+            } catch {
+                ownedStagedCredentialRollbackSnapshot = nil
+                try storeProtectedCredentials(
+                    Credentials(username: staged.username, password: existingPassword),
+                    server,
+                    accessControl,
+                    staged: true,
+                    accessGroup: accessGroup
+                )
+                throw error
+            }
             return false
         case .kept:
             throw KeychainError.duplicateItem
@@ -2481,6 +2493,33 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         return status == errSecSuccess
     }
+
+  private func protectedCredentialPassword(
+      service: String,
+      account: String,
+      attributes: [String: Any]
+  ) throws -> String? {
+      var query = KeychainItemOwner.deletionQuery(service: service, account: account, attributes: attributes)
+      query[kSecReturnData as String] = true
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      query[kSecUseAuthenticationContext as String] = context
+      var item: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &item)
+      if status == errSecItemNotFound {
+          return nil
+      }
+      guard status == errSecSuccess else {
+          throw KeychainError.unhandledError(status: status)
+      }
+      guard let payload = item as? [String: Any],
+            let data = payload[kSecValueData as String] as? Data,
+            let password = String(data: data, encoding: .utf8)
+      else {
+          return nil
+      }
+      return password
+  }
 
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     /// A failed lookup throws and leaves the plain copy in place, so the read fails without removing it.
