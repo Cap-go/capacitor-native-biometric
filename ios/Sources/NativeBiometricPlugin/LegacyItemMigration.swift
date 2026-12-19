@@ -81,15 +81,15 @@ enum LegacyItemMigration {
                 }
                 try deleteLegacy(&legacyRemoved)
             } catch {
-                if retired == 0 {
-                    if legacyRemoved {
-                        throw PartialCleanup(underlying: error)
-                    }
-                    do {
-                        try removeStaged(true)
-                    } catch let rollbackError {
-                        throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
-                    }
+                if legacyRemoved && retired == 0 {
+                    throw PartialCleanup(underlying: error)
+                }
+                do {
+                    try removeStaged(true)
+                } catch let rollbackError where retired == 0 {
+                    throw ProtectedWriteRollbackFailed(cleanupError: error, rollbackError: rollbackError)
+                } catch {
+                    // Staged rollback is best effort once irrecoverable protected cleanup has started.
                 }
                 throw error
             }

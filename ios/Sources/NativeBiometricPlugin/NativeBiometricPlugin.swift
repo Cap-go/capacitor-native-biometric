@@ -2545,13 +2545,39 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 let matchingWriteGroup = intendedWriteGroup ?? protectedWriteAccessGroup
                 if isRollback {
                     if let rollback = self.ownedStagedCredentialRollbackSnapshot {
-                        _ = try self.deleteStagedCredentialItem(
-                            service: server,
-                            account: staged.username,
-                            failIfKept: false,
-                            matchingWriteGroup: matchingWriteGroup,
+                        let lookup = Self.slotLookupScopedToProtectedWriteGroup(
+                            self.slotAttributes(
+                                service: server,
+                                account: staged.username,
+                                matchingAccessGroup: matchingWriteGroup
+                            ),
+                            writeGroup: matchingWriteGroup,
                             defaultAccessGroup: defaultAccessGroup
                         )
+                        if case .removable = KeychainItemOwner.classifyStagedSlot(
+                            lookupStatus: lookup.status,
+                            attributes: lookup.attributes,
+                            tag: KeychainItemOwner.stagedCredentialsTag
+                        ), let attributes = lookup.attributes {
+                            if try self.updateStagedProtectedCredentialPassword(
+                                service: server,
+                                account: staged.username,
+                                attributes: attributes,
+                                password: rollback.password
+                            ) {
+                                self.ownedStagedCredentialRollbackSnapshot = nil
+                                self.ownedStagedCredentialStagedWasMutated = false
+                                self.ownedStagedCredentialRecoveredInPlace = true
+                                return
+                            }
+                            _ = try self.deleteStagedCredentialItem(
+                                service: server,
+                                account: staged.username,
+                                failIfKept: false,
+                                matchingWriteGroup: matchingWriteGroup,
+                                defaultAccessGroup: defaultAccessGroup
+                            )
+                        }
                         try self.storeProtectedCredentials(
                             rollback,
                             server,
@@ -2563,7 +2589,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                         self.ownedStagedCredentialStagedWasMutated = false
                         return
                     }
-                    if self.ownedStagedCredentialRecoveredInPlace || self.ownedStagedCredentialStagedWasMutated {
+                    if self.ownedStagedCredentialRecoveredInPlace {
                         return
                     }
                     return
