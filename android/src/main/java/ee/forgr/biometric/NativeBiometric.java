@@ -835,6 +835,7 @@ public class NativeBiometric extends Plugin {
             if (!LegacyItemCleanup.isProtectedWritePending(storageKey)) {
                 try {
                     deleteCapturedDataKeystoreAliases(getKeyStore(), prefs, storageKey, keystoreAliasesToDelete);
+                    deletePlainDataKeystoreAliasIfUnused(getKeyStore(), prefs, key);
                 } catch (GeneralSecurityException e) {
                     call.reject("Preferences were removed but the Keystore key could not be deleted");
                     return;
@@ -1051,6 +1052,30 @@ public class NativeBiometric extends Plugin {
         }
         if (!failed.isEmpty()) {
             throw new GeneralSecurityException("Failed to delete credential keystore aliases: " + failed);
+        }
+    }
+
+    /** Package-visible for unit tests. */
+    static boolean mayDeletePlainDataKeystoreAlias(SharedPreferences prefs, String userKey) {
+        if (userKey == null) {
+            return false;
+        }
+        String storageKey = DATA_KEY_PREFIX + userKey;
+        if (prefs.contains(storageKey)) {
+            return false;
+        }
+        String alias = DATA_KEYSTORE_PREFIX + userKey;
+        return !LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias);
+    }
+
+    private void deletePlainDataKeystoreAliasIfUnused(KeyStore ks, SharedPreferences prefs, String userKey)
+        throws GeneralSecurityException, KeyStoreException {
+        if (!mayDeletePlainDataKeystoreAlias(prefs, userKey)) {
+            return;
+        }
+        String alias = dataKeyAlias(userKey);
+        if (ks.containsAlias(alias)) {
+            ks.deleteEntry(alias);
         }
     }
 

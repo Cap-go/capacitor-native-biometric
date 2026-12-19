@@ -366,6 +366,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Replaces `pendingPlainCredentialUsernameSnapshot` in unit tests to simulate marker lookup failures.
     var pendingPlainCredentialUsernameSnapshotReader: ((String) throws -> KeychainPendingPlainReplacement.PendingUsernameMarkerSnapshot)?
 
+    /// True when `addStaged` overwrote an owned staged credential in place; rollback must not delete it.
+    private var ownedStagedCredentialRecoveredInPlace = false
+
     private enum PlainReplacementMarkerSnapshot {
         case absent
         case uncommittedBeforePlainUpdate
@@ -2011,6 +2014,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         deleteLegacy: () throws -> Void = {},
         deleteOtherAccount: ((String) throws -> Bool)? = nil
     ) throws {
+        ownedStagedCredentialRecoveredInPlace = false
         let staged = Credentials(username: KeychainItemOwner.stagedAccount(credentials.username), password: credentials.password)
         let plainWriteGroup = try? plainCredentialRowForWrite(server, credentials.username)?.accessGroup
         let defaultAccessGroup = Self.resolveDefaultProtectedCredentialAccessGroup()
@@ -2113,7 +2117,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             deleteSuperseded: removeOtherAccount,
             addStaged: {
-                try self.storeOrRecoverOwnedStagedProtectedCredentials(
+                self.ownedStagedCredentialRecoveredInPlace = try self.storeOrRecoverOwnedStagedProtectedCredentials(
                     staged,
                     server: server,
                     accessControl: accessControl,
@@ -2122,7 +2126,12 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                     defaultAccessGroup: defaultAccessGroup
                 )
             },
-            removeStaged: { _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false) },
+            removeStaged: {
+                if self.ownedStagedCredentialRecoveredInPlace {
+                    return
+                }
+                _ = try self.deleteStagedCredentialItem(service: server, account: staged.username, failIfKept: false)
+            },
             deleteOccupiedSlot: {
                 let attributes = try self.protectedCredentialItemAttributes(
                     service: server,
@@ -2151,7 +2160,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         accessGroup: String?,
         intendedWriteGroup: String?,
         defaultAccessGroup: String?
-    ) throws {
+    ) throws -> Bool {
         let lookup = Self.slotLookupScopedToProtectedWriteGroup(
             slotAttributes(service: server, account: staged.username),
             writeGroup: intendedWriteGroup ?? accessGroup,
@@ -2170,6 +2179,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 staged: true,
                 accessGroup: accessGroup
             )
+            return false
         case .removable:
             guard let attributes = lookup.attributes,
                   let passwordData = staged.password.data(using: .utf8)
@@ -2186,6 +2196,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 [kSecValueData as String: passwordData] as CFDictionary
             )
             guard status == errSecSuccess else { throw KeychainError.unhandledError(status: status) }
+            return true
         case .kept:
             throw KeychainError.duplicateItem
         case .unknown(let status):
