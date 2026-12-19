@@ -27,7 +27,7 @@ final class CredentialRegenerationBackup {
 
     static CredentialRegenerationBackup capture(SharedPreferences prefs, String server) throws GeneralSecurityException {
         return new CredentialRegenerationBackup(
-            ProtectedCredentialPreferences.readCiphertext(prefs, server),
+            ProtectedCredentialPreferences.readStoredPayload(prefs, server),
             ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0),
             ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0),
             ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0)
@@ -62,14 +62,14 @@ final class CredentialRegenerationBackup {
         ) {
             return false;
         }
-        String currentCiphertext;
+        String currentStoredPayload;
         try {
-            currentCiphertext = ProtectedCredentialPreferences.readCiphertext(prefs, server);
+            currentStoredPayload = ProtectedCredentialPreferences.readStoredPayload(prefs, server);
         } catch (GeneralSecurityException e) {
             return false;
         }
-        if (!java.util.Objects.equals(currentCiphertext, ciphertext)) {
-            if (ciphertext != null || currentCiphertext != null) {
+        if (!java.util.Objects.equals(currentStoredPayload, ciphertext)) {
+            if (ciphertext != null || currentStoredPayload != null) {
                 return false;
             }
         }

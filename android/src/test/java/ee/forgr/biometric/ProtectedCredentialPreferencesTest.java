@@ -31,6 +31,18 @@ public class ProtectedCredentialPreferencesTest {
     }
 
     @Test
+    public void embeddedAliasPayload_roundTripsAliasAndCiphertext() throws GeneralSecurityException {
+        String server = "example.com";
+        String suffixAlias = CredentialKeyRegeneration.CREDENTIAL_ROTATION_PREFIX + server + "_2";
+        String ciphertext = "dGVzdA==";
+        String stored = ProtectedCredentialPreferences.formatStoredCredentialPayload(server, suffixAlias, ciphertext);
+        prefs.edit().putString("secure_" + server, stored).commit();
+        assertEquals(suffixAlias, ProtectedCredentialPreferences.resolveCredentialKeyAlias(prefs, server));
+        assertEquals(ciphertext, ProtectedCredentialPreferences.readCiphertext(prefs, server));
+        assertEquals(stored, ProtectedCredentialPreferences.readStoredPayload(prefs, server));
+    }
+
+    @Test
     public void readMetadataInt_throwsWhenValidityKeyHoldsStringPayload() {
         prefs.edit().putString("secure_site_validity", "ciphertext").commit();
         boolean threw = false;

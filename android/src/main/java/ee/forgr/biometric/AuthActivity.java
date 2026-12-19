@@ -422,22 +422,17 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private void deleteCredentialKey(KeyStore ks, String server) throws GeneralSecurityException {
-        deleteCredentialKeyAtAlias(ks, CredentialKeyRegeneration.canonicalAlias(server), server);
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        String alias = CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, ks);
+        deleteCredentialKeyAtAlias(ks, alias, server);
     }
 
     private String resolveCredentialKeyAlias(KeyStore ks, String server) throws GeneralSecurityException {
         if (credentialKeyRegeneratedForEncrypt && credentialRegenerationStagedAlias != null) {
             return credentialRegenerationStagedAlias;
         }
-        String canonical = CredentialKeyRegeneration.canonicalAlias(server);
-        String staged = CredentialKeyRegeneration.stagedAlias(server);
-        if (ks.containsAlias(canonical)) {
-            return canonical;
-        }
-        if (ks.containsAlias(staged)) {
-            return staged;
-        }
-        return canonical;
+        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        return CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, ks);
     }
 
     private SecretKey getOrCreateCredentialKey(String server, int accessControl) throws GeneralSecurityException, IOException {
@@ -623,8 +618,8 @@ public class AuthActivity extends AppCompatActivity {
         }
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        String activeAlias = resolveCredentialKeyAlias(ks, server);
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        String activeAlias = CredentialKeyRegeneration.resolveCredentialKeyAlias(prefs, server, ks);
         String destinationAlias = CredentialKeyRegeneration.pickRotationDestination(prefs, server, activeAlias);
         credentialRegenerationRetireAlias = activeAlias;
         credentialRegenerationStagedAlias = destinationAlias;
@@ -858,7 +853,7 @@ public class AuthActivity extends AppCompatActivity {
         try {
             String server = getIntent().getStringExtra("server");
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
+            String encryptedData = ProtectedCredentialPreferences.readCiphertext(prefs, server);
             if (encryptedData == null) return null;
 
             byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);
@@ -985,11 +980,15 @@ public class AuthActivity extends AppCompatActivity {
             System.arraycopy(encrypted, 0, combined, iv.length, encrypted.length);
 
             String encoded = Base64.encodeToString(combined, Base64.DEFAULT);
-            credentialEncryptIntendedCiphertext = encoded;
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            String activeKeyAlias = resolveCredentialKeyAlias(ks, server);
+            String storedPayload = ProtectedCredentialPreferences.formatStoredCredentialPayload(server, activeKeyAlias, encoded);
+            credentialEncryptIntendedCiphertext = storedPayload;
 
             java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
             LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
-            editor.putString("secure_" + server, encoded);
+            editor.putString("secure_" + server, storedPayload);
             if ("setSecureData".equals(mode)) {
                 LegacyItemCleanup.markOwner(editor, server, LegacyItemCleanup.OWNER_DATA);
             } else {
@@ -1044,7 +1043,7 @@ public class AuthActivity extends AppCompatActivity {
             String server = getIntent().getStringExtra("server");
 
             SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
+            String encryptedData = ProtectedCredentialPreferences.readCiphertext(prefs, server);
             if (encryptedData == null) {
                 finishActivity("error", 21, "No protected credentials found");
                 return;
@@ -1186,7 +1185,7 @@ public class AuthActivity extends AppCompatActivity {
 
     private Cipher createCredentialCipherForDecrypt(String server, int authValidityDuration) throws GeneralSecurityException, IOException {
         SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        String encryptedData = prefs.getString("secure_" + server, null);
+        String encryptedData = ProtectedCredentialPreferences.readCiphertext(prefs, server);
         if (encryptedData == null) return null;
 
         byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);

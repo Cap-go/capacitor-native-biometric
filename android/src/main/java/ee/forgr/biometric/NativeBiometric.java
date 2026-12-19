@@ -587,7 +587,9 @@ public class NativeBiometric extends Plugin {
                 LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
                 LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
-                if (!deleteKeystoreAliasesIfPresent(KEY_ALIAS, "NativeBiometricSecure_" + KEY_ALIAS)) {
+                try {
+                    CredentialKeyRegeneration.deleteCredentialKeystoreAliasesForServer(getKeyStore(), prefs, KEY_ALIAS);
+                } catch (GeneralSecurityException e) {
                     call.reject("Preferences were removed but the Keystore key could not be deleted");
                     return;
                 }
