@@ -202,12 +202,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedCredentials(credentials, server, accessControl)
-                call.resolve()
+                var obj = JSObject()
+                obj["keySecurityLevel"] = 4
+                call.resolve(obj)
             } catch KeychainError.duplicateItem {
                 do {
                     try deleteProtectedCredentials(server)
                     try storeProtectedCredentials(credentials, server, accessControl)
-                    call.resolve()
+                    var obj = JSObject()
+                    obj["keySecurityLevel"] = 4
+                    call.resolve(obj)
                 } catch {
                     call.reject(error.localizedDescription)
                 }
@@ -217,11 +221,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             do {
                 try storeCredentialsInKeychain(credentials, server)
-                call.resolve()
+                call.resolve(JSObject())
             } catch KeychainError.duplicateItem {
                 do {
                     try updateCredentialsInKeychain(credentials, server)
-                    call.resolve()
+                    call.resolve(JSObject())
                 } catch {
                     call.reject(error.localizedDescription)
                 }
@@ -321,12 +325,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if accessControl > 0 {
             do {
                 try storeProtectedData(value, key, accessControl)
-                call.resolve()
+                var obj = JSObject()
+                obj["keySecurityLevel"] = 4
+                call.resolve(obj)
             } catch KeychainError.duplicateItem {
                 do {
                     try deleteProtectedData(key)
                     try storeProtectedData(value, key, accessControl)
-                    call.resolve()
+                    var obj = JSObject()
+                    obj["keySecurityLevel"] = 4
+                    call.resolve(obj)
                 } catch {
                     call.reject(error.localizedDescription)
                 }
@@ -336,11 +344,11 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             do {
                 try storeDataInKeychain(value, key)
-                call.resolve()
+                call.resolve(JSObject())
             } catch KeychainError.duplicateItem {
                 do {
                     try updateDataInKeychain(value, key)
-                    call.resolve()
+                    call.resolve(JSObject())
                 } catch {
                     call.reject(error.localizedDescription)
                 }
