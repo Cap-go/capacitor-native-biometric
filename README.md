@@ -181,6 +181,24 @@ Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compil
 
 No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
+## Upgrade notes: protected writes on iOS
+
+On iOS, a protected write (`setCredentials` or `setData` with `accessControl` > 0) has two paths. When the canonical account is free, the new protected item is added there directly. When that account is already occupied by an earlier protected item of the same key, the new value is stored first as a staged copy (same service, account using internal `U+001F` `capgo-staged` `U+001F` delimiters around the original account name). Then earlier protected items are retired, the occupied canonical row is removed, the plain copy is removed, and the value moves to the canonical account; the staged copy is deleted on success. If the final move fails, the call still resolves and the staged copy remains readable until the next write. Earlier releases used a suffix staged account (`account` plus `U+001F` `capgo-staged`); those copies are still read and cleaned up. Callers always see the original account name, never the staging account. Android does not use staged Keychain copies.
+
+On Android, protected asymmetric data (`setData` with access control and no validity window) can rotate the active RSA Keystore alias when access control changes. Values that still store bare Base64 ciphertext under the canonical alias remain readable on older plugin versions. After a rewrite that embeds a non-canonical alias in the stored payload (`nb_rsa_alias:<alias>:<base64>`), older versions cannot decrypt that record because they read only the canonical alias and expect bare Base64. Reinstalling this plugin version restores access when the stored record and Keystore keys are still present.
+
+Order on the direct path: add the new protected item, retire earlier protected items, then remove the plain copy. Order on the occupied-slot path: add the staged copy, retire earlier protected items, remove the occupied canonical row, then remove the plain copy, then move the value to the canonical account. A failure before the plain copy is removed rolls back the new protected item or the staged copy when possible; once an earlier protected item is gone, the newest protected copy stays and the call rejects so a retry can finish cleanup. A failed final move to the canonical account leaves the staged copy readable and the call succeeds. A plain write (`accessControl` 0) that cannot remove the protected copy puts its own change back; if protected cleanup already removed some protected items, the plain write is kept and the call rejects with a "repeat the write" error. While only a staged protected copy remains after such a partial cleanup, plain reads keep the newest plain value until a retry completes protected cleanup.
+
+Reserved names: staging uses internal account delimiters so staging accounts are distinct from canonical names in normal use. A canonical account that equals another key's staging account, or an unrelated item already at the staging account, still makes the protected write fail with a duplicate error before anything is removed.
+
+A staged copy is recognized by its owner tag in the keychain item, not by its account name alone. A key or username that happens to end with the suffix is stored, read and deleted as a regular item.
+
+Downgrading: an older plugin version does not know staged copies, and rewriting a value there does not remove one. After re-upgrading, a leftover staged copy could take precedence over the value written during the downgrade. Before downgrading, with this version still installed:
+
+1. If the app still needs a stored value, read it and keep it (in memory, or ask the user to enter it again later). When plain credentials for the same server can exist in more than one access group, read and record every copy the app may need, not only the one `getCredentials` returns first.
+2. On iOS, call `deleteCredentials` with `stagedProtectedCopiesOnly: true` for each credential server. That removes staged protected copies and pending replacement markers without deleting ordinary credentials across access groups. When a full wipe of protected and ordinary copies for one server is intended, call `deleteCredentials` without that flag. Call `deleteData` for each data key that must be cleared. If the server is `CapgoNativeBiometricSecureData`, a full `deleteCredentials` also removes untagged protected items of other keys, so retain those values in step 1 too. `deleteData` for a key can also remove an untagged legacy protected credential stored on that service when its username equals the data key, so retain that credential too before deleting the data key.
+3. After installing the older version, write the value again with it.
+
 ## Installation (Only supports Capacitor 7)
 
 You can use our AI-Assisted Setup to install the plugin. Add the Capgo skills to your AI tool using the following command:
@@ -739,9 +757,10 @@ Result from isAvailable() method indicating biometric authentication availabilit
 
 #### DeleteCredentialOptions
 
-| Prop         | Type                |
-| ------------ | ------------------- |
-| **`server`** | <code>string</code> |
+| Prop                            | Type                 | Description                                                                                                                                                                                                                                                                                                                                                               | Since |
+| ------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| **`server`**                    | <code>string</code>  |                                                                                                                                                                                                                                                                                                                                                                           |       |
+| **`stagedProtectedCopiesOnly`** | <code>boolean</code> | iOS only. When true, removes staged protected credential copies and pending replacement markers for the server without enumerating or deleting ordinary credentials across access groups. Use this before downgrading to an older plugin version when plain credentials may remain in other access groups. A full delete still requires this flag to be omitted or false. | 8.1.0 |
 
 
 #### GetSecureCredentialsOptions
