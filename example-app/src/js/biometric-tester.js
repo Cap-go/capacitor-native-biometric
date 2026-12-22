@@ -10,6 +10,7 @@ import {
   AccessControl,
 } from '@capgo/capacitor-native-biometric';
 import { SplashScreen } from '@capacitor/splash-screen';
+import { initConfirmationRequiredE2e } from './confirmation-required-e2e.js';
 
 // Simple function-based approach - no Web Components
 function createBiometricTester() {
@@ -113,7 +114,37 @@ function createBiometricTester() {
         background: #f8d7da;
         color: #721c24;
       }
+      .cr-e2e {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-bottom: 20px;
+        padding: 16px;
+        border: 2px solid #0d6efd;
+        border-radius: 8px;
+        background: #e7f1ff;
+      }
+      .cr-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      #cr-status {
+        font-family: monospace;
+        white-space: pre-wrap;
+        word-break: break-word;
+        margin: 0;
+      }
     </style>
+
+  <section id="cr-e2e" class="cr-e2e">
+    <strong>confirmationRequired Maestro harness</strong>
+    <div class="cr-row">
+      <button class="button" id="cr-verify-default" type="button">CR verify default</button>
+      <button class="button" id="cr-verify-no-confirm" type="button">CR verify no confirm</button>
+    </div>
+    <pre id="cr-status">CR idle</pre>
+  </section>
 
     <h1>🔐 Native Biometric Test App</h1>
 
@@ -718,6 +749,7 @@ function createBiometricTester() {
 
 // Create and append the tester
 document.body.appendChild(createBiometricTester());
+initConfirmationRequiredE2e();
 
 if (Capacitor.isNativePlatform()) {
   CapacitorUpdater.notifyAppReady().catch((error) => {

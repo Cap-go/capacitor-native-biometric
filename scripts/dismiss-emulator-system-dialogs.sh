@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Refs #147: dismiss common emulator blocking dialogs (launcher ANR, etc.).
+set -uo pipefail
+
+serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
+adb_cmd=(adb)
+[ -n "$serial" ] && adb_cmd+=(-s "$serial")
+ui_dump="/tmp/cr-dismiss-ui.xml"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=emulator-ui-lib.sh
+source "$root/scripts/emulator-ui-lib.sh"
+trap 'rm -f "$ui_dump"' EXIT
+trap 'exit 143' TERM INT
+
+for _ in 1 2 3; do
+  if ! emulator_pull_ui_dismiss_anr "$ui_dump"; then
+    break
+  fi
+  if ! grep -qi "isn't responding" "$ui_dump"; then
+    break
+  fi
+done
+
+"${adb_cmd[@]}" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+sleep 1
