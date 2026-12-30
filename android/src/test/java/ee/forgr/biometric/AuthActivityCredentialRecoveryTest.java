@@ -1,0 +1,317 @@
+package ee.forgr.biometric;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import androidx.biometric.BiometricPrompt;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowActivity;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28)
+public class AuthActivityCredentialRecoveryTest {
+
+    private static final KeyStore.PasswordProtection EMPTY_PROTECTION = new KeyStore.PasswordProtection(new char[0]);
+
+    private KeyStore keyStore;
+    private Set<String> invalidatedKeyFingerprints;
+
+    @Before
+    public void setUp() throws Exception {
+        keyStore = KeyStore.getInstance("PKCS12");
+        keyStore.load(null);
+        invalidatedKeyFingerprints = new HashSet<>();
+
+        Context app = RuntimeEnvironment.getApplication();
+        app.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE).edit().clear().apply();
+    }
+
+    @Test
+    public void invalidatedKeyReadThenCancelledReplacementWrite_stillReturnsCode21AndPreservesOtherAliases() throws Exception {
+        writeCredentials("target", "alice", "secret-1", 1);
+        writeCredentials("other", "bob", "secret-2", 2);
+
+        Intent initialRead = readCredentials("target");
+        assertEquals("success", initialRead.getStringExtra("result"));
+        assertEquals("alice", initialRead.getStringExtra("username"));
+        assertEquals("secret-1", initialRead.getStringExtra("password"));
+
+        SecretKey originalTargetKey = AuthActivity.findCredentialKey(keyStore, "target");
+        assertNotNull(originalTargetKey);
+        invalidateKey(originalTargetKey);
+
+        // Read after invalidation returns code 21 with method-specific message and stays read-only.
+        Intent readAfterInvalidation = readCredentials("target");
+        assertEquals("error", readAfterInvalidation.getStringExtra("result"));
+        assertEquals("21", readAfterInvalidation.getStringExtra("errorCode"));
+        assertEquals("No protected credentials found", readAfterInvalidation.getStringExtra("errorDetails"));
+
+        // Replacement write creates a new key, clears obsolete target payload/metadata, then user cancels before saving.
+        TestAuthActivity cancelledWrite = newActivity(credentialsWriteIntent("target", "alice", "secret-new", 1, 0), 0);
+        BiometricPrompt.CryptoObject writeCrypto = cancelledWrite.createCredentialEncryptCryptoObject();
+        assertNotNull(writeCrypto);
+        // Simulate prompt cancellation: do NOT call encryptAndStoreCredentials.
+
+        SharedPreferences prefs = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertFalse(prefs.contains("secure_target"));
+        assertTrue(prefs.contains("secure_other"));
+        assertEquals(2, prefs.getInt(SecureCredentialPreferences.accessControlKey("other"), 0));
+
+        // Subsequent read must still return code 21 instead of pairing the replacement key with old ciphertext (code 0).
+        Intent readAfterCancelledWrite = readCredentials("target");
+        assertEquals("error", readAfterCancelledWrite.getStringExtra("result"));
+        assertEquals("21", readAfterCancelledWrite.getStringExtra("errorCode"));
+        assertEquals("No protected credentials found", readAfterCancelledWrite.getStringExtra("errorDetails"));
+
+        // Unrelated alias remains fully intact and readable.
+        Intent otherRead = readCredentials("other");
+        assertEquals("success", otherRead.getStringExtra("result"));
+        assertEquals("bob", otherRead.getStringExtra("username"));
+        assertEquals("secret-2", otherRead.getStringExtra("password"));
+    }
+
+    @Test
+    public void missingKeyReadThenCancelledReplacementWrite_stillReturnsCode21AndPreservesOtherAliases() throws Exception {
+        writeCredentials("target", "alice", "secret-1", 1);
+        writeCredentials("other", "bob", "secret-2", 2);
+
+        keyStore.deleteEntry("NativeBiometricSecure_target");
+
+        Intent readWhileMissing = readCredentials("target");
+        assertEquals("error", readWhileMissing.getStringExtra("result"));
+        assertEquals("21", readWhileMissing.getStringExtra("errorCode"));
+        assertEquals("No protected credentials found", readWhileMissing.getStringExtra("errorDetails"));
+
+        // Start replacement write when key is missing, then cancel before encrypting/storing.
+        TestAuthActivity cancelledWrite = newActivity(credentialsWriteIntent("target", "alice", "secret-new", 1, 0), 0);
+        BiometricPrompt.CryptoObject writeCrypto = cancelledWrite.createCredentialEncryptCryptoObject();
+        assertNotNull(writeCrypto);
+
+        SharedPreferences prefs = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertFalse(prefs.contains("secure_target"));
+        assertTrue(prefs.contains("secure_other"));
+
+        Intent readAfterCancelledWrite = readCredentials("target");
+        assertEquals("error", readAfterCancelledWrite.getStringExtra("result"));
+        assertEquals("21", readAfterCancelledWrite.getStringExtra("errorCode"));
+        assertEquals("No protected credentials found", readAfterCancelledWrite.getStringExtra("errorDetails"));
+
+        Intent otherRead = readCredentials("other");
+        assertEquals("success", otherRead.getStringExtra("result"));
+        assertEquals("bob", otherRead.getStringExtra("username"));
+        assertEquals("secret-2", otherRead.getStringExtra("password"));
+    }
+
+    @Test
+    public void validityWindowInvalidatedKeyReadThenCancelledReplacementWrite_stillReturnsCode21ForSecureData() throws Exception {
+        String storageKey = "data_token";
+        TestAuthActivity writeActivity = newActivity(dataWriteIntent(storageKey, "token-v1", 1, 30), 30);
+        Cipher writeCipher = writeActivity.createCredentialCipherForEncrypt(storageKey, 1, 30);
+        writeActivity.encryptAndStoreCredentials(writeCipher);
+        assertEquals("success", resultIntentOf(writeActivity).getStringExtra("result"));
+
+        TestAuthActivity initialReadActivity = newActivity(dataReadIntent(storageKey), 30);
+        initialReadActivity.readCredentialWithinValidityWindow(storageKey);
+        Intent initialRead = resultIntentOf(initialReadActivity);
+        assertEquals("success", initialRead.getStringExtra("result"));
+        assertEquals("token-v1", initialRead.getStringExtra("value"));
+
+        SecretKey originalKey = AuthActivity.findCredentialKey(keyStore, storageKey);
+        assertNotNull(originalKey);
+        invalidateKey(originalKey);
+
+        TestAuthActivity readAfterInvalidationActivity = newActivity(dataReadIntent(storageKey), 30);
+        readAfterInvalidationActivity.readCredentialWithinValidityWindow(storageKey);
+        Intent readAfterInvalidation = resultIntentOf(readAfterInvalidationActivity);
+        assertEquals("error", readAfterInvalidation.getStringExtra("result"));
+        assertEquals("21", readAfterInvalidation.getStringExtra("errorCode"));
+        assertEquals("No protected data found", readAfterInvalidation.getStringExtra("errorDetails"));
+
+        // Replacement write in validity-window mode replaces the key and clears obsolete payload before user cancels.
+        TestAuthActivity cancelledWriteActivity = newActivity(dataWriteIntent(storageKey, "token-v2", 1, 30), 30);
+        Cipher replacementCipher = cancelledWriteActivity.createCredentialCipherForEncrypt(storageKey, 1, 30);
+        assertNotNull(replacementCipher);
+
+        SharedPreferences prefs = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertFalse(prefs.contains("secure_" + storageKey));
+
+        TestAuthActivity readAfterCancelActivity = newActivity(dataReadIntent(storageKey), 30);
+        readAfterCancelActivity.readCredentialWithinValidityWindow(storageKey);
+        Intent readAfterCancel = resultIntentOf(readAfterCancelActivity);
+        assertEquals("error", readAfterCancel.getStringExtra("result"));
+        assertEquals("21", readAfterCancel.getStringExtra("errorCode"));
+        assertEquals("No protected data found", readAfterCancel.getStringExtra("errorDetails"));
+    }
+
+    @Test
+    public void cancelledOverwriteWithValidKey_preservesExistingCredentials() throws Exception {
+        writeCredentials("target", "alice", "secret-1", 1);
+
+        // Start a normal overwrite while the existing key is still valid, then cancel before saving.
+        TestAuthActivity cancelledOverwrite = newActivity(credentialsWriteIntent("target", "alice", "secret-2", 1, 0), 0);
+        BiometricPrompt.CryptoObject writeCrypto = cancelledOverwrite.createCredentialEncryptCryptoObject();
+        assertNotNull(writeCrypto);
+
+        Intent readResult = readCredentials("target");
+        assertEquals("success", readResult.getStringExtra("result"));
+        assertEquals("alice", readResult.getStringExtra("username"));
+        assertEquals("secret-1", readResult.getStringExtra("password"));
+    }
+
+    @Test
+    public void getSecureDataCode21MessagesMatchDocumentedApi() throws Exception {
+        String storageKey = "data_missing";
+        TestAuthActivity cryptoRead = newActivity(dataReadIntent(storageKey), 0);
+        assertNull(cryptoRead.createCredentialDecryptCryptoObject());
+        Intent cryptoResult = resultIntentOf(cryptoRead);
+        assertEquals("21", cryptoResult.getStringExtra("errorCode"));
+        assertEquals("No protected data found", cryptoResult.getStringExtra("errorDetails"));
+
+        TestAuthActivity decryptRead = newActivity(dataReadIntent(storageKey), 0);
+        decryptRead.decryptAndReturnCredentials(null);
+        Intent decryptResult = resultIntentOf(decryptRead);
+        assertEquals("21", decryptResult.getStringExtra("errorCode"));
+        assertEquals("No protected data found", decryptResult.getStringExtra("errorDetails"));
+    }
+
+    private void writeCredentials(String server, String username, String password, int accessControl) {
+        TestAuthActivity writeActivity = newActivity(credentialsWriteIntent(server, username, password, accessControl, 0), 0);
+        BiometricPrompt.CryptoObject crypto = writeActivity.createCredentialEncryptCryptoObject();
+        assertNotNull(crypto);
+        writeActivity.encryptAndStoreCredentials(crypto.getCipher());
+        assertEquals("success", resultIntentOf(writeActivity).getStringExtra("result"));
+    }
+
+    private Intent readCredentials(String server) {
+        TestAuthActivity readActivity = newActivity(credentialsReadIntent(server), 0);
+        BiometricPrompt.CryptoObject crypto = readActivity.createCredentialDecryptCryptoObject();
+        if (crypto != null) {
+            readActivity.decryptAndReturnCredentials(crypto.getCipher());
+        }
+        return resultIntentOf(readActivity);
+    }
+
+    private TestAuthActivity newActivity(Intent intent, int validityDuration) {
+        TestAuthActivity activity = new TestAuthActivity(keyStore, invalidatedKeyFingerprints);
+        activity.attachTestContext(RuntimeEnvironment.getApplication());
+        activity.setIntent(intent);
+        activity.mode = intent.getStringExtra("mode");
+        activity.authValidityDuration = validityDuration;
+        return activity;
+    }
+
+    private static Intent resultIntentOf(Activity activity) {
+        ShadowActivity shadow = Shadow.extract(activity);
+        assertEquals(Activity.RESULT_OK, shadow.getResultCode());
+        Intent result = shadow.getResultIntent();
+        assertNotNull(result);
+        return result;
+    }
+
+    private static Intent credentialsWriteIntent(String server, String username, String password, int accessControl, int validity) {
+        Intent intent = new Intent();
+        intent.putExtra("mode", "setSecureCredentials");
+        intent.putExtra("server", server);
+        intent.putExtra("username", username);
+        intent.putExtra("password", password);
+        intent.putExtra("accessControl", accessControl);
+        intent.putExtra("authValidityDuration", validity);
+        return intent;
+    }
+
+    private static Intent credentialsReadIntent(String server) {
+        Intent intent = new Intent();
+        intent.putExtra("mode", "getSecureCredentials");
+        intent.putExtra("server", server);
+        return intent;
+    }
+
+    private static Intent dataWriteIntent(String storageKey, String value, int accessControl, int validity) {
+        Intent intent = new Intent();
+        intent.putExtra("mode", "setSecureData");
+        intent.putExtra("server", storageKey);
+        intent.putExtra("value", value);
+        intent.putExtra("accessControl", accessControl);
+        intent.putExtra("authValidityDuration", validity);
+        return intent;
+    }
+
+    private static Intent dataReadIntent(String storageKey) {
+        Intent intent = new Intent();
+        intent.putExtra("mode", "getSecureData");
+        intent.putExtra("server", storageKey);
+        return intent;
+    }
+
+    private void invalidateKey(SecretKey key) {
+        invalidatedKeyFingerprints.add(Arrays.toString(key.getEncoded()));
+    }
+
+    static final class TestAuthActivity extends AuthActivity {
+
+        private final KeyStore testKeyStore;
+        private final Set<String> invalidatedKeys;
+
+        TestAuthActivity(KeyStore testKeyStore, Set<String> invalidatedKeys) {
+            this.testKeyStore = testKeyStore;
+            this.invalidatedKeys = invalidatedKeys;
+        }
+
+        void attachTestContext(Context context) {
+            attachBaseContext(context);
+        }
+
+        @Override
+        KeyStore loadCredentialKeyStore() {
+            return testKeyStore;
+        }
+
+        @Override
+        SecretKey buildCredentialKey(String alias, boolean invalidatedByEnrollment, int authValidityDuration)
+            throws GeneralSecurityException {
+            KeyGenerator generator = KeyGenerator.getInstance("AES");
+            generator.init(256);
+            SecretKey key = generator.generateKey();
+            testKeyStore.setEntry(alias, new KeyStore.SecretKeyEntry(key), EMPTY_PROTECTION);
+            return key;
+        }
+
+        @Override
+        Cipher initCredentialEncryptCipher(SecretKey key) throws GeneralSecurityException {
+            if (invalidatedKeys.contains(Arrays.toString(key.getEncoded()))) {
+                throw new KeyPermanentlyInvalidatedException();
+            }
+            return super.initCredentialEncryptCipher(key);
+        }
+
+        @Override
+        Cipher initCredentialDecryptCipher(SecretKey key, byte[] combined) throws GeneralSecurityException {
+            if (invalidatedKeys.contains(Arrays.toString(key.getEncoded()))) {
+                throw new KeyPermanentlyInvalidatedException();
+            }
+            return super.initCredentialDecryptCipher(key, combined);
+        }
+    }
+}
