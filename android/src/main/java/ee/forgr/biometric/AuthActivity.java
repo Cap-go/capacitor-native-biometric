@@ -880,7 +880,8 @@ public class AuthActivity extends AppCompatActivity {
     private Cipher createCredentialCipherForDecrypt(String server) throws GeneralSecurityException, IOException {
         SharedPreferences prefs = SecureCredentialPreferences.open(this);
         String encryptedData = prefs.getString("secure_" + server, null);
-        if (encryptedData == null) {
+        // A cancelled credential write can leave an AES key alongside a preserved RSA-wrapped data payload.
+        if (encryptedData == null || AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, server)) {
             return null;
         }
 

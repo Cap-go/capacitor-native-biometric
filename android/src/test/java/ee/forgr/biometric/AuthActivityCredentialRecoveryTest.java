@@ -39,6 +39,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowActivity;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
@@ -301,6 +303,35 @@ public class AuthActivityCredentialRecoveryTest {
         assertEquals(before, preferences().getAll());
         assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
         assertEquals("token-v1", AsymmetricSecureDataHelper.decryptPayload(decrypt, preferences().getString("secure_" + server, null)));
+    }
+
+    @Test
+    public void cancelledCredentialCollisionReportsMissingCredentialsAndStillReturnsSecureData() throws Exception {
+        String server = "data_token";
+        Cipher decrypt = seedReadableAsymmetricPayload(server);
+        TestAuthActivity write = newActivity(credentialsWriteIntent(server, "alice", "secret", 1, 0), 0);
+        assertNotNull(write.createCredentialEncryptCryptoObject());
+        write.finishActivity("error", 16, "Cancelled");
+
+        Intent credentials = readCredentials(server);
+        assertEquals("error", credentials.getStringExtra("result"));
+        assertEquals(credentials.getStringExtra("errorDetails"), "21", credentials.getStringExtra("errorCode"));
+        assertEquals("No protected credentials found", credentials.getStringExtra("errorDetails"));
+
+        TestAuthActivity read = newActivity(dataReadIntent(server), 0);
+        BiometricPrompt.AuthenticationResult result = ReflectionHelpers.callConstructor(
+            BiometricPrompt.AuthenticationResult.class,
+            ClassParameter.from(BiometricPrompt.CryptoObject.class, new BiometricPrompt.CryptoObject(decrypt)),
+            ClassParameter.from(int.class, BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC)
+        );
+        ReflectionHelpers.callInstanceMethod(
+            read,
+            "handleGetSecureDataAsymmetric",
+            ClassParameter.from(BiometricPrompt.AuthenticationResult.class, result)
+        );
+        Intent data = resultIntentOf(read);
+        assertEquals("success", data.getStringExtra("result"));
+        assertEquals("token-v1", data.getStringExtra("value"));
     }
 
     @Test
