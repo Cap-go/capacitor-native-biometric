@@ -1,0 +1,30 @@
+{
+  "selfRepo": "Cap-go/capacitor-native-biometric",
+  "selfPlugin": "@capgo/capacitor-native-biometric",
+  "peers": [
+    {
+      "peerRepo": "Cap-go/capacitor-secure-storage",
+      "peerBranch": "main",
+      "peerPlugin": "@capgo/capacitor-secure-storage",
+      "role": "parent",
+      "sharedScope": [
+        "Encrypted Keychain (iOS) and Keystore AES-256-GCM (Android) key-value storage"
+      ],
+      "outOfScope": [],
+      "lastReviewedPeerSha": "e390be17225451d3509e4ed362f0cf9261bc5ac4",
+      "recordedAt": "2026-12-11T12:00:00.000Z"
+    },
+    {
+      "peerRepo": "Cap-go/capacitor-persistent-account",
+      "peerBranch": "main",
+      "peerPlugin": "@capgo/capacitor-persistent-account",
+      "role": "parent",
+      "sharedScope": [
+        "Reinstall-persisted iOS Keychain / Android encrypted storage"
+      ],
+      "outOfScope": [],
+      "lastReviewedPeerSha": "92c1f2a25d149324a2a4ac98e6d473c6fc515f32",
+      "recordedAt": "2026-12-11T12:00:00.000Z"
+    }
+  ]
+}
