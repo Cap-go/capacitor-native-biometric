@@ -83,6 +83,10 @@ public class AuthActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_auth_acitivy);
 
+        startAuthentication();
+    }
+
+    void startAuthentication() {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = "verify";
 
@@ -201,8 +205,9 @@ public class AuthActivity extends AppCompatActivity {
                     super.onAuthenticationFailed();
                     counter++;
                     if (counter >= maxAttempts) {
-                        // Finishing dismisses the prompt without replacing the result with a cancellation callback.
+                        // Deliver the failure before cancellation can trigger onAuthenticationError.
                         finishActivity("error", 10, "Too many failed attempts");
+                        biometricPrompt.cancelAuthentication();
                     }
                 }
             }
@@ -398,26 +403,30 @@ public class AuthActivity extends AppCompatActivity {
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
         SecretKey existingKey;
         try {
-            existingKey = findCredentialKey(ks, server);
+            existingKey = lookupCredentialKeyForWrite(ks, server);
         } catch (UnrecoverableKeyException e) {
-            removeCredentialKeyAndData(server, ks);
+            if (e.getCause() != null) {
+                throw e;
+            }
+            removeCredentialKey(server, ks);
             existingKey = null;
         }
+        boolean replacingAsymmetric = authValidityDuration > 0 && isAsymmetricSecureData(server);
+        if (
+            existingKey != null &&
+            !replacingAsymmetric &&
+            !requiresCredentialKeyRecovery(server, existingKey) &&
+            getStoredAuthValidityDuration(server) == authValidityDuration &&
+            (accessControl <= 0 || getStoredAccessControl(server) == accessControl)
+        ) {
+            return existingKey;
+        }
+
+        // An asymmetric payload uses a separate RSA key and remains readable if AES generation fails.
         if (existingKey != null) {
-            if (requiresCredentialKeyRecovery(server, existingKey)) {
-                removeCredentialKeyAndData(server, ks);
-            } else if (getStoredAuthValidityDuration(server) != authValidityDuration) {
-                // If the caller asked for a different auth model than the one the existing key was
-                // generated with (per-operation vs. time-based validity window), the key must be
-                // regenerated so the new setUserAuthenticationParameters() take effect — Keystore
-                // does not allow changing these parameters on an existing key.
-                removeCredentialKeyAndData(server, ks);
-            } else if (accessControl > 0 && getStoredAccessControl(server) != accessControl) {
-                removeCredentialKeyAndData(server, ks);
-            } else {
-                return existingKey;
-            }
-        } else {
+            removeCredentialKey(server, ks);
+        }
+        if (!replacingAsymmetric) {
             clearCredentialData(server);
         }
 
@@ -439,6 +448,9 @@ public class AuthActivity extends AppCompatActivity {
                 // (return null -> error result) instead of crashing AuthActivity.onCreate.
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
+        }
+        if (replacingAsymmetric) {
+            clearCredentialData(server);
         }
         storeAuthValidityDuration(server, authValidityDuration);
         storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
@@ -489,6 +501,10 @@ public class AuthActivity extends AppCompatActivity {
         );
     }
 
+    SecretKey lookupCredentialKeyForWrite(KeyStore keyStore, String server) throws GeneralSecurityException {
+        return findCredentialKey(keyStore, server);
+    }
+
     /** Looks up the current protected credential key in a loaded keystore without modifying it. */
     static SecretKey findCredentialKey(KeyStore keyStore, String server) throws GeneralSecurityException {
         Key key = keyStore.getKey(SECURE_KEY_PREFIX + server, null);
@@ -533,11 +549,15 @@ public class AuthActivity extends AppCompatActivity {
         editor.apply();
     }
 
-    private void removeCredentialKeyAndData(String server, KeyStore keyStore) throws GeneralSecurityException, IOException {
+    private void removeCredentialKey(String server, KeyStore keyStore) throws KeyStoreException {
         String alias = SECURE_KEY_PREFIX + server;
         if (keyStore.containsAlias(alias)) {
             keyStore.deleteEntry(alias);
         }
+    }
+
+    private void removeCredentialKeyAndData(String server, KeyStore keyStore) throws KeyStoreException {
+        removeCredentialKey(server, keyStore);
         clearCredentialData(server);
     }
 
