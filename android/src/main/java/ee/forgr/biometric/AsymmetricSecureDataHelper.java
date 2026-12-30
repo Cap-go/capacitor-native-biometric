@@ -523,6 +523,10 @@ final class AsymmetricSecureDataHelper {
         if (bundle != null && isCredentialKeystoreAliasPreferenceValue(bundle.alias)) {
             return bundle.alias;
         }
+        return readPersistedCredentialActiveAliasOverride(context, server);
+    }
+
+    static String readPersistedCredentialActiveAliasOverride(Context context, String server) {
         SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
         String override = metadata.getString(credentialActiveAliasPrefsKey(server), null);
         if (isCredentialKeystoreAliasPreferenceValue(override)) {
@@ -883,6 +887,11 @@ final class AsymmetricSecureDataHelper {
             ks.load(null);
             String active = resolveActiveAsymmetricAlias(context, storageKey);
             ks.deleteEntry(active);
+            // An interrupted rotation's bundle hides the previously active alias.
+            String persistedAlias = readPersistedAsymmetricActiveAliasOverride(context, storageKey);
+            if (persistedAlias != null && !persistedAlias.equals(active)) {
+                ks.deleteEntry(persistedAlias);
+            }
             String defaultAlias = asymmetricAlias(storageKey);
             if (!defaultAlias.equals(active)) {
                 ks.deleteEntry(defaultAlias);

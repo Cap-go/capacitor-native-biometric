@@ -504,6 +504,11 @@ public class AuthActivity extends AppCompatActivity {
             if (override != null && ks.containsAlias(override)) {
                 ks.deleteEntry(override);
             }
+            // An interrupted rotation's bundle hides the previously active alias.
+            String persistedAlias = AsymmetricSecureDataHelper.readPersistedCredentialActiveAliasOverride(context, server);
+            if (persistedAlias != null && ks.containsAlias(persistedAlias)) {
+                ks.deleteEntry(persistedAlias);
+            }
             String defaultAlias = SECURE_KEY_PREFIX + server;
             if (ks.containsAlias(defaultAlias)) {
                 ks.deleteEntry(defaultAlias);

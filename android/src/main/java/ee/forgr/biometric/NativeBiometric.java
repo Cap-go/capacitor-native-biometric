@@ -933,14 +933,13 @@ public class NativeBiometric extends Plugin {
             SecureCredentialPreferences.removeMetadata(editor, storageKey);
             editor.apply();
 
-            try {
-                getKeyStore().deleteEntry("NativeBiometricSecure_" + storageKey);
-            } catch (KeyStoreException e) {
-                // Ignore — may not exist
-            }
+            // Purge keys first: the bundles identify the active alias of an interrupted rotation.
+            AuthActivity.purgeCredentialKeystoreAliases(getContext(), storageKey);
             AsymmetricSecureDataHelper.deleteAsymmetricKey(getContext(), storageKey);
 
-            if (!AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(getContext(), storageKey)) {
+            boolean credentialBundleCleared = AsymmetricSecureDataHelper.clearCredentialPersistBundle(getContext(), storageKey);
+            boolean asymmetricBundleCleared = AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(getContext(), storageKey);
+            if (!credentialBundleCleared || !asymmetricBundleCleared) {
                 call.reject("Failed to delete data");
                 return;
             }
