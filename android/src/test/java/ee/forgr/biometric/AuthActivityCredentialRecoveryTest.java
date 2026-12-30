@@ -15,8 +15,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.UserNotAuthenticatedException;
+import android.util.Base64;
 import androidx.biometric.BiometricPrompt;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.UnrecoverableKeyException;
 import java.util.Arrays;
@@ -284,6 +289,59 @@ public class AuthActivityCredentialRecoveryTest {
     }
 
     @Test
+    public void cancelledZeroDurationCredentialCollisionKeepsAsymmetricDataReadable() throws Exception {
+        String server = "data_token";
+        Cipher decrypt = seedReadableAsymmetricPayload(server);
+        Map<String, ?> before = preferences().getAll();
+        TestAuthActivity write = newActivity(credentialsWriteIntent(server, "alice", "secret", 1, 0), 0);
+
+        assertNotNull(write.createCredentialEncryptCryptoObject());
+        write.finishActivity("error", 16, "Cancelled");
+
+        assertEquals(before, preferences().getAll());
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
+        assertEquals("token-v1", AsymmetricSecureDataHelper.decryptPayload(decrypt, preferences().getString("secure_" + server, null)));
+    }
+
+    @Test
+    public void zeroDurationCredentialCollisionReplacesPayloadAndMetadataOnlyAfterEncryption() throws Exception {
+        String server = "data_token";
+        seedAsymmetricPayload(server);
+        Map<String, ?> before = preferences().getAll();
+        TestAuthActivity write = newActivity(credentialsWriteIntent(server, "alice", "secret", 1, 0), 0);
+        BiometricPrompt.CryptoObject crypto = write.createCredentialEncryptCryptoObject();
+        assertNotNull(crypto);
+        assertEquals(before, preferences().getAll());
+
+        write.encryptAndStoreCredentials(crypto.getCipher());
+        assertEquals("success", resultIntentOf(write).getStringExtra("result"));
+        assertFalse(preferences().contains(SecureCredentialPreferences.formatKey(server)));
+        assertEquals(0, preferences().getInt(SecureCredentialPreferences.validityKey(server), -1));
+        assertEquals(1, preferences().getInt(SecureCredentialPreferences.accessControlKey(server), 0));
+        assertEquals(
+            BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION,
+            preferences().getInt(SecureCredentialPreferences.authSchemeKey(server), 0)
+        );
+        Intent read = readCredentials(server);
+        assertEquals("alice", read.getStringExtra("username"));
+        assertEquals("secret", read.getStringExtra("password"));
+    }
+
+    @Test
+    public void perOperationKeyRecoveryKeepsAsymmetricPayloadAndMetadataOnCancellation() throws Exception {
+        String server = "data_token";
+        seedAsymmetricPayload(server);
+        Map<String, ?> before = preferences().getAll();
+        TestAuthActivity write = newActivity(credentialsWriteIntent(server, "alice", "secret", 1, 0), 0);
+        write.invalidateNextEncryptKey = true;
+
+        assertNotNull(write.createCredentialEncryptCryptoObject());
+        assertFalse(write.invalidateNextEncryptKey);
+        write.finishActivity("error", 16, "Cancelled");
+        assertEquals(before, preferences().getAll());
+    }
+
+    @Test
     public void cancelledValidityWindowOverwriteKeepsAsymmetricPayloadAndMetadata() throws Exception {
         String server = "data_target";
         seedAsymmetricPayload(server);
@@ -324,10 +382,41 @@ public class AuthActivityCredentialRecoveryTest {
         assertEquals(before, preferences().getAll());
     }
 
+    // Build a real wrapped payload with JVM keys in place of AndroidKeyStore.
+    private Cipher seedReadableAsymmetricPayload(String server) throws Exception {
+        KeyGenerator generator = KeyGenerator.getInstance("AES");
+        generator.init(256);
+        SecretKey key = generator.generateKey();
+        Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
+        aes.init(Cipher.ENCRYPT_MODE, key);
+        byte[] ciphertext = aes.doFinal("token-v1".getBytes(StandardCharsets.UTF_8));
+
+        KeyPairGenerator rsa = KeyPairGenerator.getInstance("RSA");
+        rsa.initialize(2048);
+        KeyPair pair = rsa.generateKeyPair();
+        Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, pair.getPublic());
+        byte[] wrapped = cipher.doFinal(key.getEncoded());
+        byte[] iv = aes.getIV();
+        byte[] payload = ByteBuffer.allocate(iv.length + Short.BYTES + wrapped.length + ciphertext.length)
+            .put(iv)
+            .putShort((short) wrapped.length)
+            .put(wrapped)
+            .put(ciphertext)
+            .array();
+        seedAsymmetricPayload(server, Base64.encodeToString(payload, Base64.DEFAULT));
+        cipher.init(Cipher.DECRYPT_MODE, pair.getPrivate());
+        return cipher;
+    }
+
     private void seedAsymmetricPayload(String server) {
+        seedAsymmetricPayload(server, "wrapped-payload");
+    }
+
+    private void seedAsymmetricPayload(String server, String payload) {
         preferences()
             .edit()
-            .putString("secure_" + server, "wrapped-payload")
+            .putString("secure_" + server, payload)
             .putInt(SecureCredentialPreferences.formatKey(server), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .putInt(SecureCredentialPreferences.validityKey(server), 0)
             .putInt(SecureCredentialPreferences.accessControlKey(server), 2)
@@ -440,6 +529,7 @@ public class AuthActivityCredentialRecoveryTest {
         UnrecoverableKeyException lookupFailure;
         GeneralSecurityException generationFailure;
         boolean authenticationRequired;
+        boolean invalidateNextEncryptKey;
         private final KeyStore testKeyStore;
 
         @Override
@@ -481,6 +571,10 @@ public class AuthActivityCredentialRecoveryTest {
 
         @Override
         Cipher initCredentialEncryptCipher(SecretKey key) throws GeneralSecurityException {
+            if (invalidateNextEncryptKey) {
+                invalidateNextEncryptKey = false;
+                throw new KeyPermanentlyInvalidatedException();
+            }
             if (authenticationRequired) {
                 throw new UserNotAuthenticatedException();
             }

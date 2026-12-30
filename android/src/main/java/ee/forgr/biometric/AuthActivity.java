@@ -415,7 +415,7 @@ public class AuthActivity extends AppCompatActivity {
             removeCredentialKey(server, ks);
             existingKey = null;
         }
-        boolean replacingAsymmetric = authValidityDuration > 0 && isAsymmetricSecureData(server);
+        boolean replacingAsymmetric = isAsymmetricSecureData(server);
         if (
             existingKey != null &&
             !replacingAsymmetric &&
@@ -560,11 +560,6 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private void removeCredentialKeyAndData(String server, KeyStore keyStore) throws KeyStoreException {
-        removeCredentialKey(server, keyStore);
-        clearCredentialData(server);
-    }
-
     SecretKey buildCredentialKey(String alias, boolean invalidatedByEnrollment, int authValidityDuration) throws GeneralSecurityException {
         KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(
@@ -630,7 +625,10 @@ public class AuthActivity extends AppCompatActivity {
                 // (key created with time-based auth on older Android).
                 int effectiveAccessControl = resolveAccessControl(server, accessControl);
                 KeyStore ks = loadCredentialKeyStore();
-                removeCredentialKeyAndData(server, ks);
+                removeCredentialKey(server, ks);
+                if (!isAsymmetricSecureData(server)) {
+                    clearCredentialData(server);
+                }
                 key = getOrCreateCredentialKey(server, effectiveAccessControl);
                 cipher = initCredentialEncryptCipher(key);
             }
