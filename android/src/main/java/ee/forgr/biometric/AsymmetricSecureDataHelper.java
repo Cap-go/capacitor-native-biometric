@@ -38,7 +38,6 @@ final class AsymmetricSecureDataHelper {
     private static final String LEGACY_ASYMMETRIC_PENDING_SUFFIX = "__pending";
     static final String KEYSTORE_ALIAS_METADATA_PREFS = "NativeBiometricKeystoreAliasMetadata";
     static final String KEYSTORE_PERSIST_BUNDLE_PREFS = "NativeBiometricKeystorePersistBundles";
-    static final String FORMAT_SUFFIX = "_format";
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
 
@@ -48,16 +47,46 @@ final class AsymmetricSecureDataHelper {
     private static final int AES_KEY_SIZE_BYTES = 32;
     private static final int GCM_IV_LENGTH = 12;
     private static final int GCM_TAG_LENGTH_BITS = 128;
+    private static final int GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8;
     private static final int WRAPPED_KEY_LENGTH_BYTES = 2;
+    private static final int RSA_KEY_SIZE_BITS = 2048;
+    private static final int RSA_WRAPPED_KEY_LENGTH_BYTES = RSA_KEY_SIZE_BITS / 8;
 
     private AsymmetricSecureDataHelper() {}
 
     static boolean isAsymmetricFormat(SharedPreferences prefs, String storageKey) {
-        return prefs.getInt(secureFormatKey(storageKey), FORMAT_SYMMETRIC) == FORMAT_ASYMMETRIC;
+        return (
+            prefs.getInt(SecureCredentialPreferences.formatKey(storageKey), FORMAT_SYMMETRIC) == FORMAT_ASYMMETRIC &&
+            prefs.getInt(SecureCredentialPreferences.validityKey(storageKey), 0) <= 0
+        );
     }
 
-    static String secureFormatKey(String storageKey) {
-        return "secure_" + storageKey + FORMAT_SUFFIX;
+    /**
+     * Checks whether a Base64-encoded payload matches the asymmetric envelope written by
+     * {@link #encryptAndEncode}: 12-byte GCM IV, 2-byte big-endian RSA-2048 wrapped-key length
+     * (256), 256-byte wrapped key, and AES-GCM ciphertext including at least the 16-byte tag.
+     */
+    static boolean hasAsymmetricPayloadLayout(String encodedData) {
+        if (encodedData == null) {
+            return false;
+        }
+        try {
+            return hasAsymmetricPayloadLayout(Base64.decode(encodedData, Base64.DEFAULT));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    static boolean hasAsymmetricPayloadLayout(byte[] combined) {
+        if (combined == null) {
+            return false;
+        }
+        int minLength = GCM_IV_LENGTH + WRAPPED_KEY_LENGTH_BYTES + RSA_WRAPPED_KEY_LENGTH_BYTES + GCM_TAG_LENGTH_BYTES;
+        if (combined.length < minLength) {
+            return false;
+        }
+        int wrappedLen = ((combined[GCM_IV_LENGTH] & 0xFF) << 8) | (combined[GCM_IV_LENGTH + 1] & 0xFF);
+        return wrappedLen == RSA_WRAPPED_KEY_LENGTH_BYTES;
     }
 
     static String asymmetricAlias(String storageKey) {
@@ -107,7 +136,7 @@ final class AsymmetricSecureDataHelper {
         if (isAsymmetricKeystoreAliasPreferenceValue(override)) {
             return override;
         }
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         String fromMainPrefs = prefs.getString(legacyMainPrefsAsymmetricAliasKey(storageKey), null);
         if (isAsymmetricKeystoreAliasPreferenceValue(fromMainPrefs)) {
             return fromMainPrefs;
@@ -129,7 +158,7 @@ final class AsymmetricSecureDataHelper {
 
     static void removeAsymmetricActiveAliasOverrides(Context context, String storageKey) {
         keystoreAliasMetadataPrefs(context).edit().remove(asymmetricActiveAliasPrefsKey(storageKey)).apply();
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         SharedPreferences.Editor editor = prefs.edit();
         String mainPrefsAlias = prefs.getString(legacyMainPrefsAsymmetricAliasKey(storageKey), null);
         if (isAsymmetricKeystoreAliasPreferenceValue(mainPrefsAlias)) {
@@ -158,7 +187,7 @@ final class AsymmetricSecureDataHelper {
     }
 
     static boolean hasLegacyMainPrefsAsymmetricAlias(Context context, String storageKey) {
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         return (
             isAsymmetricKeystoreAliasPreferenceValue(prefs.getString(legacyMainPrefsAsymmetricAliasKey(storageKey), null)) ||
             isAsymmetricKeystoreAliasPreferenceValue(prefs.getString(legacyAsymmetricActiveAliasPrefsKey(storageKey), null))
@@ -373,9 +402,10 @@ final class AsymmetricSecureDataHelper {
         if (bundle != null) {
             return bundle.validity;
         }
-        return context
-            .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-            .getInt("secure_" + server + "_validity", 0);
+        if (readAsymmetricPersistBundle(context, server) != null) {
+            return 0;
+        }
+        return SecureCredentialPreferences.open(context).getInt(SecureCredentialPreferences.validityKey(server), 0);
     }
 
     static int readEffectiveCredentialAccessControl(Context context, String server) {
@@ -383,9 +413,7 @@ final class AsymmetricSecureDataHelper {
         if (bundle != null) {
             return bundle.accessControl;
         }
-        return context
-            .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-            .getInt("secure_" + server + "_access_control", 0);
+        return SecureCredentialPreferences.open(context).getInt(SecureCredentialPreferences.accessControlKey(server), 0);
     }
 
     static int readEffectiveAsymmetricAccessControl(Context context, String storageKey) {
@@ -393,9 +421,7 @@ final class AsymmetricSecureDataHelper {
         if (bundle != null) {
             return bundle.accessControl;
         }
-        return context
-            .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-            .getInt("secure_" + storageKey + "_access_control", 0);
+        return SecureCredentialPreferences.open(context).getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
     }
 
     static boolean commitCredentialPersistBundle(Context context, String server, CredentialPersistBundle bundle) {
@@ -442,14 +468,15 @@ final class AsymmetricSecureDataHelper {
         if (bundle == null) {
             return true;
         }
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("secure_" + server, bundle.ciphertext);
-        editor.putInt("secure_" + server + "_validity", bundle.validity);
-        editor.putInt("secure_" + server + "_auth_scheme", bundle.authScheme);
+        editor.remove(SecureCredentialPreferences.formatKey(server));
+        editor.putInt(SecureCredentialPreferences.validityKey(server), bundle.validity);
+        editor.putInt(SecureCredentialPreferences.authSchemeKey(server), bundle.authScheme);
         if (bundle.accessControl > 0) {
-            editor.putInt("secure_" + server + "_access_control", bundle.accessControl);
+            editor.putInt(SecureCredentialPreferences.accessControlKey(server), bundle.accessControl);
         }
         if (!editor.commit()) {
             return false;
@@ -466,13 +493,13 @@ final class AsymmetricSecureDataHelper {
         if (bundle == null) {
             return true;
         }
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
         SharedPreferences.Editor editor = prefs.edit();
         editor.putString("secure_" + storageKey, bundle.ciphertext);
-        editor.putInt(secureFormatKey(storageKey), FORMAT_ASYMMETRIC);
-        editor.putInt("secure_" + storageKey + "_access_control", bundle.accessControl);
-        editor.putInt("secure_" + storageKey + "_validity", 0);
+        editor.putInt(SecureCredentialPreferences.formatKey(storageKey), FORMAT_ASYMMETRIC);
+        editor.putInt(SecureCredentialPreferences.accessControlKey(storageKey), bundle.accessControl);
+        editor.putInt(SecureCredentialPreferences.validityKey(storageKey), 0);
         if (!editor.commit()) {
             return false;
         }
@@ -484,12 +511,11 @@ final class AsymmetricSecureDataHelper {
     }
 
     static String readProtectedCredentialCiphertext(Context context, String server) {
-        promoteCredentialPersistBundle(context, server);
         CredentialPersistBundle bundle = readCredentialPersistBundle(context, server);
         if (bundle != null) {
             return bundle.ciphertext;
         }
-        return context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE).getString("secure_" + server, null);
+        return SecureCredentialPreferences.open(context).getString("secure_" + server, null);
     }
 
     static String readCredentialActiveAliasOverride(Context context, String server) {
@@ -502,7 +528,7 @@ final class AsymmetricSecureDataHelper {
         if (isCredentialKeystoreAliasPreferenceValue(override)) {
             return override;
         }
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         String fromMainPrefs = prefs.getString(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server, null);
         if (isCredentialKeystoreAliasPreferenceValue(fromMainPrefs)) {
             return fromMainPrefs;
@@ -526,7 +552,7 @@ final class AsymmetricSecureDataHelper {
 
     static void removeCredentialActiveAliasOverrides(Context context, String server) {
         keystoreAliasMetadataPrefs(context).edit().remove(credentialActiveAliasPrefsKey(server)).apply();
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         SharedPreferences.Editor editor = prefs.edit();
         editor.remove(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server);
         String legacy = prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null);
@@ -548,7 +574,7 @@ final class AsymmetricSecureDataHelper {
     }
 
     static boolean hasLegacyMainPrefsCredentialAlias(Context context, String server) {
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         return (
             isCredentialKeystoreAliasPreferenceValue(prefs.getString(LEGACY_CREDENTIAL_ALIAS_PREFS_PREFIX + server, null)) ||
             isCredentialKeystoreAliasPreferenceValue(prefs.getString(legacyCredentialKeystoreAliasPrefsKey(server), null))
@@ -628,14 +654,11 @@ final class AsymmetricSecureDataHelper {
     }
 
     static String readProtectedAsymmetricCiphertext(Context context, String storageKey) {
-        promoteAsymmetricPersistBundle(context, storageKey);
         AsymmetricPersistBundle bundle = readAsymmetricPersistBundle(context, storageKey);
         if (bundle != null) {
             return bundle.ciphertext;
         }
-        return context
-            .getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE)
-            .getString("secure_" + storageKey, null);
+        return readProtectedCredentialCiphertext(context, storageKey);
     }
 
     static void rollbackCredentialAliasMetadata(
@@ -669,7 +692,7 @@ final class AsymmetricSecureDataHelper {
         int snapValidity,
         boolean snapHadValidity
     ) {
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         SharedPreferences.Editor rollback = prefs.edit();
         if (snapCiphertext != null) {
             rollback.putString("secure_" + storageKey, snapCiphertext);
@@ -677,19 +700,19 @@ final class AsymmetricSecureDataHelper {
             rollback.remove("secure_" + storageKey);
         }
         if (snapHadFormat) {
-            rollback.putInt(secureFormatKey(storageKey), snapFormat);
+            rollback.putInt(SecureCredentialPreferences.formatKey(storageKey), snapFormat);
         } else {
-            rollback.remove(secureFormatKey(storageKey));
+            rollback.remove(SecureCredentialPreferences.formatKey(storageKey));
         }
         if (snapHadAccessControl) {
-            rollback.putInt("secure_" + storageKey + "_access_control", snapAccessControl);
+            rollback.putInt(SecureCredentialPreferences.accessControlKey(storageKey), snapAccessControl);
         } else {
-            rollback.remove("secure_" + storageKey + "_access_control");
+            rollback.remove(SecureCredentialPreferences.accessControlKey(storageKey));
         }
         if (snapHadValidity) {
-            rollback.putInt("secure_" + storageKey + "_validity", snapValidity);
+            rollback.putInt(SecureCredentialPreferences.validityKey(storageKey), snapValidity);
         } else {
-            rollback.remove("secure_" + storageKey + "_validity");
+            rollback.remove(SecureCredentialPreferences.validityKey(storageKey));
         }
         rollback.commit();
     }
@@ -719,9 +742,6 @@ final class AsymmetricSecureDataHelper {
         String override = readAsymmetricActiveAliasOverride(context, storageKey);
         if (override != null && ks.containsAlias(override)) {
             return override;
-        }
-        if (override != null) {
-            removeAsymmetricActiveAliasOverrides(context, storageKey);
         }
         return asymmetricAlias(storageKey);
     }
@@ -909,7 +929,6 @@ final class AsymmetricSecureDataHelper {
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
 
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
         int storedAccessControl = readEffectiveAsymmetricAccessControl(context, storageKey);
         String activeAlias = resolveActiveAsymmetricAlias(context, storageKey);
         boolean stagedRotation = false;
@@ -1017,7 +1036,7 @@ final class AsymmetricSecureDataHelper {
         )
             .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA512)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
-            .setKeySize(2048)
+            .setKeySize(RSA_KEY_SIZE_BITS)
             .setUserAuthenticationRequired(true);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

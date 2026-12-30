@@ -23,6 +23,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import ee.forgr.biometric.capacitornativebiometric.BuildConfig;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -56,8 +57,6 @@ import org.json.JSONException;
 public class NativeBiometric extends Plugin {
 
     private static final AtomicBoolean AUTH_ACTIVITY_IN_FLIGHT = new AtomicBoolean(false);
-
-    private final String pluginVersion = "7.5.4";
 
     private boolean beginAuthActivity(PluginCall call) {
         if (!AUTH_ACTIVITY_IN_FLIGHT.compareAndSet(false, true)) {
@@ -94,7 +93,6 @@ public class NativeBiometric extends Plugin {
     private static final int GCM_TAG_LENGTH_BYTES = 16;
     private static final int MIN_NEW_FORMAT_LENGTH = GCM_IV_LENGTH + GCM_TAG_LENGTH_BYTES;
     private static final String ENCRYPTED_KEY = "NativeBiometricKey";
-    private static final String NATIVE_BIOMETRIC_SHARED_PREFERENCES = "NativeBiometricSharedPreferences";
     private static final String DATA_KEY_PREFIX = "data_";
     private static final String DATA_KEYSTORE_PREFIX = "NativeBiometricData_";
 
@@ -394,10 +392,8 @@ public class NativeBiometric extends Plugin {
             intent.putExtra("allowedBiometryTypes", types);
         }
 
-        // Note: useFallback parameter is ignored on Android (iOS-only feature)
-        // Android's BiometricPrompt doesn't support fallback to device credentials when a negative button is present.
-        // The API constraint: setNegativeButtonText() and DEVICE_CREDENTIAL authenticator are mutually exclusive.
-        // Since we need the negative button for user cancellation, fallback cannot be supported on Android.
+        boolean useFallback = Boolean.TRUE.equals(call.getBoolean("useFallback", false));
+        intent.putExtra("useFallback", useFallback && deviceHasCredentials());
 
         if (!beginAuthActivity(call)) {
             return;
@@ -450,9 +446,7 @@ public class NativeBiometric extends Plugin {
             startActivityForResult(call, intent, "setSecureCredentialsResult");
         } else {
             try {
-                SharedPreferences.Editor editor = getContext()
-                    .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                    .edit();
+                SharedPreferences.Editor editor = SecureCredentialPreferences.open(getContext()).edit();
                 editor.putString(KEY_ALIAS + "-username", encryptString(username, KEY_ALIAS));
                 editor.putString(KEY_ALIAS + "-password", encryptString(password, KEY_ALIAS));
                 editor.apply();
@@ -471,7 +465,6 @@ public class NativeBiometric extends Plugin {
             return;
         }
 
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
         String encryptedData = AsymmetricSecureDataHelper.readProtectedCredentialCiphertext(getContext(), server);
         if (encryptedData == null) {
             call.reject("No protected credentials found", "21");
@@ -501,7 +494,7 @@ public class NativeBiometric extends Plugin {
     public void getCredentials(final PluginCall call) {
         String KEY_ALIAS = call.getString("server", null);
 
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         String username = sharedPreferences.getString(KEY_ALIAS + "-username", null);
         String password = sharedPreferences.getString(KEY_ALIAS + "-password", null);
         if (KEY_ALIAS != null) {
@@ -606,15 +599,11 @@ public class NativeBiometric extends Plugin {
         if (KEY_ALIAS != null) {
             try {
                 getKeyStore().deleteEntry(KEY_ALIAS);
-                SharedPreferences.Editor editor = getContext()
-                    .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                    .edit();
+                SharedPreferences.Editor editor = SecureCredentialPreferences.open(getContext()).edit();
                 editor.remove(KEY_ALIAS + "-username");
                 editor.remove(KEY_ALIAS + "-password");
                 editor.remove("secure_" + KEY_ALIAS);
-                editor.remove("secure_" + KEY_ALIAS + "_validity");
-                editor.remove("secure_" + KEY_ALIAS + "_auth_scheme");
-                editor.remove("secure_" + KEY_ALIAS + "_access_control");
+                SecureCredentialPreferences.removeMetadata(editor, KEY_ALIAS);
                 editor.apply();
 
                 AuthActivity.purgeCredentialKeystoreAliases(getContext(), KEY_ALIAS);
@@ -638,10 +627,7 @@ public class NativeBiometric extends Plugin {
         String KEY_ALIAS = call.getString("server", null);
 
         if (KEY_ALIAS != null) {
-            SharedPreferences sharedPreferences = getContext().getSharedPreferences(
-                NATIVE_BIOMETRIC_SHARED_PREFERENCES,
-                Context.MODE_PRIVATE
-            );
+            SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
             String username = sharedPreferences.getString(KEY_ALIAS + "-username", null);
             String password = sharedPreferences.getString(KEY_ALIAS + "-password", null);
 
@@ -723,17 +709,17 @@ public class NativeBiometric extends Plugin {
                     if (encryptResult.pendingKeyRotation) {
                         previousActiveAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
                     }
-                    SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                    SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
                     String snapCiphertext = prefs.getString("secure_" + storageKey, null);
                     int snapFormat = prefs.getInt(
-                        AsymmetricSecureDataHelper.secureFormatKey(storageKey),
+                        SecureCredentialPreferences.formatKey(storageKey),
                         AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC
                     );
-                    boolean snapHadFormat = prefs.contains(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
-                    int snapAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
-                    boolean snapHadAccessControl = prefs.contains("secure_" + storageKey + "_access_control");
-                    int snapValidity = prefs.getInt("secure_" + storageKey + "_validity", 0);
-                    boolean snapHadValidity = prefs.contains("secure_" + storageKey + "_validity");
+                    boolean snapHadFormat = prefs.contains(SecureCredentialPreferences.formatKey(storageKey));
+                    int snapAccessControl = prefs.getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
+                    boolean snapHadAccessControl = prefs.contains(SecureCredentialPreferences.accessControlKey(storageKey));
+                    int snapValidity = prefs.getInt(SecureCredentialPreferences.validityKey(storageKey), 0);
+                    boolean snapHadValidity = prefs.contains(SecureCredentialPreferences.validityKey(storageKey));
                     SharedPreferences aliasMetadataPrefs = AsymmetricSecureDataHelper.keystoreAliasMetadataPrefs(getContext());
                     String snapActiveAlias = aliasMetadataPrefs.getString(
                         AsymmetricSecureDataHelper.asymmetricActiveAliasPrefsKey(storageKey),
@@ -806,9 +792,9 @@ public class NativeBiometric extends Plugin {
                     } else {
                         SharedPreferences.Editor editor = prefs.edit();
                         editor.putString("secure_" + storageKey, encryptResult.encoded);
-                        editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
-                        editor.putInt("secure_" + storageKey + "_access_control", accessControl);
-                        editor.putInt("secure_" + storageKey + "_validity", 0);
+                        editor.putInt(SecureCredentialPreferences.formatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
+                        editor.putInt(SecureCredentialPreferences.accessControlKey(storageKey), accessControl);
+                        editor.putInt(SecureCredentialPreferences.validityKey(storageKey), 0);
                         if (!editor.commit()) {
                             AsymmetricSecureDataHelper.rollbackAsymmetricCiphertextSnapshot(
                                 getContext(),
@@ -858,9 +844,7 @@ public class NativeBiometric extends Plugin {
             }
         } else {
             try {
-                SharedPreferences.Editor editor = getContext()
-                    .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                    .edit();
+                SharedPreferences.Editor editor = SecureCredentialPreferences.open(getContext()).edit();
                 editor.putString(storageKey, encryptString(value, dataKeyAlias(key)));
                 editor.apply();
                 call.resolve(new JSObject());
@@ -879,7 +863,7 @@ public class NativeBiometric extends Plugin {
         }
 
         String storageKey = dataStorageKey(key);
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         String encryptedValue = sharedPreferences.getString(storageKey, null);
 
         if (encryptedValue == null) {
@@ -905,7 +889,6 @@ public class NativeBiometric extends Plugin {
         }
 
         String storageKey = dataStorageKey(key);
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
         String encryptedData = AsymmetricSecureDataHelper.readProtectedAsymmetricCiphertext(getContext(), storageKey);
         if (encryptedData == null) {
             call.reject("No protected data found", "21");
@@ -944,15 +927,10 @@ public class NativeBiometric extends Plugin {
 
         try {
             getKeyStore().deleteEntry(keyAlias);
-            SharedPreferences.Editor editor = getContext()
-                .getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE)
-                .edit();
+            SharedPreferences.Editor editor = SecureCredentialPreferences.open(getContext()).edit();
             editor.remove(storageKey);
             editor.remove("secure_" + storageKey);
-            editor.remove("secure_" + storageKey + "_validity");
-            editor.remove("secure_" + storageKey + "_auth_scheme");
-            editor.remove("secure_" + storageKey + "_access_control");
-            editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
+            SecureCredentialPreferences.removeMetadata(editor, storageKey);
             editor.apply();
 
             try {
@@ -982,7 +960,7 @@ public class NativeBiometric extends Plugin {
         }
 
         String storageKey = dataStorageKey(key);
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         boolean hasUnprotected = sharedPreferences.getString(storageKey, null) != null;
         boolean hasProtected = sharedPreferences.getString("secure_" + storageKey, null) != null;
 
@@ -1279,7 +1257,7 @@ public class NativeBiometric extends Plugin {
     public void getPluginVersion(final PluginCall call) {
         try {
             final JSObject ret = new JSObject();
-            ret.put("version", this.pluginVersion);
+            ret.put("version", BuildConfig.PLUGIN_VERSION);
             call.resolve(ret);
         } catch (final Exception e) {
             call.reject("Could not get plugin version", e);
