@@ -45,6 +45,47 @@ public class AuthActivityMaxAttemptsTest {
     }
 
     @Test
+    public void fallbackLeavesRetriesToAndroidWhenLimitIsOmitted() {
+        Intent intent = new Intent().putExtra("useFallback", true);
+        AuthActivity activity = Robolectric.buildActivity(AuthActivity.class, intent).get();
+        activity.startAuthentication();
+        PromptShadow.callback.onAuthenticationFailed();
+        assertFalse(PromptShadow.cancelled);
+        assertFalse(activity.isFinishing());
+    }
+
+    @Test
+    public void explicitDeviceCredentialAlsoLeavesRetriesToAndroid() {
+        Intent intent = new Intent().putExtra("allowedBiometryTypes", new int[] { 3, 7 });
+        AuthActivity activity = Robolectric.buildActivity(AuthActivity.class, intent).get();
+        activity.startAuthentication();
+        PromptShadow.callback.onAuthenticationFailed();
+        assertFalse(PromptShadow.cancelled);
+        assertFalse(activity.isFinishing());
+    }
+
+    @Test
+    public void fallbackHonorsExplicitSingleAttempt() {
+        Intent intent = new Intent().putExtra("useFallback", true).putExtra("maxAttempts", 1);
+        assertSingleAttempt(intent);
+    }
+
+    @Test
+    public void biometricOnlyPromptStillDefaultsToOneAttempt() {
+        Intent intent = new Intent().putExtra("useFallback", true).putExtra("allowedBiometryTypes", new int[] { 3 });
+        assertSingleAttempt(intent);
+    }
+
+    private void assertSingleAttempt(Intent intent) {
+        AuthActivity activity = Robolectric.buildActivity(AuthActivity.class, intent).get();
+        activity.startAuthentication();
+        PromptShadow.callback.onAuthenticationFailed();
+        assertTrue(PromptShadow.cancelled);
+        ShadowActivity shadow = Shadow.extract(activity);
+        assertEquals("10", shadow.getResultIntent().getStringExtra("errorCode"));
+    }
+
+    @Test
     public void reachingAttemptLimitCancelsPromptAndKeepsFailureResult() {
         Intent intent = new Intent().putExtra("maxAttempts", 2);
         AuthActivity activity = Robolectric.buildActivity(AuthActivity.class, intent).get();

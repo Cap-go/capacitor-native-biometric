@@ -160,8 +160,8 @@ export interface BiometricOptions {
   fallbackTitle?: string;
   /**
    * Only for Android.
-   * Set a maximum number of attempts for biometric authentication. The maximum allowed by android is 5.
-   * @default 1
+   * Limit failed biometric attempts to 1–5. If omitted, Android manages retries when the prompt
+   * allows a PIN, pattern, or password. Biometric-only prompts default to one attempt.
    */
   maxAttempts?: number;
   /**

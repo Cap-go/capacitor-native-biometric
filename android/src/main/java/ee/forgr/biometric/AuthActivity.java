@@ -48,7 +48,7 @@ public class AuthActivity extends AppCompatActivity {
     private BiometricPrompt biometricPrompt;
     private Cipher authCipher;
     String mode;
-    private int maxAttempts;
+    private SecretKey pendingAsymmetricReplacement;
     private int counter = 0;
     private boolean resultDelivered;
     int authValidityDuration;
@@ -89,9 +89,6 @@ public class AuthActivity extends AppCompatActivity {
     void startAuthentication() {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = "verify";
-
-        int rawMaxAttempts = getIntent().getIntExtra("maxAttempts", 1);
-        maxAttempts = Math.max(1, Math.min(5, rawMaxAttempts));
 
         String server = getIntent().getStringExtra("server");
         if ("setSecureCredentials".equals(mode) || "setSecureData".equals(mode)) {
@@ -141,6 +138,10 @@ public class AuthActivity extends AppCompatActivity {
             );
         }
         builder.setAllowedAuthenticators(authenticatorConfig.promptAuthenticators);
+        boolean allowsDeviceCredential =
+            (authenticatorConfig.promptAuthenticators & BiometricManager.Authenticators.DEVICE_CREDENTIAL) != 0;
+        boolean systemManagesRetries = allowsDeviceCredential && !getIntent().hasExtra(MaxAttemptsIntentExtra.KEY);
+        int maxAttempts = Math.max(1, Math.min(5, getIntent().getIntExtra(MaxAttemptsIntentExtra.KEY, 1)));
 
         if (authenticatorConfig.allowNegativeButton) {
             String negativeText = getIntent().getStringExtra("negativeButtonText");
@@ -203,6 +204,9 @@ public class AuthActivity extends AppCompatActivity {
                 @Override
                 public void onAuthenticationFailed() {
                     super.onAuthenticationFailed();
+                    if (systemManagesRetries) {
+                        return;
+                    }
                     counter++;
                     if (counter >= maxAttempts) {
                         // Deliver the failure before cancellation can trigger onAuthenticationError.
@@ -403,7 +407,7 @@ public class AuthActivity extends AppCompatActivity {
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
         SecretKey existingKey;
         try {
-            existingKey = lookupCredentialKeyForWrite(ks, server);
+            existingKey = lookupCredentialKey(ks, server);
         } catch (UnrecoverableKeyException e) {
             if (e.getCause() != null) {
                 throw e;
@@ -422,7 +426,7 @@ public class AuthActivity extends AppCompatActivity {
             return existingKey;
         }
 
-        // An asymmetric payload uses a separate RSA key and remains readable if AES generation fails.
+        // The RSA payload remains readable until the authenticated AES write succeeds.
         if (existingKey != null) {
             removeCredentialKey(server, ks);
         }
@@ -450,12 +454,12 @@ public class AuthActivity extends AppCompatActivity {
             }
         }
         if (replacingAsymmetric) {
-            clearCredentialData(server);
-        }
-        storeAuthValidityDuration(server, authValidityDuration);
-        storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
-        if (effectiveAccessControl > 0) {
-            storeAccessControl(server, effectiveAccessControl);
+            // Keep the new key for the post-prompt retry without changing the saved format or validity.
+            pendingAsymmetricReplacement = key;
+        } else {
+            SharedPreferences.Editor editor = SecureCredentialPreferences.open(this).edit();
+            putCredentialMetadata(editor, server, authValidityDuration, effectiveAccessControl);
+            editor.apply();
         }
         return key;
     }
@@ -501,7 +505,7 @@ public class AuthActivity extends AppCompatActivity {
         );
     }
 
-    SecretKey lookupCredentialKeyForWrite(KeyStore keyStore, String server) throws GeneralSecurityException {
+    SecretKey lookupCredentialKey(KeyStore keyStore, String server) throws GeneralSecurityException {
         return findCredentialKey(keyStore, server);
     }
 
@@ -600,10 +604,13 @@ public class AuthActivity extends AppCompatActivity {
         return prefs.getInt(SecureCredentialPreferences.validityKey(server), 0);
     }
 
-    private void storeAuthValidityDuration(String server, int authValidityDuration) {
-        SharedPreferences.Editor editor = SecureCredentialPreferences.open(this).edit();
-        editor.putInt(SecureCredentialPreferences.validityKey(server), authValidityDuration);
-        editor.apply();
+    private void putCredentialMetadata(SharedPreferences.Editor editor, String server, int validity, int accessControl) {
+        editor.remove(SecureCredentialPreferences.formatKey(server));
+        editor.putInt(SecureCredentialPreferences.validityKey(server), validity);
+        editor.putInt(SecureCredentialPreferences.authSchemeKey(server), BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
+        if (accessControl > 0) {
+            editor.putInt(SecureCredentialPreferences.accessControlKey(server), accessControl);
+        }
     }
 
     String getNoProtectedCredentialsMessage() {
@@ -741,6 +748,10 @@ public class AuthActivity extends AppCompatActivity {
 
             SharedPreferences.Editor editor = SecureCredentialPreferences.open(this).edit();
             editor.putString("secure_" + server, encoded);
+            if (pendingAsymmetricReplacement != null) {
+                int accessControl = resolveAccessControl(server, getIntent().getIntExtra("accessControl", 2));
+                putCredentialMetadata(editor, server, authValidityDuration, accessControl);
+            }
             editor.apply();
 
             finishActivity();
@@ -816,12 +827,14 @@ public class AuthActivity extends AppCompatActivity {
      * same cipher operation that threw UserNotAuthenticatedException in tryWithoutPrompt() is
      * now expected to succeed.
      */
-    private void retryAfterPrompt() {
+    void retryAfterPrompt() {
         try {
             if (isSecureWriteMode()) {
                 String server = getIntent().getStringExtra("server");
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
-                Cipher cipher = createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
+                Cipher cipher = pendingAsymmetricReplacement != null
+                    ? initCredentialEncryptCipher(pendingAsymmetricReplacement)
+                    : createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
                 encryptAndStoreCredentials(cipher);
             } else {
                 readCredentialWithinValidityWindow(getIntent().getStringExtra("server"));
@@ -845,7 +858,8 @@ public class AuthActivity extends AppCompatActivity {
             // KeyPermanentlyInvalidatedException (biometric enrollment changed) — delete and recreate.
             int effectiveAccessControl = resolveAccessControl(server, accessControl);
             KeyStore ks = loadCredentialKeyStore();
-            removeCredentialKeyAndData(server, ks);
+            // The replacement path clears obsolete AES data, but must preserve a separate RSA payload.
+            removeCredentialKey(server, ks);
             key = getOrCreateCredentialKey(server, effectiveAccessControl, authValidityDuration);
             return initCredentialEncryptCipher(key);
         }
@@ -874,7 +888,7 @@ public class AuthActivity extends AppCompatActivity {
 
         KeyStore keyStore = loadCredentialKeyStore();
         try {
-            SecretKey key = findCredentialKey(keyStore, server);
+            SecretKey key = lookupCredentialKey(keyStore, server);
             if (key == null || requiresCredentialKeyRecovery(server, key)) {
                 return null;
             }
@@ -883,7 +897,12 @@ public class AuthActivity extends AppCompatActivity {
             return initCredentialDecryptCipher(key, combined);
         } catch (UserNotAuthenticatedException e) {
             throw e;
-        } catch (InvalidKeyException | UnrecoverableKeyException e) {
+        } catch (UnrecoverableKeyException e) {
+            if (e.getCause() != null) {
+                throw e;
+            }
+            return null;
+        } catch (InvalidKeyException e) {
             return null;
         }
     }
@@ -954,13 +973,5 @@ public class AuthActivity extends AppCompatActivity {
 
     private int getStoredAccessControl(String server) {
         return SecureCredentialPreferences.open(this).getInt(SecureCredentialPreferences.accessControlKey(server), 0);
-    }
-
-    private void storeCredentialAuthScheme(String server, int schemeVersion) {
-        SecureCredentialPreferences.open(this).edit().putInt(SecureCredentialPreferences.authSchemeKey(server), schemeVersion).apply();
-    }
-
-    private void storeAccessControl(String server, int accessControl) {
-        SecureCredentialPreferences.open(this).edit().putInt(SecureCredentialPreferences.accessControlKey(server), accessControl).apply();
     }
 }

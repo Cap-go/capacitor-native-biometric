@@ -14,6 +14,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.UserNotAuthenticatedException;
 import androidx.biometric.BiometricPrompt;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -215,6 +216,32 @@ public class AuthActivityCredentialRecoveryTest {
     }
 
     @Test
+    public void transientReadFailureReportsKeystoreErrorAndAllowsRetry() throws Exception {
+        TestAuthActivity write = newActivity(credentialsWriteIntent("target", "alice", "secret", 1, 30), 30);
+        write.encryptAndStoreCredentials(write.createCredentialCipherForEncrypt("target", 1, 30));
+        Map<String, ?> before = preferences().getAll();
+        TestAuthActivity read = newActivity(credentialsReadIntent("target"), 30);
+        read.lookupFailure = new UnrecoverableKeyException();
+        read.lookupFailure.initCause(new GeneralSecurityException("Temporarily unavailable"));
+        read.startAuthentication();
+        assertEquals("0", resultIntentOf(read).getStringExtra("errorCode"));
+        assertEquals(before, preferences().getAll());
+
+        TestAuthActivity retry = newActivity(credentialsReadIntent("target"), 30);
+        retry.startAuthentication();
+        assertEquals("secret", resultIntentOf(retry).getStringExtra("password"));
+    }
+
+    @Test
+    public void causeFreeReadFailureStillReturnsCode21() throws Exception {
+        writeCredentials("target", "alice", "secret", 1);
+        TestAuthActivity read = newActivity(credentialsReadIntent("target"), 0);
+        read.lookupFailure = new UnrecoverableKeyException();
+        assertNull(read.createCredentialDecryptCryptoObject());
+        assertEquals("21", resultIntentOf(read).getStringExtra("errorCode"));
+    }
+
+    @Test
     public void transientLookupFailurePreservesCredentials() throws Exception {
         writeCredentials("target", "alice", "secret", 1);
         SecretKey original = AuthActivity.findCredentialKey(keyStore, "target");
@@ -256,7 +283,48 @@ public class AuthActivityCredentialRecoveryTest {
         assertAsymmetricPayloadSurvivesFailedGeneration("data_target");
     }
 
-    private void assertAsymmetricPayloadSurvivesFailedGeneration(String server) throws Exception {
+    @Test
+    public void cancelledValidityWindowOverwriteKeepsAsymmetricPayloadAndMetadata() throws Exception {
+        String server = "data_target";
+        seedAsymmetricPayload(server);
+        Map<String, ?> before = preferences().getAll();
+        TestAuthActivity write = newActivity(dataWriteIntent(server, "new", 1, 30), 30);
+        write.authenticationRequired = true;
+        assertThrows(UserNotAuthenticatedException.class, () -> write.createCredentialCipherForEncrypt(server, 1, 30));
+        write.finishActivity("error", 16, "Cancelled");
+        assertEquals(before, preferences().getAll());
+    }
+
+    @Test
+    public void authenticatedRetryUsesPreparedKeyAndReplacesAsymmetricPayload() throws Exception {
+        String server = "data_target";
+        seedAsymmetricPayload(server);
+        TestAuthActivity write = newActivity(dataWriteIntent(server, "new", 1, 30), 30);
+        write.authenticationRequired = true;
+        assertThrows(UserNotAuthenticatedException.class, () -> write.createCredentialCipherForEncrypt(server, 1, 30));
+        write.authenticationRequired = false;
+        write.generationFailure = new GeneralSecurityException("Must reuse the prepared key");
+        write.retryAfterPrompt();
+        assertEquals("success", resultIntentOf(write).getStringExtra("result"));
+        assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
+        TestAuthActivity read = newActivity(dataReadIntent(server), 30);
+        read.startAuthentication();
+        assertEquals("new", resultIntentOf(read).getStringExtra("value"));
+    }
+
+    @Test
+    public void failedEncryptionKeepsAsymmetricPayloadAndMetadata() throws Exception {
+        String server = "data_target";
+        seedAsymmetricPayload(server);
+        Map<String, ?> before = preferences().getAll();
+        TestAuthActivity write = newActivity(dataWriteIntent(server, "new", 1, 30), 30);
+        assertNotNull(write.createCredentialCipherForEncrypt(server, 1, 30));
+        write.encryptAndStoreCredentials(Cipher.getInstance("AES/GCM/NoPadding"));
+        assertEquals("0", resultIntentOf(write).getStringExtra("errorCode"));
+        assertEquals(before, preferences().getAll());
+    }
+
+    private void seedAsymmetricPayload(String server) {
         preferences()
             .edit()
             .putString("secure_" + server, "wrapped-payload")
@@ -264,6 +332,10 @@ public class AuthActivityCredentialRecoveryTest {
             .putInt(SecureCredentialPreferences.validityKey(server), 0)
             .putInt(SecureCredentialPreferences.accessControlKey(server), 2)
             .apply();
+    }
+
+    private void assertAsymmetricPayloadSurvivesFailedGeneration(String server) throws Exception {
+        seedAsymmetricPayload(server);
         Map<String, ?> before = preferences().getAll();
         TestAuthActivity write = newActivity(dataWriteIntent(server, "new", 1, 30), 30);
         write.generationFailure = new GeneralSecurityException("Generation failed");
@@ -274,10 +346,20 @@ public class AuthActivityCredentialRecoveryTest {
         assertEquals(before, preferences().getAll());
 
         write.generationFailure = null;
-        assertNotNull(write.createCredentialCipherForEncrypt(server, 1, 30));
-        assertFalse(preferences().contains("secure_" + server));
+        Cipher cipher = write.createCredentialCipherForEncrypt(server, 1, 30);
+        assertEquals(before, preferences().getAll());
+        write.encryptAndStoreCredentials(cipher);
+        assertEquals("success", resultIntentOf(write).getStringExtra("result"));
+        assertEquals(1, preferences().getInt(SecureCredentialPreferences.accessControlKey(server), 0));
+        assertEquals(
+            BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION,
+            preferences().getInt(SecureCredentialPreferences.authSchemeKey(server), 0)
+        );
         assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
         assertEquals(30, preferences().getInt(SecureCredentialPreferences.validityKey(server), 0));
+        TestAuthActivity read = newActivity(dataReadIntent(server), 30);
+        read.readCredentialWithinValidityWindow(server);
+        assertEquals("new", resultIntentOf(read).getStringExtra("value"));
     }
 
     private void writeCredentials(String server, String username, String password, int accessControl) {
@@ -357,14 +439,15 @@ public class AuthActivityCredentialRecoveryTest {
 
         UnrecoverableKeyException lookupFailure;
         GeneralSecurityException generationFailure;
+        boolean authenticationRequired;
         private final KeyStore testKeyStore;
 
         @Override
-        SecretKey lookupCredentialKeyForWrite(KeyStore store, String server) throws GeneralSecurityException {
+        SecretKey lookupCredentialKey(KeyStore store, String server) throws GeneralSecurityException {
             if (lookupFailure != null) {
                 throw lookupFailure;
             }
-            return super.lookupCredentialKeyForWrite(store, server);
+            return super.lookupCredentialKey(store, server);
         }
 
         private final Set<String> invalidatedKeys;
@@ -398,6 +481,9 @@ public class AuthActivityCredentialRecoveryTest {
 
         @Override
         Cipher initCredentialEncryptCipher(SecretKey key) throws GeneralSecurityException {
+            if (authenticationRequired) {
+                throw new UserNotAuthenticatedException();
+            }
             if (invalidatedKeys.contains(Arrays.toString(key.getEncoded()))) {
                 throw new KeyPermanentlyInvalidatedException();
             }
