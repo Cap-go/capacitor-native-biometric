@@ -12,6 +12,7 @@ import android.security.keystore.KeyProperties;
 import android.security.keystore.UserNotAuthenticatedException;
 import android.util.Base64;
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
@@ -20,6 +21,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.InvalidKeyException;
+import java.security.Key;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
@@ -41,17 +43,15 @@ public class AuthActivity extends AppCompatActivity {
     private static final String AUTH_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final String SECURE_KEY_PREFIX = "NativeBiometricSecure_";
     private static final int CREDENTIAL_GCM_IV_LENGTH = 12;
-    private static final String SHARED_PREFS_NAME = "NativeBiometricSharedPreferences";
-    private static final String SECURE_VALIDITY_SUFFIX = "_validity";
-    private static final String SECURE_AUTH_SCHEME_SUFFIX = "_auth_scheme";
-    private static final String SECURE_ACCESS_CONTROL_SUFFIX = "_access_control";
+    private static final int NO_PROTECTED_CREDENTIALS = 21;
 
     private BiometricPrompt biometricPrompt;
     private Cipher authCipher;
-    private String mode;
-    private int maxAttempts;
+    String mode;
+    private SecretKey pendingAsymmetricReplacement;
     private int counter = 0;
-    private int authValidityDuration;
+    private boolean resultDelivered;
+    int authValidityDuration;
     private BiometricAuthenticatorConfig authenticatorConfig;
     private static final String AUTH_KEY_AUTH_TYPES = "auth_key_auth_types";
     private static final String AUTH_KEY_AUTH_TYPES_SCHEME = "auth_key_auth_types_scheme";
@@ -83,17 +83,18 @@ public class AuthActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_auth_acitivy);
 
+        startAuthentication();
+    }
+
+    void startAuthentication() {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = "verify";
-
-        int rawMaxAttempts = getIntent().getIntExtra("maxAttempts", 1);
-        maxAttempts = Math.max(1, Math.min(5, rawMaxAttempts));
 
         String server = getIntent().getStringExtra("server");
         if ("setSecureCredentials".equals(mode) || "setSecureData".equals(mode)) {
             // Not yet persisted — this call establishes the mode for the alias.
             authValidityDuration = Math.max(0, getIntent().getIntExtra("authValidityDuration", 0));
-        } else if ("getSecureCredentials".equals(mode) || "getSecureData".equals(mode)) {
+        } else if (isSecureReadMode()) {
             authValidityDuration = getStoredAuthValidityDuration(server);
         }
 
@@ -130,9 +131,17 @@ public class AuthActivity extends AppCompatActivity {
                 BiometricAuthenticatorConfig.fromAllowedTypes(allowedTypes)
             );
         } else {
-            authenticatorConfig = BiometricAuthenticatorConfig.fromAllowedTypes(allowedTypes);
+            authenticatorConfig = BiometricAuthenticatorConfig.forVerification(
+                allowedTypes,
+                getIntent().getBooleanExtra("useFallback", false),
+                Build.VERSION.SDK_INT
+            );
         }
         builder.setAllowedAuthenticators(authenticatorConfig.promptAuthenticators);
+        boolean allowsDeviceCredential =
+            (authenticatorConfig.promptAuthenticators & BiometricManager.Authenticators.DEVICE_CREDENTIAL) != 0;
+        boolean systemManagesRetries = allowsDeviceCredential && !getIntent().hasExtra(MaxAttemptsIntentExtra.KEY);
+        int maxAttempts = Math.max(1, Math.min(5, getIntent().getIntExtra(MaxAttemptsIntentExtra.KEY, 1)));
 
         if (authenticatorConfig.allowNegativeButton) {
             String negativeText = getIntent().getStringExtra("negativeButtonText");
@@ -141,7 +150,13 @@ public class AuthActivity extends AppCompatActivity {
 
         ConfirmationRequiredIntentExtra.applyToPromptInfoBuilder(getIntent(), builder);
 
-        BiometricPrompt.PromptInfo promptInfo = builder.build();
+        BiometricPrompt.PromptInfo promptInfo;
+        try {
+            promptInfo = builder.build();
+        } catch (IllegalArgumentException e) {
+            finishActivity("error", 0, "Invalid biometric prompt configuration");
+            return;
+        }
 
         biometricPrompt = new BiometricPrompt(
             this,
@@ -191,11 +206,14 @@ public class AuthActivity extends AppCompatActivity {
                 @Override
                 public void onAuthenticationFailed() {
                     super.onAuthenticationFailed();
+                    if (systemManagesRetries) {
+                        return;
+                    }
                     counter++;
                     if (counter >= maxAttempts) {
+                        // Deliver the failure before cancellation can trigger onAuthenticationError.
+                        finishActivity("error", 10, "Too many failed attempts");
                         biometricPrompt.cancelAuthentication();
-                        // Use error code 4 for too many attempts to match iOS behavior
-                        finishActivity("error", 4, "Too many failed attempts");
                     }
                 }
             }
@@ -238,6 +256,11 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     void finishActivity(String result, Integer errorCode, String errorDetails) {
+        if (resultDelivered) {
+            return;
+        }
+        resultDelivered = true;
+
         Intent intent = new Intent();
         intent.putExtra("result", result);
         if (errorCode != null) {
@@ -281,7 +304,7 @@ public class AuthActivity extends AppCompatActivity {
         } catch (CertificateException e) {
             throw new GeneralSecurityException("Failed to load AndroidKeyStore", e);
         }
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(this);
         int storedScheme = prefs.getInt(AUTH_KEY_AUTH_TYPES_SCHEME, 0);
         if (keyStore.containsAlias(AUTH_KEY_ALIAS) && shouldRegenerateAuthKey(storedScheme)) {
             keyStore.deleteEntry(AUTH_KEY_ALIAS);
@@ -381,42 +404,38 @@ public class AuthActivity extends AppCompatActivity {
     private SecretKey getOrCreateCredentialKey(String server, int accessControl, int authValidityDuration)
         throws GeneralSecurityException, IOException {
         String alias = SECURE_KEY_PREFIX + server;
-        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-
-        if (ks.containsAlias(alias)) {
-            int storedScheme = getStoredCredentialAuthScheme(server);
-            Integer keystoreAuthType = null;
-            Integer validityDurationSeconds = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                CredentialKeyAuthInfo info = readCredentialKeyAuthInfo(ks, alias);
-                keystoreAuthType = info.authType;
-                validityDurationSeconds = info.validityDurationSeconds;
-            }
-            if (
-                BiometricAuthenticatorConfig.shouldRecoverLegacyCredentialKey(
-                    storedScheme,
-                    Build.VERSION.SDK_INT,
-                    keystoreAuthType,
-                    validityDurationSeconds
-                )
-            ) {
-                recoverCredentialKeyFromLegacyScheme(server, ks);
-            } else if (getStoredAuthValidityDuration(server) != authValidityDuration) {
-                // If the caller asked for a different auth model than the one the existing key was
-                // generated with (per-operation vs. time-based validity window), the key must be
-                // regenerated so the new setUserAuthenticationParameters() take effect — Keystore
-                // does not allow changing these parameters on an existing key.
-                ks.deleteEntry(alias);
-            } else if (accessControl > 0 && getStoredAccessControl(server) != accessControl) {
-                ks.deleteEntry(alias);
-                getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().remove("secure_" + server).apply();
-            } else {
-                return (SecretKey) ks.getKey(alias, null);
-            }
-        }
+        KeyStore ks = loadCredentialKeyStore();
 
         int effectiveAccessControl = resolveAccessControl(server, accessControl);
+        SecretKey existingKey;
+        try {
+            existingKey = lookupCredentialKey(ks, server);
+        } catch (UnrecoverableKeyException e) {
+            if (e.getCause() != null) {
+                throw e;
+            }
+            removeCredentialKey(server, ks);
+            existingKey = null;
+        }
+        boolean replacingAsymmetric = isAsymmetricSecureData(server);
+        if (
+            existingKey != null &&
+            !replacingAsymmetric &&
+            !requiresCredentialKeyRecovery(server, existingKey) &&
+            getStoredAuthValidityDuration(server) == authValidityDuration &&
+            (accessControl <= 0 || getStoredAccessControl(server) == accessControl)
+        ) {
+            return existingKey;
+        }
+
+        // The RSA payload remains readable until the authenticated AES write succeeds.
+        if (existingKey != null) {
+            removeCredentialKey(server, ks);
+        }
+        if (!replacingAsymmetric) {
+            clearCredentialData(server);
+        }
+
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         SecretKey key;
         try {
@@ -436,10 +455,13 @@ public class AuthActivity extends AppCompatActivity {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        storeAuthValidityDuration(server, authValidityDuration);
-        storeCredentialAuthScheme(server, BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
-        if (accessControl > 0) {
-            storeAccessControl(server, accessControl);
+        if (replacingAsymmetric) {
+            // Keep the new key for the post-prompt retry without changing the saved format or validity.
+            pendingAsymmetricReplacement = key;
+        } else {
+            SharedPreferences.Editor editor = SecureCredentialPreferences.open(this).edit();
+            putCredentialMetadata(editor, server, authValidityDuration, effectiveAccessControl);
+            editor.apply();
         }
         return key;
     }
@@ -472,19 +494,35 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private CredentialKeyAuthInfo readCredentialKeyAuthInfo(KeyStore keyStore, String alias) {
+    private boolean requiresCredentialKeyRecovery(String server, SecretKey key) {
+        int storedScheme = getStoredCredentialAuthScheme(server);
+        CredentialKeyAuthInfo info = storedScheme == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ? readCredentialKeyAuthInfo(key)
+            : new CredentialKeyAuthInfo(null, null);
+        return BiometricAuthenticatorConfig.shouldRecoverLegacyCredentialKey(
+            storedScheme,
+            Build.VERSION.SDK_INT,
+            info.authType,
+            info.validityDurationSeconds
+        );
+    }
+
+    SecretKey lookupCredentialKey(KeyStore keyStore, String server) throws GeneralSecurityException {
+        return findCredentialKey(keyStore, server);
+    }
+
+    /** Looks up the current protected credential key in a loaded keystore without modifying it. */
+    static SecretKey findCredentialKey(KeyStore keyStore, String server) throws GeneralSecurityException {
+        Key key = keyStore.getKey(SECURE_KEY_PREFIX + server, null);
+        return key instanceof SecretKey ? (SecretKey) key : null;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private CredentialKeyAuthInfo readCredentialKeyAuthInfo(SecretKey key) {
         try {
-            SecretKey key = (SecretKey) keyStore.getKey(alias, null);
-            if (key == null) {
-                return new CredentialKeyAuthInfo(null, null);
-            }
             SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
             KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
-            Integer authType = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                authType = info.getUserAuthenticationType();
-            }
-            return new CredentialKeyAuthInfo(authType, info.getUserAuthenticationValidityDurationSeconds());
+            return new CredentialKeyAuthInfo(info.getUserAuthenticationType(), info.getUserAuthenticationValidityDurationSeconds());
         } catch (GeneralSecurityException | RuntimeException e) {
             // Unreadable KeyInfo: treat as unconfirmed so the caller recovers rather than
             // keeping a key that a strong-biometric prompt cannot satisfy.
@@ -492,21 +530,39 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private void recoverCredentialKeyFromLegacyScheme(String server, KeyStore keyStore) throws GeneralSecurityException, IOException {
+    KeyStore loadCredentialKeyStore() throws GeneralSecurityException, IOException {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        return keyStore;
+    }
+
+    Cipher initCredentialEncryptCipher(SecretKey key) throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        return cipher;
+    }
+
+    Cipher initCredentialDecryptCipher(SecretKey key, byte[] combined) throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, combined, 0, CREDENTIAL_GCM_IV_LENGTH));
+        return cipher;
+    }
+
+    private void clearCredentialData(String server) {
+        SharedPreferences.Editor editor = SecureCredentialPreferences.open(this).edit();
+        editor.remove("secure_" + server);
+        SecureCredentialPreferences.removeMetadata(editor, server);
+        editor.apply();
+    }
+
+    private void removeCredentialKey(String server, KeyStore keyStore) throws KeyStoreException {
         String alias = SECURE_KEY_PREFIX + server;
         if (keyStore.containsAlias(alias)) {
             keyStore.deleteEntry(alias);
         }
-        SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
-        editor.remove("secure_" + server);
-        editor.remove("secure_" + server + SECURE_VALIDITY_SUFFIX);
-        editor.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
-        editor.remove("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX);
-        editor.apply();
     }
 
-    private SecretKey buildCredentialKey(String alias, boolean invalidatedByEnrollment, int authValidityDuration)
-        throws GeneralSecurityException {
+    SecretKey buildCredentialKey(String alias, boolean invalidatedByEnrollment, int authValidityDuration) throws GeneralSecurityException {
         KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(
             alias,
@@ -541,32 +597,42 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private int getStoredAuthValidityDuration(String server) {
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-        return prefs.getInt("secure_" + server + SECURE_VALIDITY_SUFFIX, 0);
+        SharedPreferences prefs = SecureCredentialPreferences.open(this);
+        return prefs.getInt(SecureCredentialPreferences.validityKey(server), 0);
     }
 
-    private void storeAuthValidityDuration(String server, int authValidityDuration) {
-        SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
-        editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, authValidityDuration);
-        editor.apply();
+    private void putCredentialMetadata(SharedPreferences.Editor editor, String server, int validity, int accessControl) {
+        editor.remove(SecureCredentialPreferences.formatKey(server));
+        editor.putInt(SecureCredentialPreferences.validityKey(server), validity);
+        editor.putInt(SecureCredentialPreferences.authSchemeKey(server), BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION);
+        if (accessControl > 0) {
+            editor.putInt(SecureCredentialPreferences.accessControlKey(server), accessControl);
+        }
     }
 
-    private BiometricPrompt.CryptoObject createCredentialEncryptCryptoObject() {
+    String getNoProtectedCredentialsMessage() {
+        return "getSecureData".equals(mode) ? "No protected data found" : "No protected credentials found";
+    }
+
+    BiometricPrompt.CryptoObject createCredentialEncryptCryptoObject() {
         try {
             String server = getIntent().getStringExtra("server");
             int accessControl = getIntent().getIntExtra("accessControl", 2);
             SecretKey key = getOrCreateCredentialKey(server, accessControl);
-            Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
+            Cipher cipher;
             try {
-                cipher.init(Cipher.ENCRYPT_MODE, key);
+                cipher = initCredentialEncryptCipher(key);
             } catch (InvalidKeyException e) {
                 // Handles KeyPermanentlyInvalidatedException and UserNotAuthenticatedException
                 // (key created with time-based auth on older Android).
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                ks.deleteEntry(SECURE_KEY_PREFIX + server);
-                key = getOrCreateCredentialKey(server, accessControl);
-                cipher.init(Cipher.ENCRYPT_MODE, key);
+                int effectiveAccessControl = resolveAccessControl(server, accessControl);
+                KeyStore ks = loadCredentialKeyStore();
+                removeCredentialKey(server, ks);
+                if (!isAsymmetricSecureData(server)) {
+                    clearCredentialData(server);
+                }
+                key = getOrCreateCredentialKey(server, effectiveAccessControl);
+                cipher = initCredentialEncryptCipher(key);
             }
             return new BiometricPrompt.CryptoObject(cipher);
         } catch (GeneralSecurityException | IOException e) {
@@ -574,32 +640,18 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private BiometricPrompt.CryptoObject createCredentialDecryptCryptoObject() {
+    BiometricPrompt.CryptoObject createCredentialDecryptCryptoObject() {
         try {
             String server = getIntent().getStringExtra("server");
-            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
-            String encryptedData = prefs.getString("secure_" + server, null);
-            if (encryptedData == null) return null;
-
-            byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);
-            byte[] iv = new byte[CREDENTIAL_GCM_IV_LENGTH];
-            System.arraycopy(combined, 0, iv, 0, CREDENTIAL_GCM_IV_LENGTH);
-
-            SecretKey key = getOrCreateCredentialKey(server, 0);
-            Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
-            try {
-                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-            } catch (InvalidKeyException e) {
-                // Key was created with incompatible parameters (e.g., time-based auth on older
-                // Android). Delete the unusable key and the encrypted data so the user can
-                // re-enroll credentials via setSecureCredentials.
-                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-                ks.load(null);
-                ks.deleteEntry(SECURE_KEY_PREFIX + server);
-                prefs.edit().remove("secure_" + server).apply();
+            Cipher cipher = createCredentialCipherForDecrypt(server);
+            if (cipher == null) {
+                finishActivity("error", NO_PROTECTED_CREDENTIALS, getNoProtectedCredentialsMessage());
                 return null;
             }
             return new BiometricPrompt.CryptoObject(cipher);
+        } catch (UserNotAuthenticatedException e) {
+            finishActivity("error", 10, "Biometric authentication required");
+            return null;
         } catch (GeneralSecurityException | IOException e) {
             return null;
         }
@@ -617,7 +669,7 @@ public class AuthActivity extends AppCompatActivity {
         if (server == null) {
             return false;
         }
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(this);
         return AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, server);
     }
 
@@ -637,10 +689,10 @@ public class AuthActivity extends AppCompatActivity {
     private void handleGetSecureDataAsymmetric(BiometricPrompt.AuthenticationResult result) {
         try {
             String server = getIntent().getStringExtra("server");
-            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            SharedPreferences prefs = SecureCredentialPreferences.open(this);
             String encryptedData = prefs.getString("secure_" + server, null);
             if (encryptedData == null) {
-                finishActivity("error", 21, "No protected data found");
+                finishActivity("error", NO_PROTECTED_CREDENTIALS, getNoProtectedCredentialsMessage());
                 return;
             }
             String value = AsymmetricSecureDataHelper.decryptPayload(result.getCryptoObject().getCipher(), encryptedData);
@@ -662,14 +714,14 @@ public class AuthActivity extends AppCompatActivity {
             return;
         }
         AsymmetricSecureDataHelper.deleteAsymmetricKey(this, server);
-        getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE)
+        SecureCredentialPreferences.open(this)
             .edit()
             .remove("secure_" + server)
-            .remove(AsymmetricSecureDataHelper.secureFormatKey(server))
+            .remove(SecureCredentialPreferences.formatKey(server))
             .apply();
     }
 
-    private void encryptAndStoreCredentials(Cipher cipher) {
+    void encryptAndStoreCredentials(Cipher cipher) {
         try {
             String server = getIntent().getStringExtra("server");
             byte[] plaintext;
@@ -694,8 +746,14 @@ public class AuthActivity extends AppCompatActivity {
 
             String encoded = Base64.encodeToString(combined, Base64.DEFAULT);
 
-            SharedPreferences.Editor editor = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit();
+            SharedPreferences.Editor editor = SecureCredentialPreferences.open(this).edit();
             editor.putString("secure_" + server, encoded);
+            if (pendingAsymmetricReplacement != null) {
+                int accessControl = resolveAccessControl(server, getIntent().getIntExtra("accessControl", 2));
+                putCredentialMetadata(editor, server, authValidityDuration, accessControl);
+            } else {
+                editor.remove(SecureCredentialPreferences.formatKey(server));
+            }
             editor.apply();
 
             finishActivity();
@@ -704,14 +762,14 @@ public class AuthActivity extends AppCompatActivity {
         }
     }
 
-    private void decryptAndReturnCredentials(Cipher cipher) {
+    void decryptAndReturnCredentials(Cipher cipher) {
         try {
             String server = getIntent().getStringExtra("server");
 
-            SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+            SharedPreferences prefs = SecureCredentialPreferences.open(this);
             String encryptedData = prefs.getString("secure_" + server, null);
             if (encryptedData == null) {
-                finishActivity("error", 21, "No protected credentials found");
+                finishActivity("error", NO_PROTECTED_CREDENTIALS, getNoProtectedCredentialsMessage());
                 return;
             }
 
@@ -753,13 +811,7 @@ public class AuthActivity extends AppCompatActivity {
                 Cipher cipher = createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
                 encryptAndStoreCredentials(cipher);
             } else {
-                String server = getIntent().getStringExtra("server");
-                Cipher cipher = createCredentialCipherForDecrypt(server, authValidityDuration);
-                if (cipher == null) {
-                    finishActivity("error", 21, "No protected credentials found");
-                    return true;
-                }
-                decryptAndReturnCredentials(cipher);
+                readCredentialWithinValidityWindow(getIntent().getStringExtra("server"));
             }
             return true;
         } catch (UserNotAuthenticatedException e) {
@@ -777,73 +829,85 @@ public class AuthActivity extends AppCompatActivity {
      * same cipher operation that threw UserNotAuthenticatedException in tryWithoutPrompt() is
      * now expected to succeed.
      */
-    private void retryAfterPrompt() {
+    void retryAfterPrompt() {
         try {
             if (isSecureWriteMode()) {
                 String server = getIntent().getStringExtra("server");
                 int accessControl = getIntent().getIntExtra("accessControl", 2);
-                Cipher cipher = createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
+                Cipher cipher = pendingAsymmetricReplacement != null
+                    ? initCredentialEncryptCipher(pendingAsymmetricReplacement)
+                    : createCredentialCipherForEncrypt(server, accessControl, authValidityDuration);
                 encryptAndStoreCredentials(cipher);
             } else {
-                String server = getIntent().getStringExtra("server");
-                Cipher cipher = createCredentialCipherForDecrypt(server, authValidityDuration);
-                if (cipher == null) {
-                    finishActivity("error", 21, "No protected credentials found");
-                    return;
-                }
-                decryptAndReturnCredentials(cipher);
+                readCredentialWithinValidityWindow(getIntent().getStringExtra("server"));
             }
+        } catch (UserNotAuthenticatedException e) {
+            finishActivity("error", 10, "Biometric authentication required");
         } catch (GeneralSecurityException | IOException e) {
             finishActivity("error", 0, "Keystore operation failed after authentication: " + e.getMessage());
         }
     }
 
-    private Cipher createCredentialCipherForEncrypt(String server, int accessControl, int authValidityDuration)
+    Cipher createCredentialCipherForEncrypt(String server, int accessControl, int authValidityDuration)
         throws GeneralSecurityException, IOException {
         SecretKey key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
-        Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
         try {
-            cipher.init(Cipher.ENCRYPT_MODE, key);
+            return initCredentialEncryptCipher(key);
         } catch (InvalidKeyException e) {
             if (e instanceof UserNotAuthenticatedException) {
                 throw e;
             }
             // KeyPermanentlyInvalidatedException (biometric enrollment changed) — delete and recreate.
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            ks.deleteEntry(SECURE_KEY_PREFIX + server);
-            key = getOrCreateCredentialKey(server, accessControl, authValidityDuration);
-            cipher.init(Cipher.ENCRYPT_MODE, key);
+            int effectiveAccessControl = resolveAccessControl(server, accessControl);
+            KeyStore ks = loadCredentialKeyStore();
+            // The replacement path clears obsolete AES data, but must preserve a separate RSA payload.
+            removeCredentialKey(server, ks);
+            key = getOrCreateCredentialKey(server, effectiveAccessControl, authValidityDuration);
+            return initCredentialEncryptCipher(key);
         }
-        return cipher;
     }
 
-    private Cipher createCredentialCipherForDecrypt(String server, int authValidityDuration) throws GeneralSecurityException, IOException {
-        SharedPreferences prefs = getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE);
+    void readCredentialWithinValidityWindow(String server) throws GeneralSecurityException, IOException {
+        if (getStoredAuthValidityDuration(server) != authValidityDuration) {
+            finishActivity("error", 10, "Protected credential settings changed. Authenticate again.");
+            return;
+        }
+
+        Cipher cipher = createCredentialCipherForDecrypt(server);
+        if (cipher == null) {
+            finishActivity("error", NO_PROTECTED_CREDENTIALS, getNoProtectedCredentialsMessage());
+            return;
+        }
+        decryptAndReturnCredentials(cipher);
+    }
+
+    private Cipher createCredentialCipherForDecrypt(String server) throws GeneralSecurityException, IOException {
+        SharedPreferences prefs = SecureCredentialPreferences.open(this);
         String encryptedData = prefs.getString("secure_" + server, null);
-        if (encryptedData == null) return null;
-
-        byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);
-        byte[] iv = new byte[CREDENTIAL_GCM_IV_LENGTH];
-        System.arraycopy(combined, 0, iv, 0, CREDENTIAL_GCM_IV_LENGTH);
-
-        SecretKey key = getOrCreateCredentialKey(server, 0, authValidityDuration);
-        Cipher cipher = Cipher.getInstance(AUTH_TRANSFORMATION);
-        try {
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-        } catch (InvalidKeyException e) {
-            if (e instanceof UserNotAuthenticatedException) {
-                throw e;
-            }
-            // Key was invalidated (e.g. biometric enrollment changed). Delete the unusable key
-            // and encrypted data so the user can re-enroll via setSecureCredentials.
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            ks.deleteEntry(SECURE_KEY_PREFIX + server);
-            prefs.edit().remove("secure_" + server).apply();
+        // A cancelled credential write can leave an AES key alongside a preserved RSA-wrapped data payload.
+        if (encryptedData == null || AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, server)) {
             return null;
         }
-        return cipher;
+
+        KeyStore keyStore = loadCredentialKeyStore();
+        try {
+            SecretKey key = lookupCredentialKey(keyStore, server);
+            if (key == null || requiresCredentialKeyRecovery(server, key)) {
+                return null;
+            }
+
+            byte[] combined = Base64.decode(encryptedData, Base64.DEFAULT);
+            return initCredentialDecryptCipher(key, combined);
+        } catch (UserNotAuthenticatedException e) {
+            throw e;
+        } catch (UnrecoverableKeyException e) {
+            if (e.getCause() != null) {
+                throw e;
+            }
+            return null;
+        } catch (InvalidKeyException e) {
+            return null;
+        }
     }
 
     /**
@@ -899,32 +963,18 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     private void storeAuthKeyTypes(int authTypes) {
-        getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().putInt(AUTH_KEY_AUTH_TYPES, authTypes).apply();
+        SecureCredentialPreferences.open(this).edit().putInt(AUTH_KEY_AUTH_TYPES, authTypes).apply();
     }
 
     private void storeAuthKeyTypesScheme(int schemeVersion) {
-        getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).edit().putInt(AUTH_KEY_AUTH_TYPES_SCHEME, schemeVersion).apply();
+        SecureCredentialPreferences.open(this).edit().putInt(AUTH_KEY_AUTH_TYPES_SCHEME, schemeVersion).apply();
     }
 
     private int getStoredCredentialAuthScheme(String server) {
-        return getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).getInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0);
+        return SecureCredentialPreferences.open(this).getInt(SecureCredentialPreferences.authSchemeKey(server), 0);
     }
 
     private int getStoredAccessControl(String server) {
-        return getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE).getInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0);
-    }
-
-    private void storeCredentialAuthScheme(String server, int schemeVersion) {
-        getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, schemeVersion)
-            .apply();
-    }
-
-    private void storeAccessControl(String server, int accessControl) {
-        getSharedPreferences(SHARED_PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl)
-            .apply();
+        return SecureCredentialPreferences.open(this).getInt(SecureCredentialPreferences.accessControlKey(server), 0);
     }
 }
