@@ -25,49 +25,47 @@ final class SecureCredentialPreferences {
         SharedPreferences preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE);
         boolean migrated = preferences.getBoolean(MIGRATED, false);
         boolean formatNormalized = preferences.getBoolean(FORMAT_NORMALIZED, false);
+        if (migrated && formatNormalized) {
+            return preferences;
+        }
+
+        Map<String, ?> all = preferences.getAll();
+        SharedPreferences.Editor editor = preferences.edit();
         if (!migrated) {
-            Map<String, ?> all = preferences.getAll();
-            SharedPreferences.Editor editor = preferences.edit();
             for (Map.Entry<String, ?> entry : all.entrySet()) {
                 String key = entry.getKey();
                 // A legacy metadata key can also contain another alias's ciphertext.
                 if (entry.getValue() instanceof Integer && isLegacyMetadata(key)) {
-                    int value = (Integer) entry.getValue();
-                    String formatAlias = legacyFormatAlias(key);
-                    if (
-                        formatAlias == null ||
-                        !isStaleAsymmetricFormat(
-                            value,
-                            all.get(SECURE_PREFIX + formatAlias + VALIDITY_SUFFIX),
-                            all.get(SECURE_PREFIX + formatAlias)
-                        )
-                    ) {
-                        editor.putInt(metadataKey(key), value);
-                    }
-                    editor.remove(key);
+                    editor.putInt(metadataKey(key), (Integer) entry.getValue()).remove(key);
                 }
             }
-            editor.putBoolean(MIGRATED, true).putBoolean(FORMAT_NORMALIZED, true).apply();
-        } else if (!formatNormalized) {
-            Map<String, ?> all = preferences.getAll();
-            SharedPreferences.Editor editor = preferences.edit();
-            for (Map.Entry<String, ?> entry : all.entrySet()) {
-                String key = entry.getKey();
-                String formatAlias = migratedFormatAlias(key);
-                if (
-                    formatAlias != null &&
-                    entry.getValue() instanceof Integer &&
-                    isStaleAsymmetricFormat(
-                        (Integer) entry.getValue(),
-                        all.get(validityKey(formatAlias)),
-                        all.get(SECURE_PREFIX + formatAlias)
-                    )
-                ) {
-                    editor.remove(key);
-                }
-            }
-            editor.putBoolean(FORMAT_NORMALIZED, true).apply();
+            editor.putBoolean(MIGRATED, true);
         }
+
+        // Normalize after copying every validity key so iteration order cannot undo a repair.
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
+            if (!Integer.valueOf(AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC).equals(entry.getValue())) {
+                continue;
+            }
+            String alias = migrated ? migratedFormatAlias(entry.getKey()) : legacyFormatAlias(entry.getKey());
+            if (alias == null) {
+                continue;
+            }
+            Object payload = all.get(SECURE_PREFIX + alias);
+            Object validity = all.get(migrated ? validityKey(alias) : SECURE_PREFIX + alias + VALIDITY_SUFFIX);
+            boolean positiveValidity = validity instanceof Integer && (Integer) validity > 0;
+            if (payload instanceof String) {
+                if (!AsymmetricSecureDataHelper.hasAsymmetricPayloadLayout((String) payload)) {
+                    editor.remove(formatKey(alias));
+                } else if (positiveValidity) {
+                    // Older versions saved the new validity before a cancelled overwrite left the RSA payload intact.
+                    editor.putInt(validityKey(alias), 0);
+                }
+            } else if (positiveValidity) {
+                editor.remove(formatKey(alias));
+            }
+        }
+        editor.putBoolean(FORMAT_NORMALIZED, true).apply();
         return preferences;
     }
 
@@ -100,19 +98,6 @@ final class SecureCredentialPreferences {
             return key.substring(MIGRATED_FORMAT_PREFIX.length(), key.length() - MIGRATED_FORMAT_SUFFIX.length());
         }
         return null;
-    }
-
-    private static boolean isStaleAsymmetricFormat(int formatValue, Object validityValue, Object payloadValue) {
-        if (formatValue != AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC) {
-            return false;
-        }
-        if (validityValue instanceof Integer && (Integer) validityValue > 0) {
-            return true;
-        }
-        if (payloadValue instanceof String) {
-            return !AsymmetricSecureDataHelper.hasAsymmetricPayloadLayout((String) payloadValue);
-        }
-        return false;
     }
 
     private static String metadataKey(String legacyKey) {

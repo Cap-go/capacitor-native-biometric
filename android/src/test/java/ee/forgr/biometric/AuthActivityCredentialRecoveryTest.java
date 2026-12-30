@@ -322,32 +322,31 @@ public class AuthActivityCredentialRecoveryTest {
         assertEquals(credentials.getStringExtra("errorDetails"), "21", credentials.getStringExtra("errorCode"));
         assertEquals("No protected credentials found", credentials.getStringExtra("errorDetails"));
 
-        TestAuthActivity read = newActivity(dataReadIntent(server), 0);
-        BiometricPrompt.AuthenticationResult result = ReflectionHelpers.callConstructor(
-            BiometricPrompt.AuthenticationResult.class,
-            ClassParameter.from(BiometricPrompt.CryptoObject.class, new BiometricPrompt.CryptoObject(decrypt)),
-            ClassParameter.from(int.class, BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC)
-        );
-        ReflectionHelpers.callInstanceMethod(
-            read,
-            "handleGetSecureDataAsymmetric",
-            ClassParameter.from(BiometricPrompt.AuthenticationResult.class, result)
-        );
-        Intent data = resultIntentOf(read);
+        Intent data = readSecureData(server, decrypt);
         assertEquals("success", data.getStringExtra("result"));
         assertEquals("token-v1", data.getStringExtra("value"));
     }
 
     @Test
     public void legacyMainAsymmetricDataOverwrittenByValidityWindowSetDataRemainsReadableAfterMigration() throws Exception {
+        assertCompletedMainOverwriteReadable(false);
+    }
+
+    @Test
+    public void migratedMainValidityWindowSetDataRemainsReadableAfterNormalization() throws Exception {
+        assertCompletedMainOverwriteReadable(true);
+    }
+
+    private void assertCompletedMainOverwriteReadable(boolean migrated) throws Exception {
         String server = "data_token";
-        seedLegacyMainSymmetricPayload(server, "token-v2", 2, 30, true);
+        seedMainSymmetricPayload(server, "token-v2", 30, migrated);
 
         TestAuthActivity read = newActivity(dataReadIntent(server), 0);
         read.startAuthentication();
         Intent data = resultIntentOf(read);
         assertEquals(data.getStringExtra("errorDetails"), "success", data.getStringExtra("result"));
         assertEquals("token-v2", data.getStringExtra("value"));
+        assertEquals(30, preferences().getInt(SecureCredentialPreferences.validityKey(server), -1));
         assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
         assertFalse(preferences().contains(SecureCredentialPreferences.formatKey(server)));
         assertFalse(rawLegacyPreferences().contains("secure_" + server + "_format"));
@@ -356,7 +355,7 @@ public class AuthActivityCredentialRecoveryTest {
     @Test
     public void legacyMainAsymmetricDataOverwrittenByZeroDurationSetCredentialsRemainsReadableAfterMigration() throws Exception {
         String server = "data_token";
-        seedLegacyMainSymmetricPayload(server, "{\"u\":\"alice\",\"p\":\"secret\"}", 2, 0, true);
+        seedMainSymmetricPayload(server, "{\"u\":\"alice\",\"p\":\"secret\"}", 0, false);
 
         Intent credentials = readCredentials(server);
         assertEquals(credentials.getStringExtra("errorDetails"), "success", credentials.getStringExtra("result"));
@@ -371,18 +370,8 @@ public class AuthActivityCredentialRecoveryTest {
     public void legacyMainGenuineAsymmetricDataSurvivesMigrationAndRejectsCredentialRead() throws Exception {
         String server = "data_token";
         AsymmetricFixture fixture = createAsymmetricFixture();
-        KeyGenerator aesGenerator = KeyGenerator.getInstance("AES");
-        aesGenerator.init(256);
-        SecretKey leftoverSymmetricKey = aesGenerator.generateKey();
-        keyStore.setEntry("NativeBiometricSecure_" + server, new KeyStore.SecretKeyEntry(leftoverSymmetricKey), EMPTY_PROTECTION);
-
-        rawLegacyPreferences()
-            .edit()
-            .putString("secure_" + server, fixture.encodedPayload)
-            .putInt("secure_" + server + "_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
-            .putInt("secure_" + server + "_validity", 0)
-            .putInt("secure_" + server + "_access_control", 2)
-            .apply();
+        seedSymmetricKey(server);
+        seedMainPayload(server, fixture.encodedPayload, 0, false);
 
         assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
         assertFalse(rawLegacyPreferences().contains("secure_" + server + "_format"));
@@ -392,10 +381,50 @@ public class AuthActivityCredentialRecoveryTest {
         assertEquals(credentials.getStringExtra("errorDetails"), "21", credentials.getStringExtra("errorCode"));
         assertEquals("No protected credentials found", credentials.getStringExtra("errorDetails"));
 
+        Intent data = readSecureData(server, fixture.decryptCipher);
+        assertEquals("success", data.getStringExtra("result"));
+        assertEquals("token-v1", data.getStringExtra("value"));
+    }
+
+    @Test
+    public void cancelledMainValidityWindowOverwritePreservesLegacyAsymmetricData() throws Exception {
+        assertCancelledMainOverwriteReadable(false);
+    }
+
+    @Test
+    public void cancelledMainValidityWindowOverwritePreservesMigratedAsymmetricData() throws Exception {
+        assertCancelledMainOverwriteReadable(true);
+    }
+
+    private void assertCancelledMainOverwriteReadable(boolean migrated) throws Exception {
+        String server = "data_token";
+        AsymmetricFixture fixture = createAsymmetricFixture();
+        // main creates the AES key and saves the new validity before the user cancels.
+        seedSymmetricKey(server);
+        seedMainPayload(server, fixture.encodedPayload, 30, migrated);
+
+        Intent data = readSecureData(server, fixture.decryptCipher);
+        assertEquals(
+            "code " + data.getStringExtra("errorCode") + ": " + data.getStringExtra("errorDetails"),
+            "success",
+            data.getStringExtra("result")
+        );
+        assertEquals("token-v1", data.getStringExtra("value"));
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
+        assertEquals(0, preferences().getInt(SecureCredentialPreferences.validityKey(server), -1));
+        assertFalse(rawLegacyPreferences().contains("secure_" + server + "_format"));
+    }
+
+    private Intent readSecureData(String server, Cipher rsaDecrypt) {
         TestAuthActivity read = newActivity(dataReadIntent(server), 0);
+        if (!AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server)) {
+            read.startAuthentication();
+            return resultIntentOf(read);
+        }
+        // Supply the authenticated RSA cipher in place of the Android Keystore prompt.
         BiometricPrompt.AuthenticationResult result = ReflectionHelpers.callConstructor(
             BiometricPrompt.AuthenticationResult.class,
-            ClassParameter.from(BiometricPrompt.CryptoObject.class, new BiometricPrompt.CryptoObject(fixture.decryptCipher)),
+            ClassParameter.from(BiometricPrompt.CryptoObject.class, new BiometricPrompt.CryptoObject(rsaDecrypt)),
             ClassParameter.from(int.class, BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC)
         );
         ReflectionHelpers.callInstanceMethod(
@@ -403,9 +432,7 @@ public class AuthActivityCredentialRecoveryTest {
             "handleGetSecureDataAsymmetric",
             ClassParameter.from(BiometricPrompt.AuthenticationResult.class, result)
         );
-        Intent data = resultIntentOf(read);
-        assertEquals("success", data.getStringExtra("result"));
-        assertEquals("token-v1", data.getStringExtra("value"));
+        return resultIntentOf(read);
     }
 
     @Test
@@ -530,34 +557,42 @@ public class AuthActivityCredentialRecoveryTest {
         }
     }
 
-    private void seedLegacyMainSymmetricPayload(
-        String server,
-        String plaintext,
-        int accessControl,
-        int validity,
-        boolean staleAsymmetricFormat
-    ) throws Exception {
+    private SecretKey seedSymmetricKey(String server) throws Exception {
         KeyGenerator generator = KeyGenerator.getInstance("AES");
         generator.init(256);
         SecretKey key = generator.generateKey();
         keyStore.setEntry("NativeBiometricSecure_" + server, new KeyStore.SecretKeyEntry(key), EMPTY_PROTECTION);
+        return key;
+    }
 
+    private void seedMainSymmetricPayload(String server, String plaintext, int validity, boolean migrated) throws Exception {
+        SecretKey key = seedSymmetricKey(server);
         Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
         aes.init(Cipher.ENCRYPT_MODE, key);
         byte[] iv = aes.getIV();
         byte[] ciphertext = aes.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
         byte[] combined = ByteBuffer.allocate(iv.length + ciphertext.length).put(iv).put(ciphertext).array();
 
-        SharedPreferences.Editor editor = rawLegacyPreferences()
+        seedMainPayload(server, Base64.encodeToString(combined, Base64.DEFAULT), validity, migrated);
+    }
+
+    private void seedMainPayload(String server, String payload, int validity, boolean migrated) {
+        String key = "secure_" + server;
+        rawLegacyPreferences()
             .edit()
-            .putString("secure_" + server, Base64.encodeToString(combined, Base64.DEFAULT))
-            .putInt("secure_" + server + "_validity", validity)
-            .putInt("secure_" + server + "_auth_scheme", BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION)
-            .putInt("secure_" + server + "_access_control", accessControl);
-        if (staleAsymmetricFormat) {
-            editor.putInt("secure_" + server + "_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
-        }
-        editor.apply();
+            .putBoolean("secureMetadata:migrated", migrated)
+            .putString(key, payload)
+            .putInt(migrated ? SecureCredentialPreferences.validityKey(server) : key + "_validity", validity)
+            .putInt(
+                migrated ? SecureCredentialPreferences.authSchemeKey(server) : key + "_auth_scheme",
+                BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION
+            )
+            .putInt(migrated ? SecureCredentialPreferences.accessControlKey(server) : key + "_access_control", 2)
+            .putInt(
+                migrated ? SecureCredentialPreferences.formatKey(server) : key + "_format",
+                AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC
+            )
+            .apply();
     }
 
     private void seedAsymmetricPayload(String server) {

@@ -58,11 +58,11 @@ public class SecureCredentialPreferencesTest {
     }
 
     @Test
-    public void migrationDropsStaleFormatMarkerWhenValidityIsPositive() {
-        String longAsymmetricLike = encodeAsymmetricLayoutPayload(32);
+    public void migrationDropsPositiveValidityMarkerForAesOrAbsentPayload() {
+        String aes = Base64.encodeToString(new byte[12 + 32], Base64.DEFAULT);
         rawPreferences()
             .edit()
-            .putString("secure_data_token", longAsymmetricLike)
+            .putString("secure_data_token", aes)
             .putInt("secure_data_token_validity", 30)
             .putInt("secure_data_token_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .putInt("secure_data_absent_validity", 15)
@@ -76,6 +76,28 @@ public class SecureCredentialPreferencesTest {
         assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_absent")));
         assertFalse(preferences.contains("secure_data_absent_format"));
         assertEquals(15, preferences.getInt(SecureCredentialPreferences.validityKey("data_absent"), 0));
+    }
+
+    @Test
+    public void migrationResetsAsymmetricValidityRegardlessOfMetadataOrder() {
+        String payload = encodeAsymmetricLayoutPayload(32);
+        rawPreferences()
+            .edit()
+            .putString("secure_data_first", payload)
+            .putInt("secure_data_first_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putInt("secure_data_first_validity", 30)
+            .putString("secure_data_rsa", payload)
+            .putInt("secure_data_rsa_validity", 30)
+            .putInt("secure_data_rsa_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .apply();
+
+        SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        for (String alias : new String[] { "data_first", "data_rsa" }) {
+            assertEquals(0, preferences.getInt(SecureCredentialPreferences.validityKey(alias), -1));
+            assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, alias));
+            assertFalse(preferences.contains("secure_" + alias + "_validity"));
+            assertFalse(preferences.contains("secure_" + alias + "_format"));
+        }
     }
 
     @Test
@@ -111,6 +133,7 @@ public class SecureCredentialPreferencesTest {
         SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
         assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_zero"));
         assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_collide"));
+        assertFalse(preferences.contains(SecureCredentialPreferences.validityKey("data_collide")));
         assertEquals("other-alias-ciphertext", preferences.getString("secure_data_collide_validity", null));
     }
 
@@ -121,11 +144,19 @@ public class SecureCredentialPreferencesTest {
         rawPreferences()
             .edit()
             .putBoolean("secureMetadata:migrated", true)
+            .putInt(SecureCredentialPreferences.validityKey("data_absent"), 30)
+            .putInt(SecureCredentialPreferences.formatKey("data_absent"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_data_collide", asymmetric)
+            .putString(SecureCredentialPreferences.validityKey("data_collide"), "other-alias-ciphertext")
+            .putInt(SecureCredentialPreferences.formatKey("data_collide"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .putString("secure_data_pos", asymmetric)
             .putInt(SecureCredentialPreferences.validityKey("data_pos"), 30)
             .putInt(SecureCredentialPreferences.formatKey("data_pos"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_data_zero_aes", aes)
+            .putInt(SecureCredentialPreferences.validityKey("data_zero_aes"), 0)
+            .putInt(SecureCredentialPreferences.formatKey("data_zero_aes"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .putString("secure_data_aes", aes)
-            .putInt(SecureCredentialPreferences.validityKey("data_aes"), 0)
+            .putInt(SecureCredentialPreferences.validityKey("data_aes"), 30)
             .putInt(SecureCredentialPreferences.formatKey("data_aes"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
             .putString("secure_data_rsa", asymmetric)
             .putInt(SecureCredentialPreferences.validityKey("data_rsa"), 0)
@@ -133,9 +164,23 @@ public class SecureCredentialPreferencesTest {
             .apply();
 
         SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
-        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_pos")));
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_absent")));
+        assertEquals(30, preferences.getInt(SecureCredentialPreferences.validityKey("data_absent"), -1));
+        assertEquals("other-alias-ciphertext", preferences.getString(SecureCredentialPreferences.validityKey("data_collide"), null));
+        assertEquals(
+            AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC,
+            preferences.getInt(SecureCredentialPreferences.formatKey("data_collide"), -1)
+        );
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_pos"));
+        assertEquals(0, preferences.getInt(SecureCredentialPreferences.validityKey("data_pos"), -1));
+        assertEquals(30, preferences.getInt(SecureCredentialPreferences.validityKey("data_aes"), -1));
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_zero_aes")));
         assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_aes")));
         assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_rsa"));
+
+        preferences.edit().putInt(SecureCredentialPreferences.validityKey("data_pos"), 30).apply();
+        SharedPreferences reopened = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertEquals(30, reopened.getInt(SecureCredentialPreferences.validityKey("data_pos"), -1));
     }
 
     @Test
