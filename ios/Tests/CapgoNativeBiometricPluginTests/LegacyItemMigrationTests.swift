@@ -678,7 +678,8 @@ final class LegacyItemKeychainTests: XCTestCase {
         defer { plugin.testBeforeScopedPlainDataLegacyDeleteHook = nil }
 
         XCTAssertTrue(try plugin.removeLegacyDataIfProtected(dataKey))
-        XCTAssertEqual(storedValue(service: plugin.secureDataService, account: dataKey), "fresh")
+        XCTAssertEqual(storedValue(service: plugin.dataService, account: dataKey), "fresh")
+        XCTAssertEqual(storedValue(service: plugin.secureDataService, account: dataKey), "secret")
         XCTAssertTrue(plugin.checkProtectedDataExist(dataKey))
     }
 

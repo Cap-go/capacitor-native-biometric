@@ -9,10 +9,6 @@ import java.security.GeneralSecurityException;
  */
 final class CredentialRegenerationBackup {
 
-    private static final String SECURE_VALIDITY_SUFFIX = "_validity";
-    private static final String SECURE_AUTH_SCHEME_SUFFIX = "_auth_scheme";
-    private static final String SECURE_ACCESS_CONTROL_SUFFIX = "_access_control";
-
     final String ciphertext;
     final int accessControl;
     final int validityDuration;
@@ -28,11 +24,11 @@ final class CredentialRegenerationBackup {
     }
 
     static CredentialRegenerationBackup capture(SharedPreferences prefs, String server) throws GeneralSecurityException {
-        String authSchemeKey = "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX;
+        String authSchemeKey = SecureCredentialPreferences.authSchemeKey(server);
         return new CredentialRegenerationBackup(
             ProtectedCredentialPreferences.readStoredPayload(prefs, server),
-            ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0),
-            ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0),
+            ProtectedCredentialPreferences.readMetadataInt(prefs, SecureCredentialPreferences.accessControlKey(server), 0),
+            ProtectedCredentialPreferences.readMetadataInt(prefs, SecureCredentialPreferences.validityKey(server), 0),
             ProtectedCredentialPreferences.readMetadataInt(prefs, authSchemeKey, 0),
             prefs.contains(authSchemeKey)
         );
@@ -45,12 +41,12 @@ final class CredentialRegenerationBackup {
         } else {
             editor.remove("secure_" + server);
         }
-        editor.putInt("secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, accessControl);
-        editor.putInt("secure_" + server + SECURE_VALIDITY_SUFFIX, validityDuration);
+        editor.putInt(SecureCredentialPreferences.accessControlKey(server), accessControl);
+        editor.putInt(SecureCredentialPreferences.validityKey(server), validityDuration);
         if (authSchemePresent) {
-            editor.putInt("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, authScheme);
+            editor.putInt(SecureCredentialPreferences.authSchemeKey(server), authScheme);
         } else {
-            editor.remove("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+            editor.remove(SecureCredentialPreferences.authSchemeKey(server));
         }
         editor.apply();
     }
@@ -87,20 +83,24 @@ final class CredentialRegenerationBackup {
     private boolean metadataSnapshotMatches(SharedPreferences prefs, String server) {
         try {
             if (
-                ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_ACCESS_CONTROL_SUFFIX, 0) != accessControl
+                ProtectedCredentialPreferences.readMetadataInt(prefs, SecureCredentialPreferences.accessControlKey(server), 0) !=
+                accessControl
             ) {
                 return false;
             }
-            if (ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_VALIDITY_SUFFIX, 0) != validityDuration) {
+            if (
+                ProtectedCredentialPreferences.readMetadataInt(prefs, SecureCredentialPreferences.validityKey(server), 0) !=
+                validityDuration
+            ) {
                 return false;
             }
-            boolean authSchemeKeyPresent = prefs.contains("secure_" + server + SECURE_AUTH_SCHEME_SUFFIX);
+            boolean authSchemeKeyPresent = prefs.contains(SecureCredentialPreferences.authSchemeKey(server));
             if (authSchemePresent != authSchemeKeyPresent) {
                 return false;
             }
             if (
                 authSchemePresent &&
-                ProtectedCredentialPreferences.readMetadataInt(prefs, "secure_" + server + SECURE_AUTH_SCHEME_SUFFIX, 0) != authScheme
+                ProtectedCredentialPreferences.readMetadataInt(prefs, SecureCredentialPreferences.authSchemeKey(server), 0) != authScheme
             ) {
                 return false;
             }

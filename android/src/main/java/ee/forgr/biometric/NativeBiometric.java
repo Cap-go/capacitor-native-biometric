@@ -23,6 +23,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import ee.forgr.biometric.capacitornativebiometric.BuildConfig;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -54,8 +55,6 @@ import org.json.JSONException;
 @CapacitorPlugin(name = "NativeBiometric")
 public class NativeBiometric extends Plugin {
 
-    private final String pluginVersion = "7.5.4";
-
     //protected final static int AUTH_CODE = 0102;
 
     private static final int NONE = 0;
@@ -79,7 +78,6 @@ public class NativeBiometric extends Plugin {
     private static final int GCM_TAG_LENGTH_BYTES = 16;
     private static final int MIN_NEW_FORMAT_LENGTH = GCM_IV_LENGTH + GCM_TAG_LENGTH_BYTES;
     private static final String ENCRYPTED_KEY = "NativeBiometricKey";
-    private static final String NATIVE_BIOMETRIC_SHARED_PREFERENCES = "NativeBiometricSharedPreferences";
     private static final String DATA_KEY_PREFIX = "data_";
     private static final String DATA_KEYSTORE_PREFIX = "NativeBiometricData_";
 
@@ -379,10 +377,8 @@ public class NativeBiometric extends Plugin {
             intent.putExtra("allowedBiometryTypes", types);
         }
 
-        // Note: useFallback parameter is ignored on Android (iOS-only feature)
-        // Android's BiometricPrompt doesn't support fallback to device credentials when a negative button is present.
-        // The API constraint: setNegativeButtonText() and DEVICE_CREDENTIAL authenticator are mutually exclusive.
-        // Since we need the negative button for user cancellation, fallback cannot be supported on Android.
+        boolean useFallback = Boolean.TRUE.equals(call.getBoolean("useFallback", false));
+        intent.putExtra("useFallback", useFallback && deviceHasCredentials());
 
         startActivityForResult(call, intent, "verifyResult");
     }
@@ -425,7 +421,7 @@ public class NativeBiometric extends Plugin {
             startActivityForResult(call, intent, "setSecureCredentialsResult");
         } else {
             try {
-                SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
                 final String serverAlias = KEY_ALIAS;
                 LegacyItemCleanup.commitPlainWriteReplacingProtected(
                     getContext(),
@@ -456,7 +452,7 @@ public class NativeBiometric extends Plugin {
             return;
         }
 
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         String encryptedData = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, server);
         if (encryptedData == null) {
             call.reject("No protected credentials found", "21");
@@ -483,7 +479,7 @@ public class NativeBiometric extends Plugin {
     public void getCredentials(final PluginCall call) {
         String KEY_ALIAS = call.getString("server", null);
 
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         if (KEY_ALIAS != null && LegacyItemCleanup.dropCredentialsIfProtected(sharedPreferences, KEY_ALIAS)) {
             call.reject("No credentials found");
             return;
@@ -575,7 +571,7 @@ public class NativeBiometric extends Plugin {
 
         if (KEY_ALIAS != null) {
             try {
-                SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
                 java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
                 java.util.Set<String> keystoreAliasesToDelete = CredentialKeyRegeneration.aliasesAssociatedWithProtectedServerFromSnapshot(
                     before,
@@ -585,9 +581,7 @@ public class NativeBiometric extends Plugin {
                 editor.remove(KEY_ALIAS + "-username");
                 editor.remove(KEY_ALIAS + "-password");
                 editor.remove("secure_" + KEY_ALIAS);
-                editor.remove("secure_" + KEY_ALIAS + "_validity");
-                editor.remove("secure_" + KEY_ALIAS + "_auth_scheme");
-                editor.remove("secure_" + KEY_ALIAS + "_access_control");
+                SecureCredentialPreferences.removeMetadata(editor, KEY_ALIAS);
                 LegacyItemCleanup.removeOwner(editor, KEY_ALIAS);
                 LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
@@ -615,10 +609,7 @@ public class NativeBiometric extends Plugin {
         String KEY_ALIAS = call.getString("server", null);
 
         if (KEY_ALIAS != null) {
-            SharedPreferences sharedPreferences = getContext().getSharedPreferences(
-                NATIVE_BIOMETRIC_SHARED_PREFERENCES,
-                Context.MODE_PRIVATE
-            );
+            SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
             String username = sharedPreferences.getString(KEY_ALIAS + "-username", null);
             String password = sharedPreferences.getString(KEY_ALIAS + "-password", null);
 
@@ -682,7 +673,7 @@ public class NativeBiometric extends Plugin {
             } else {
                 AsymmetricSecureDataHelper.EncryptResult encrypted = null;
                 try {
-                    SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                    SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
                     synchronized (LegacyItemCleanup.writeMonitor(prefs)) {
                         AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, storageKey);
                         AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
@@ -704,8 +695,8 @@ public class NativeBiometric extends Plugin {
                         LegacyItemCleanup.markOwner(editor, storageKey, LegacyItemCleanup.OWNER_DATA);
                         AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
                         editor.putInt(AsymmetricSecureDataHelper.secureFormatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
-                        editor.putInt("secure_" + storageKey + "_access_control", accessControl);
-                        editor.putInt("secure_" + storageKey + "_validity", 0);
+                        editor.putInt(SecureCredentialPreferences.accessControlKey(storageKey), accessControl);
+                        editor.putInt(SecureCredentialPreferences.validityKey(storageKey), 0);
                         // Success is reported, and the old Keystore key deleted, only once the write is on disk.
                         LegacyItemCleanup.commitProtectedMigrationWithPlainRemoval(
                             prefs,
@@ -734,7 +725,7 @@ public class NativeBiometric extends Plugin {
             }
         } else {
             try {
-                SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+                SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
                 final String plainStorageKey = storageKey;
                 final String dataAlias = dataKeyAlias(key);
                 LegacyItemCleanup.commitPlainWriteReplacingProtected(
@@ -760,7 +751,7 @@ public class NativeBiometric extends Plugin {
         }
 
         String storageKey = dataStorageKey(key);
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         if (LegacyItemCleanup.dropDataIfProtected(sharedPreferences, storageKey)) {
             call.reject("No data found");
             return;
@@ -790,7 +781,7 @@ public class NativeBiometric extends Plugin {
         }
 
         String storageKey = dataStorageKey(key);
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         String encryptedData = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, storageKey);
         if (encryptedData == null) {
             call.reject("No protected data found", "21");
@@ -825,7 +816,7 @@ public class NativeBiometric extends Plugin {
         String keyAlias = dataKeyAlias(key);
 
         try {
-            SharedPreferences prefs = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+            SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
             java.util.Map<String, ?> before = LegacyItemCleanup.snapshot(prefs);
             java.util.Set<String> keystoreAliasesToDelete = AsymmetricSecureDataHelper.aliasesAssociatedWithProtectedDataFromSnapshot(
                 before,
@@ -834,11 +825,8 @@ public class NativeBiometric extends Plugin {
             LegacyItemCleanup.TrackingEditor editor = LegacyItemCleanup.trackEdit(prefs);
             editor.remove(storageKey);
             editor.remove("secure_" + storageKey);
-            editor.remove("secure_" + storageKey + "_validity");
-            editor.remove("secure_" + storageKey + "_auth_scheme");
-            editor.remove("secure_" + storageKey + "_access_control");
+            SecureCredentialPreferences.removeMetadata(editor, storageKey);
             LegacyItemCleanup.removeOwner(editor, storageKey);
-            editor.remove(AsymmetricSecureDataHelper.secureFormatKey(storageKey));
             LegacyItemCleanup.commitOrRestore(prefs, editor, before);
 
             if (!LegacyItemCleanup.isProtectedWritePending(storageKey)) {
@@ -866,7 +854,7 @@ public class NativeBiometric extends Plugin {
         }
 
         String storageKey = dataStorageKey(key);
-        SharedPreferences sharedPreferences = getContext().getSharedPreferences(NATIVE_BIOMETRIC_SHARED_PREFERENCES, Context.MODE_PRIVATE);
+        SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
         boolean hasUnprotected = sharedPreferences.getString(storageKey, null) != null;
         boolean hasProtected = LegacyItemCleanup.readSecurePayloadStringOrNull(sharedPreferences, storageKey) != null;
 
@@ -1256,7 +1244,7 @@ public class NativeBiometric extends Plugin {
     public void getPluginVersion(final PluginCall call) {
         try {
             final JSObject ret = new JSObject();
-            ret.put("version", this.pluginVersion);
+            ret.put("version", BuildConfig.PLUGIN_VERSION);
             call.resolve(ret);
         } catch (final Exception e) {
             call.reject("Could not get plugin version", e);

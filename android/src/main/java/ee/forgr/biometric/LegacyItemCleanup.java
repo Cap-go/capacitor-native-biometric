@@ -200,6 +200,11 @@ final class LegacyItemCleanup {
         editor.remove("secure_" + key);
         removeOwner(editor, key);
         boolean keyRetained = isKeyAliasRetained(prefs, key) || isProtectedWritePending(key);
+        if (keyRetained) {
+            editor.remove(SecureCredentialPreferences.formatKey(key));
+        } else {
+            SecureCredentialPreferences.removeMetadata(editor, key);
+        }
         for (String suffix : PROTECTED_METADATA_SUFFIXES) {
             if (keyRetained && KEY_CONFIGURATION_SUFFIXES.contains(suffix)) {
                 continue;
@@ -352,6 +357,7 @@ final class LegacyItemCleanup {
     }
 
     private static String payloadKeyForIntroducedMetadata(String name) {
+        name = SecureCredentialPreferences.legacyMetadataKey(name);
         if (!name.startsWith(SECURE_PREFIX)) {
             return null;
         }
@@ -870,7 +876,10 @@ final class LegacyItemCleanup {
         if (Integer.valueOf(OWNER_CREDENTIALS).equals(recordedOwner(before, storageKey))) {
             return false;
         }
-        Object validity = before.get("secure_" + storageKey + "_validity");
+        Object validity = before.get(SecureCredentialPreferences.validityKey(storageKey));
+        if (validity == null) {
+            validity = before.get("secure_" + storageKey + "_validity");
+        }
         if (validity instanceof Integer && (Integer) validity > 0) {
             return false;
         }

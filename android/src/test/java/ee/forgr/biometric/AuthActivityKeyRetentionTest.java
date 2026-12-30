@@ -36,9 +36,10 @@ public class AuthActivityKeyRetentionTest {
 
     @Test
     public void symmetricFormatKey_forServerSite_collidesWithSecurePayloadOfSiteFormatServer() {
-        String collidingFormatKey = AsymmetricSecureDataHelper.secureFormatKey("site");
+        String collidingFormatKey = SecureCredentialPreferences.legacyFormatKey("site");
         String otherServerPayloadKey = "secure_" + "site_format";
         assertEquals(otherServerPayloadKey, collidingFormatKey);
+        assertFalse(otherServerPayloadKey.equals(AsymmetricSecureDataHelper.secureFormatKey("site")));
     }
 
     @Test

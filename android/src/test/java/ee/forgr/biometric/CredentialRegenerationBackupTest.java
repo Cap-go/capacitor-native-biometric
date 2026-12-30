@@ -30,7 +30,7 @@ public class CredentialRegenerationBackupTest {
         String server = "example.com";
         String suffixAlias = CredentialKeyRegeneration.numberedRotationAlias(server, 2);
         String stored = ProtectedCredentialPreferences.formatStoredCredentialPayload(server, suffixAlias, "cipher");
-        prefs.edit().putString("secure_" + server, stored).putInt("secure_" + server + "_access_control", 2).commit();
+        prefs.edit().putString("secure_" + server, stored).putInt(SecureCredentialPreferences.accessControlKey(server), 2).commit();
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, server);
         prefs.edit().remove("secure_" + server).commit();
         backup.restorePreferences(prefs, server);
@@ -42,9 +42,9 @@ public class CredentialRegenerationBackupTest {
         prefs
             .edit()
             .putString("secure_example.com", "cipher")
-            .putInt("secure_example.com_access_control", 2)
-            .putInt("secure_example.com_validity", 30)
-            .putInt("secure_example.com_auth_scheme", 3)
+            .putInt(SecureCredentialPreferences.accessControlKey("example.com"), 2)
+            .putInt(SecureCredentialPreferences.validityKey("example.com"), 30)
+            .putInt(SecureCredentialPreferences.authSchemeKey("example.com"), 3)
             .commit();
 
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
@@ -54,18 +54,22 @@ public class CredentialRegenerationBackupTest {
         backup.restorePreferences(prefs, "example.com");
 
         assertEquals("cipher", prefs.getString("secure_example.com", null));
-        assertEquals(2, prefs.getInt("secure_example.com_access_control", -1));
-        assertEquals(30, prefs.getInt("secure_example.com_validity", -1));
-        assertEquals(3, prefs.getInt("secure_example.com_auth_scheme", -1));
+        assertEquals(2, prefs.getInt(SecureCredentialPreferences.accessControlKey("example.com"), -1));
+        assertEquals(30, prefs.getInt(SecureCredentialPreferences.validityKey("example.com"), -1));
+        assertEquals(3, prefs.getInt(SecureCredentialPreferences.authSchemeKey("example.com"), -1));
     }
 
     @Test
     public void restorePreferences_removesAuthSchemeSlotWhenItWasAbsentAtCapture() throws GeneralSecurityException {
-        prefs.edit().putString("secure_example.com", "cipher").putInt("secure_example.com_access_control", 2).commit();
+        prefs
+            .edit()
+            .putString("secure_example.com", "cipher")
+            .putInt(SecureCredentialPreferences.accessControlKey("example.com"), 2)
+            .commit();
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "example.com");
-        prefs.edit().putInt("secure_example.com_auth_scheme", 0).commit();
+        prefs.edit().putInt(SecureCredentialPreferences.authSchemeKey("example.com"), 0).commit();
         backup.restorePreferences(prefs, "example.com");
-        assertFalse(prefs.contains("secure_example.com_auth_scheme"));
+        assertFalse(prefs.contains(SecureCredentialPreferences.authSchemeKey("example.com")));
     }
 
     @Test
@@ -104,15 +108,15 @@ public class CredentialRegenerationBackupTest {
 
     @Test
     public void canRestorePreferences_refusesWhenMetadataSlotChanged() throws GeneralSecurityException {
-        prefs.edit().putString("secure_data_token", "old").putInt("secure_data_token_validity", 30).commit();
+        prefs.edit().putString("secure_data_token", "old").putInt(SecureCredentialPreferences.validityKey("data_token"), 30).commit();
         CredentialRegenerationBackup backup = CredentialRegenerationBackup.capture(prefs, "data_token");
-        prefs.edit().putString("secure_data_token_validity", "other-item-ciphertext").commit();
+        prefs.edit().putString(SecureCredentialPreferences.validityKey("data_token"), "other-item-ciphertext").commit();
         assertFalse(backup.canRestorePreferences(prefs, "data_token"));
     }
 
     @Test
     public void capture_throwsWhenValidityKeyHoldsUnexpectedType() {
-        prefs.edit().putString("secure_site_validity", "not-an-int").commit();
+        prefs.edit().putString(SecureCredentialPreferences.validityKey("site"), "not-an-int").commit();
         boolean threw = false;
         try {
             CredentialRegenerationBackup.capture(prefs, "site");

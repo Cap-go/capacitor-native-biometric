@@ -35,7 +35,7 @@ final class AsymmetricSecureDataHelper {
     static final String ASYMMETRIC_ROTATION_KEY_PREFIX = "NativeBiometricAsymmetricRotation_";
     private static final String NUMBERED_ROTATION_SEPARATOR = "~";
     static final String STORED_EMBEDDED_ALIAS_PREFIX = "nb_rsa_alias:";
-    static final String FORMAT_SUFFIX = "_format";
+
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
 
@@ -45,20 +45,52 @@ final class AsymmetricSecureDataHelper {
     private static final int AES_KEY_SIZE_BYTES = 32;
     private static final int GCM_IV_LENGTH = 12;
     private static final int GCM_TAG_LENGTH_BITS = 128;
+    private static final int GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8;
     private static final int WRAPPED_KEY_LENGTH_BYTES = 2;
+    private static final int RSA_KEY_SIZE_BITS = 2048;
+    private static final int RSA_WRAPPED_KEY_LENGTH_BYTES = RSA_KEY_SIZE_BITS / 8;
 
     private AsymmetricSecureDataHelper() {}
 
-    static boolean isAsymmetricFormat(SharedPreferences prefs, String storageKey) {
-        Object raw = prefs.getAll().get(secureFormatKey(storageKey));
-        if (!(raw instanceof Integer)) {
-            return false;
-        }
-        return (Integer) raw == FORMAT_ASYMMETRIC;
+    static String secureFormatKey(String storageKey) {
+        return SecureCredentialPreferences.formatKey(storageKey);
     }
 
-    static String secureFormatKey(String storageKey) {
-        return "secure_" + storageKey + FORMAT_SUFFIX;
+    static boolean isAsymmetricFormat(SharedPreferences prefs, String storageKey) {
+        return (
+            Integer.valueOf(FORMAT_ASYMMETRIC).equals(prefs.getAll().get(secureFormatKey(storageKey))) &&
+            prefs.getInt(SecureCredentialPreferences.validityKey(storageKey), 0) <= 0
+        );
+    }
+
+    /**
+     * Checks whether a Base64-encoded payload matches the asymmetric envelope written by
+     * {@link #encryptAndEncode}: 12-byte GCM IV, 2-byte big-endian RSA-2048 wrapped-key length
+     * (256), 256-byte wrapped key, and AES-GCM ciphertext including at least the 16-byte tag.
+     */
+    static boolean hasAsymmetricPayloadLayout(String encodedData) {
+        if (encodedData == null) {
+            return false;
+        }
+        try {
+            return hasAsymmetricPayloadLayout(
+                Base64.decode(parseStoredAsymmetricPayload("", encodedData).base64Ciphertext, Base64.DEFAULT)
+            );
+        } catch (IllegalArgumentException | GeneralSecurityException e) {
+            return false;
+        }
+    }
+
+    static boolean hasAsymmetricPayloadLayout(byte[] combined) {
+        if (combined == null) {
+            return false;
+        }
+        int minLength = GCM_IV_LENGTH + WRAPPED_KEY_LENGTH_BYTES + RSA_WRAPPED_KEY_LENGTH_BYTES + GCM_TAG_LENGTH_BYTES;
+        if (combined.length < minLength) {
+            return false;
+        }
+        int wrappedLen = ((combined[GCM_IV_LENGTH] & 0xFF) << 8) | (combined[GCM_IV_LENGTH + 1] & 0xFF);
+        return wrappedLen == RSA_WRAPPED_KEY_LENGTH_BYTES;
     }
 
     static String asymmetricAlias(String storageKey) {
@@ -96,7 +128,7 @@ final class AsymmetricSecureDataHelper {
         if (accessControl <= 0) {
             return false;
         }
-        int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
+        int storedAccessControl = prefs.getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
         return storedAccessControl != accessControl;
     }
 
@@ -169,7 +201,7 @@ final class AsymmetricSecureDataHelper {
         if (result.aliasOverrideForCommit == null) {
             return true;
         }
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         String encoded = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey);
         if (result.encoded.equals(encoded)) {
             return false;
@@ -190,7 +222,7 @@ final class AsymmetricSecureDataHelper {
     }
 
     static String resolveAsymmetricAlias(Context context, String storageKey) throws GeneralSecurityException {
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         return parseStoredAsymmetricPayload(storageKey, LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey)).alias;
     }
 
@@ -371,7 +403,7 @@ final class AsymmetricSecureDataHelper {
 
     static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
         throws GeneralSecurityException, IOException {
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, storageKey);
         refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
         byte[] aesKey = new byte[AES_KEY_SIZE_BYTES];
@@ -438,7 +470,7 @@ final class AsymmetricSecureDataHelper {
 
     static void deleteAsymmetricKey(Context context, String storageKey) {
         try {
-            SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+            SharedPreferences prefs = SecureCredentialPreferences.open(context);
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
             deleteAsymmetricKeystoreAliasesForStorageKey(ks, prefs, storageKey);
@@ -465,7 +497,7 @@ final class AsymmetricSecureDataHelper {
             return;
         }
         try {
-            SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+            SharedPreferences prefs = SecureCredentialPreferences.open(context);
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
             if (
@@ -543,7 +575,7 @@ final class AsymmetricSecureDataHelper {
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
 
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         String activeAlias = resolveAsymmetricAlias(context, storageKey);
         AccessControlRotationPlan rotationPlan = accessControlRotationPlan(
             context,
@@ -604,7 +636,7 @@ final class AsymmetricSecureDataHelper {
             }
         }
 
-        int storedAccessControl = prefs.getInt("secure_" + storageKey + "_access_control", 0);
+        int storedAccessControl = prefs.getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
         int effectiveAccessControl = accessControl > 0 ? accessControl : storedAccessControl;
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         try {
@@ -625,7 +657,7 @@ final class AsymmetricSecureDataHelper {
 
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)
         throws GeneralSecurityException, IOException {
-        SharedPreferences prefs = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
         String alias = resolveAsymmetricAlias(context, storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
@@ -673,7 +705,7 @@ final class AsymmetricSecureDataHelper {
         )
             .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA512)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
-            .setKeySize(2048)
+            .setKeySize(RSA_KEY_SIZE_BITS)
             .setUserAuthenticationRequired(true);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
