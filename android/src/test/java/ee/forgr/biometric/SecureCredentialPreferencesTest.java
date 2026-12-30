@@ -2,9 +2,13 @@ package ee.forgr.biometric;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Base64;
+import java.nio.ByteBuffer;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -15,10 +19,15 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 28)
 public class SecureCredentialPreferencesTest {
 
+    @Before
+    public void setUp() {
+        rawPreferences().edit().clear().apply();
+    }
+
     @Test
     public void migrationPreservesLegacyPayloadAndDoesNotOverwriteOtherAliases() {
         Context context = RuntimeEnvironment.getApplication();
-        SharedPreferences legacy = context.getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+        SharedPreferences legacy = rawPreferences();
         legacy
             .edit()
             .putString("secure_first", "first ciphertext")
@@ -46,5 +55,110 @@ public class SecureCredentialPreferencesTest {
         assertFalse(preferences.contains("secure_first"));
         assertFalse(preferences.contains(SecureCredentialPreferences.validityKey("first")));
         assertEquals(1, preferences.getInt(SecureCredentialPreferences.formatKey("data_existing"), 0));
+    }
+
+    @Test
+    public void migrationDropsStaleFormatMarkerWhenValidityIsPositive() {
+        String longAsymmetricLike = encodeAsymmetricLayoutPayload(32);
+        rawPreferences()
+            .edit()
+            .putString("secure_data_token", longAsymmetricLike)
+            .putInt("secure_data_token_validity", 30)
+            .putInt("secure_data_token_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putInt("secure_data_absent_validity", 15)
+            .putInt("secure_data_absent_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .apply();
+
+        SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_token")));
+        assertFalse(preferences.contains("secure_data_token_format"));
+        assertEquals(30, preferences.getInt(SecureCredentialPreferences.validityKey("data_token"), 0));
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_absent")));
+        assertFalse(preferences.contains("secure_data_absent_format"));
+        assertEquals(15, preferences.getInt(SecureCredentialPreferences.validityKey("data_absent"), 0));
+    }
+
+    @Test
+    public void migrationDropsStaleFormatMarkerForValidityZeroAesPayload() {
+        byte[] aesPayload = new byte[12 + 40];
+        rawPreferences()
+            .edit()
+            .putString("secure_data_token", Base64.encodeToString(aesPayload, Base64.DEFAULT))
+            .putInt("secure_data_token_validity", 0)
+            .putInt("secure_data_token_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .apply();
+
+        SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_token")));
+        assertFalse(preferences.contains("secure_data_token_format"));
+        assertFalse(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_token"));
+    }
+
+    @Test
+    public void migrationPreservesFormatMarkerForAsymmetricLayoutEvenWithCollidingValidityKey() {
+        String asymmetricZero = encodeAsymmetricLayoutPayload(24);
+        String asymmetricColliding = encodeAsymmetricLayoutPayload(24);
+        rawPreferences()
+            .edit()
+            .putString("secure_data_zero", asymmetricZero)
+            .putInt("secure_data_zero_validity", 0)
+            .putInt("secure_data_zero_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_data_collide", asymmetricColliding)
+            .putString("secure_data_collide_validity", "other-alias-ciphertext")
+            .putInt("secure_data_collide_format", AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .apply();
+
+        SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_zero"));
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_collide"));
+        assertEquals("other-alias-ciphertext", preferences.getString("secure_data_collide_validity", null));
+    }
+
+    @Test
+    public void alreadyMigratedPreferencesNormalizeStaleFormatMarkersOnce() {
+        String asymmetric = encodeAsymmetricLayoutPayload(24);
+        String aes = Base64.encodeToString(new byte[12 + 32], Base64.DEFAULT);
+        rawPreferences()
+            .edit()
+            .putBoolean("secureMetadata:migrated", true)
+            .putString("secure_data_pos", asymmetric)
+            .putInt(SecureCredentialPreferences.validityKey("data_pos"), 30)
+            .putInt(SecureCredentialPreferences.formatKey("data_pos"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_data_aes", aes)
+            .putInt(SecureCredentialPreferences.validityKey("data_aes"), 0)
+            .putInt(SecureCredentialPreferences.formatKey("data_aes"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .putString("secure_data_rsa", asymmetric)
+            .putInt(SecureCredentialPreferences.validityKey("data_rsa"), 0)
+            .putInt(SecureCredentialPreferences.formatKey("data_rsa"), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC)
+            .apply();
+
+        SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_pos")));
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("data_aes")));
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences, "data_rsa"));
+    }
+
+    @Test
+    public void migrationHandlesOverlappingSecureFormatKeyWithoutCrashing() {
+        rawPreferences().edit().putInt("secure_format", 1).apply();
+
+        SharedPreferences preferences = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertTrue(preferences.contains("secure_format"));
+        assertEquals(1, preferences.getInt("secure_format", 0));
+        assertFalse(preferences.contains(SecureCredentialPreferences.formatKey("")));
+    }
+
+    private static SharedPreferences rawPreferences() {
+        return RuntimeEnvironment.getApplication().getSharedPreferences("NativeBiometricSharedPreferences", Context.MODE_PRIVATE);
+    }
+
+    private static String encodeAsymmetricLayoutPayload(int ciphertextLength) {
+        byte[] bytes = ByteBuffer.allocate(12 + 2 + 256 + ciphertextLength)
+            .put(new byte[12])
+            .putShort((short) 256)
+            .put(new byte[256])
+            .put(new byte[ciphertextLength])
+            .array();
+        return Base64.encodeToString(bytes, Base64.DEFAULT);
     }
 }

@@ -749,6 +749,8 @@ public class AuthActivity extends AppCompatActivity {
             if (pendingAsymmetricReplacement != null) {
                 int accessControl = resolveAccessControl(server, getIntent().getIntExtra("accessControl", 2));
                 putCredentialMetadata(editor, server, authValidityDuration, accessControl);
+            } else {
+                editor.remove(SecureCredentialPreferences.formatKey(server));
             }
             editor.apply();
 

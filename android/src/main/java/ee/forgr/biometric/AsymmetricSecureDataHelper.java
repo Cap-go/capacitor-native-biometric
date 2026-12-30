@@ -41,12 +41,46 @@ final class AsymmetricSecureDataHelper {
     private static final int AES_KEY_SIZE_BYTES = 32;
     private static final int GCM_IV_LENGTH = 12;
     private static final int GCM_TAG_LENGTH_BITS = 128;
+    private static final int GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8;
     private static final int WRAPPED_KEY_LENGTH_BYTES = 2;
+    private static final int RSA_KEY_SIZE_BITS = 2048;
+    private static final int RSA_WRAPPED_KEY_LENGTH_BYTES = RSA_KEY_SIZE_BITS / 8;
 
     private AsymmetricSecureDataHelper() {}
 
     static boolean isAsymmetricFormat(SharedPreferences prefs, String storageKey) {
-        return prefs.getInt(SecureCredentialPreferences.formatKey(storageKey), FORMAT_SYMMETRIC) == FORMAT_ASYMMETRIC;
+        return (
+            prefs.getInt(SecureCredentialPreferences.formatKey(storageKey), FORMAT_SYMMETRIC) == FORMAT_ASYMMETRIC &&
+            prefs.getInt(SecureCredentialPreferences.validityKey(storageKey), 0) <= 0
+        );
+    }
+
+    /**
+     * Checks whether a Base64-encoded payload matches the asymmetric envelope written by
+     * {@link #encryptAndEncode}: 12-byte GCM IV, 2-byte big-endian RSA-2048 wrapped-key length
+     * (256), 256-byte wrapped key, and AES-GCM ciphertext including at least the 16-byte tag.
+     */
+    static boolean hasAsymmetricPayloadLayout(String encodedData) {
+        if (encodedData == null) {
+            return false;
+        }
+        try {
+            return hasAsymmetricPayloadLayout(Base64.decode(encodedData, Base64.DEFAULT));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    static boolean hasAsymmetricPayloadLayout(byte[] combined) {
+        if (combined == null) {
+            return false;
+        }
+        int minLength = GCM_IV_LENGTH + WRAPPED_KEY_LENGTH_BYTES + RSA_WRAPPED_KEY_LENGTH_BYTES + GCM_TAG_LENGTH_BYTES;
+        if (combined.length < minLength) {
+            return false;
+        }
+        int wrappedLen = ((combined[GCM_IV_LENGTH] & 0xFF) << 8) | (combined[GCM_IV_LENGTH + 1] & 0xFF);
+        return wrappedLen == RSA_WRAPPED_KEY_LENGTH_BYTES;
     }
 
     static String asymmetricAlias(String storageKey) {
@@ -202,7 +236,7 @@ final class AsymmetricSecureDataHelper {
         )
             .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA512)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
-            .setKeySize(2048)
+            .setKeySize(RSA_KEY_SIZE_BITS)
             .setUserAuthenticationRequired(true);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
