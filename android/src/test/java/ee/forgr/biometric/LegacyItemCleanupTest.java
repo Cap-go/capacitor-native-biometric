@@ -139,6 +139,58 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void verifiedProtectedDataRead_marksUnmarkedEarlierReleasePayloadAndRemovesPlainData() {
+        prefs.edit().putString("data_token", "plain").putString("secure_data_token", "cipher").commit();
+        // Unmarked data_ payloads are not trusted before a read.
+        assertFalse(LegacyItemCleanup.isPlainDataReadBlocked(prefs, "data_token"));
+
+        LegacyItemCleanup.dropDataAfterVerifiedProtectedRead(prefs, "data_token", "cipher");
+
+        assertNull(prefs.getString("data_token", null));
+        assertEquals("cipher", prefs.getString("secure_data_token", null));
+        assertEquals(LegacyItemCleanup.OWNER_DATA, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), 0));
+    }
+
+    @Test
+    public void verifiedProtectedDataRead_keepsPlainDataWhenPayloadChangedSinceRead() {
+        prefs.edit().putString("data_token", "plain").putString("secure_data_token", "newer-cipher").commit();
+
+        LegacyItemCleanup.dropDataAfterVerifiedProtectedRead(prefs, "data_token", "cipher");
+
+        assertEquals("plain", prefs.getString("data_token", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_token")));
+    }
+
+    @Test
+    public void verifiedProtectedDataRead_keepsPlainDataWhenPayloadBelongsToCredentials() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("data_token", "plain").putString("secure_data_token", "cipher");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_CREDENTIALS);
+        seed.commit();
+
+        LegacyItemCleanup.dropDataAfterVerifiedProtectedRead(prefs, "data_token", "cipher");
+
+        assertEquals("plain", prefs.getString("data_token", null));
+        assertEquals(LegacyItemCleanup.OWNER_CREDENTIALS, prefs.getInt(LegacyItemCleanup.ownerKey("data_token"), 0));
+    }
+
+    @Test
+    public void verifiedProtectedDataRead_keepsPlainCredentialHalf() {
+        prefs
+            .edit()
+            .putString("data_x-username", "plain")
+            .putString("secure_data_x-username", "u")
+            .putString("secure_data_x-password", "p")
+            .commit();
+
+        LegacyItemCleanup.dropDataAfterVerifiedProtectedRead(prefs, "data_x-username", "u");
+
+        assertEquals("plain", prefs.getString("data_x-username", null));
+        assertEquals("u", prefs.getString("secure_data_x-username", null));
+        assertFalse(prefs.contains(LegacyItemCleanup.ownerKey("data_x-username")));
+    }
+
+    @Test
     public void read_keepsPlainItemsWhenNoProtectedCopy() {
         prefs
             .edit()
@@ -940,10 +992,12 @@ public class LegacyItemCleanupTest {
 
     @Test
     public void readSecurePayloadStringOrNull_returnsNullForIntegerFormatSlot() {
+        // An integer format marker stored in the payload slot itself must read as absent.
         prefs
             .edit()
-            .putInt(AsymmetricSecureDataHelper.secureFormatKey("token_format"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC)
+            .putInt(LegacyItemCleanup.securePayloadPreferenceKey("token_format"), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC)
             .commit();
+        assertTrue(prefs.getAll().get(LegacyItemCleanup.securePayloadPreferenceKey("token_format")) instanceof Integer);
         assertNull(LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, "token_format"));
     }
 

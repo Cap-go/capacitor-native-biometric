@@ -374,10 +374,66 @@ public class AsymmetricSecureDataHelperTest {
     }
 
     @Test
-    public void refuseStorageKeyCollidingWithCredentialFormatSlot_rejectsSymmetricFormatMarkerInteger() throws Exception {
+    public void refuseStorageKeyCollidingWithCredentialFormatSlot_allowsOwnSymmetricFormatMarker() throws Exception {
+        // A timed write of the same key records FORMAT_SYMMETRIC; changing that value to per-use protection is allowed.
         prefs.edit().putInt(AsymmetricSecureDataHelper.secureFormatKey(STORAGE_KEY), AsymmetricSecureDataHelper.FORMAT_SYMMETRIC).commit();
+        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, STORAGE_KEY);
+
+        prefs.edit().putInt(AsymmetricSecureDataHelper.secureFormatKey(STORAGE_KEY), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC).commit();
+        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, STORAGE_KEY);
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithCredentialFormatSlot_rejectsUnknownFormatInteger() throws Exception {
+        prefs.edit().putInt(AsymmetricSecureDataHelper.secureFormatKey(STORAGE_KEY), 99).commit();
         try {
             AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, STORAGE_KEY);
+            fail("Expected collision rejection");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithOccupiedPayloadSlot_allowsRewriteOfOwnDataPayload() throws Exception {
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString(LegacyItemCleanup.securePayloadPreferenceKey(STORAGE_KEY), "earlier-ciphertext");
+        LegacyItemCleanup.markOwner(editor, STORAGE_KEY, LegacyItemCleanup.OWNER_DATA);
+        editor.commit();
+        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, STORAGE_KEY);
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithOccupiedPayloadSlot_allowsRewriteOfUnmarkedEarlierReleasePayload() throws Exception {
+        prefs.edit().putString(LegacyItemCleanup.securePayloadPreferenceKey(STORAGE_KEY), "earlier-ciphertext").commit();
+        AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, STORAGE_KEY);
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithOccupiedPayloadSlot_rejectsPayloadOwnedByCredentials() throws Exception {
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString(LegacyItemCleanup.securePayloadPreferenceKey(STORAGE_KEY), "credential-ciphertext");
+        LegacyItemCleanup.markOwner(editor, STORAGE_KEY, LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.commit();
+        try {
+            AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, STORAGE_KEY);
+            fail("Expected collision rejection");
+        } catch (GeneralSecurityException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void refuseStorageKeyCollidingWithOccupiedPayloadSlot_rejectsPlainCredentialHalf() throws Exception {
+        // secure_data_x-username is also the username entry of plain credential server secure_data_x.
+        String storageKey = "data_x-username";
+        prefs
+            .edit()
+            .putString(LegacyItemCleanup.securePayloadPreferenceKey(storageKey), "u")
+            .putString("secure_data_x-password", "p")
+            .commit();
+        try {
+            AsymmetricSecureDataHelper.refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, storageKey);
             fail("Expected collision rejection");
         } catch (GeneralSecurityException expected) {
             // expected

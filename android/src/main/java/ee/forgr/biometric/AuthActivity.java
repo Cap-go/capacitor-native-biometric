@@ -1081,7 +1081,7 @@ public class AuthActivity extends AppCompatActivity {
                 return;
             }
             String value = AsymmetricSecureDataHelper.decryptPayload(result.getCryptoObject().getCipher(), encryptedData, server);
-            LegacyItemCleanup.dropDataIfProtected(prefs, server);
+            LegacyItemCleanup.dropDataAfterVerifiedProtectedRead(prefs, server, encryptedData);
             Intent intent = new Intent();
             intent.putExtra("result", "success");
             intent.putExtra("value", value);
@@ -1216,6 +1216,7 @@ public class AuthActivity extends AppCompatActivity {
             String server = getIntent().getStringExtra("server");
 
             SharedPreferences prefs = SecureCredentialPreferences.open(this);
+            String storedPayload = ProtectedCredentialPreferences.readStoredPayload(prefs, server);
             String encryptedData = ProtectedCredentialPreferences.readCiphertext(prefs, server);
             if (encryptedData == null) {
                 finishActivity("error", NO_PROTECTED_CREDENTIALS, getNoProtectedCredentialsMessage());
@@ -1231,7 +1232,7 @@ public class AuthActivity extends AppCompatActivity {
             intent.putExtra("result", "success");
             if ("getSecureData".equals(mode)) {
                 intent.putExtra("value", new String(decrypted, StandardCharsets.UTF_8));
-                LegacyItemCleanup.dropDataIfProtected(prefs, server);
+                LegacyItemCleanup.dropDataAfterVerifiedProtectedRead(prefs, server, storedPayload);
             } else {
                 String jsonStr = new String(decrypted, StandardCharsets.UTF_8);
                 JSONObject json = new JSONObject(jsonStr);

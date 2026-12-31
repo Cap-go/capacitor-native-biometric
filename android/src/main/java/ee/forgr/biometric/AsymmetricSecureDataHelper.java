@@ -378,27 +378,50 @@ final class AsymmetricSecureDataHelper {
         return ((String) raw).startsWith(STORED_EMBEDDED_ALIAS_PREFIX);
     }
 
+    /**
+     * Rejects a write when the format slot of this key holds something other than one of this key's own format
+     * markers. A timed protected write records FORMAT_SYMMETRIC and a per-use write records FORMAT_ASYMMETRIC, so both
+     * are replaceable by the next write of the same key. Any other value (a String payload, an unknown integer) belongs
+     * to another entry.
+     */
     static void refuseStorageKeyCollidingWithCredentialFormatSlot(SharedPreferences prefs, String storageKey)
         throws GeneralSecurityException {
         Object existing = prefs.getAll().get(secureFormatKey(storageKey));
-        if (existing instanceof String) {
-            throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+        if (existing == null || isRecognizedFormatMarker(existing)) {
+            return;
         }
-        if (existing instanceof Integer && (Integer) existing != FORMAT_ASYMMETRIC) {
-            throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
-        }
+        throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
     }
 
+    static boolean isRecognizedFormatMarker(Object value) {
+        return value instanceof Integer && ((Integer) value == FORMAT_SYMMETRIC || (Integer) value == FORMAT_ASYMMETRIC);
+    }
+
+    /**
+     * Rejects a write when the payload slot `secure_<storageKey>` is held by another entry. A String payload of this
+     * data key (owner marker OWNER_DATA, or an unmarked payload of an earlier release that is not one half of a plain
+     * credential pair) is replaced by the write, so callers do not need to delete it first. Non-String values and
+     * payloads recorded as credentials are kept and the write fails.
+     */
     static void refuseStorageKeyCollidingWithOccupiedPayloadSlot(SharedPreferences prefs, String storageKey)
         throws GeneralSecurityException {
-        Object existing = prefs.getAll().get(LegacyItemCleanup.securePayloadPreferenceKey(storageKey));
+        java.util.Map<String, ?> all = prefs.getAll();
+        Object existing = all.get(LegacyItemCleanup.securePayloadPreferenceKey(storageKey));
         if (existing == null) {
             return;
         }
-        if (existing instanceof String) {
-            throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+        if (existing instanceof String && isReplaceableDataPayload(prefs, all, storageKey)) {
+            return;
         }
         throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+    }
+
+    private static boolean isReplaceableDataPayload(SharedPreferences prefs, java.util.Map<String, ?> all, String storageKey) {
+        Object owner = all.get(LegacyItemCleanup.ownerKey(storageKey));
+        if (owner != null) {
+            return owner instanceof Integer && (Integer) owner == LegacyItemCleanup.OWNER_DATA;
+        }
+        return !LegacyItemCleanup.hasCredentialSibling(prefs, LegacyItemCleanup.securePayloadPreferenceKey(storageKey));
     }
 
     static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)

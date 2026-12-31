@@ -1048,6 +1048,34 @@ final class LegacyItemCleanup {
     }
 
     /**
+     * Runs after a protected data read decrypted verifiedPayload. An earlier release left the payload without an owner
+     * marker, and unmarked data_ entries are never treated as protected (see hasProtected), so the plain entry would
+     * stay readable. Once the same payload was decrypted as data, it is marked as data owned and the plain entry is
+     * removed. Nothing changes when the payload changed since the read, belongs to credentials, or is one half of a
+     * plain credential pair.
+     */
+    static void dropDataAfterVerifiedProtectedRead(SharedPreferences prefs, String storageKey, String verifiedPayload) {
+        synchronized (commitLock(prefs)) {
+            java.util.Map<String, ?> all = prefs.getAll();
+            Object current = all.get(securePayloadPreferenceKey(storageKey));
+            if (verifiedPayload == null || !verifiedPayload.equals(current)) {
+                return;
+            }
+            if (all.get(ownerKey(storageKey)) == null) {
+                if (hasCredentialSibling(prefs, securePayloadPreferenceKey(storageKey)) || !(all.get(storageKey) instanceof String)) {
+                    return;
+                }
+                SharedPreferences.Editor marker = prefs.edit();
+                markOwner(marker, storageKey, OWNER_DATA);
+                if (!marker.commit()) {
+                    return;
+                }
+            }
+            dropDataIfProtected(prefs, storageKey);
+        }
+    }
+
+    /**
      * If a protected copy exists, drops the plain data entry. Call only after the protected copy was decrypted
      * successfully, so the plain copy is never removed while the protected one is unreadable.
      * A data owned protected copy always wins over the plain entry, so the read fails even when the plain entry is
