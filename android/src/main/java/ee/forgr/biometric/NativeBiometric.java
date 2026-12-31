@@ -58,9 +58,11 @@ import org.json.JSONException;
 public class NativeBiometric extends Plugin {
 
     static final String AUTH_REQUEST_ID_EXTRA = "authRequestId";
-    private static final long NO_AUTH_REQUEST = 0;
+    static final long NO_AUTH_REQUEST = 0;
     /** Id of the request whose AuthActivity is open, or {@link #NO_AUTH_REQUEST}. */
     private static final AtomicLong AUTH_ACTIVITY_IN_FLIGHT = new AtomicLong(NO_AUTH_REQUEST);
+    /** Id of the latest request whose AuthActivity was created. */
+    private static final AtomicLong CREATED_AUTH_REQUEST = new AtomicLong(NO_AUTH_REQUEST);
     private long lastAuthRequestId = NO_AUTH_REQUEST;
 
     private void launchAuthActivity(PluginCall call, Intent intent, String callbackName) {
@@ -79,8 +81,23 @@ public class NativeBiometric extends Plugin {
         }
     }
 
-    private static void endAuthActivity() {
-        AUTH_ACTIVITY_IN_FLIGHT.set(NO_AUTH_REQUEST);
+    static void onAuthActivityCreated(long requestId) {
+        CREATED_AUTH_REQUEST.set(requestId);
+    }
+
+    /** Ends the request a result belongs to, which may no longer be the open one. */
+    private static void endAuthActivity(ActivityResult result) {
+        Intent data = result.getData();
+        if (data != null && data.hasExtra(AUTH_REQUEST_ID_EXTRA)) {
+            endAuthActivity(data.getLongExtra(AUTH_REQUEST_ID_EXTRA, NO_AUTH_REQUEST));
+            return;
+        }
+        // AuthActivity always returns its id, so the system canceled a launch before creating it. A request
+        // whose activity was created ends through its own result or onDestroy.
+        long open = AUTH_ACTIVITY_IN_FLIGHT.get();
+        if (open != CREATED_AUTH_REQUEST.get()) {
+            endAuthActivity(open);
+        }
     }
 
     /** Ends one request. Does nothing if it already ended, even when a newer request is open. */
@@ -560,7 +577,7 @@ public class NativeBiometric extends Plugin {
                 call.reject("Something went wrong.");
             }
         } finally {
-            endAuthActivity();
+            endAuthActivity(result);
         }
     }
 
@@ -584,7 +601,7 @@ public class NativeBiometric extends Plugin {
                 call.reject("Failed to store credentials");
             }
         } finally {
-            endAuthActivity();
+            endAuthActivity(result);
         }
     }
 
@@ -607,7 +624,7 @@ public class NativeBiometric extends Plugin {
                 call.reject("Authentication failed");
             }
         } finally {
-            endAuthActivity();
+            endAuthActivity(result);
         }
     }
 
@@ -729,6 +746,7 @@ public class NativeBiometric extends Plugin {
                     if (encryptResult.pendingKeyRotation) {
                         previousActiveAlias = AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(getContext(), storageKey);
                     }
+                    String replacedCredentialAlias = AsymmetricSecureDataHelper.readCredentialActiveAliasOverride(getContext(), storageKey);
                     SharedPreferences prefs = SecureCredentialPreferences.open(getContext());
                     String snapCiphertext = prefs.getString("secure_" + storageKey, null);
                     int snapFormat = prefs.getInt(
@@ -893,7 +911,11 @@ public class NativeBiometric extends Plugin {
                     } catch (GeneralSecurityException | IOException ignored) {
                         // Best effort key retirement after successful persistence
                     }
-                    AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
+                    // The asymmetric value replaced any symmetric one. An open prompt may still be writing with one of
+                    // these keys, so leave them to the next write in that case.
+                    if (AUTH_ACTIVITY_IN_FLIGHT.get() == NO_AUTH_REQUEST) {
+                        AuthActivity.purgeCredentialKeystoreAliases(getContext(), storageKey, replacedCredentialAlias);
+                    }
                     JSObject ret = new JSObject();
                     ret.put("keySecurityLevel", encryptResult.keySecurityLevel);
                     call.resolve(ret);
@@ -1046,7 +1068,7 @@ public class NativeBiometric extends Plugin {
                 call.reject("Failed to store data");
             }
         } finally {
-            endAuthActivity();
+            endAuthActivity(result);
         }
     }
 
@@ -1068,7 +1090,7 @@ public class NativeBiometric extends Plugin {
                 call.reject("Authentication failed");
             }
         } finally {
-            endAuthActivity();
+            endAuthActivity(result);
         }
     }
 

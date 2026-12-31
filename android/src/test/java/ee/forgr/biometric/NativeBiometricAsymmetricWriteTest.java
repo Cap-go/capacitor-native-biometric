@@ -39,6 +39,7 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.junit.After;
 import org.junit.Before;
@@ -56,6 +57,7 @@ public class NativeBiometricAsymmetricWriteTest {
 
     private static final String DATA_KEY = "token";
     private static final String STORAGE_KEY = "data_token";
+    private static final String SYMMETRIC_STAGED_ALIAS = "NativeBiometricSecurePending_" + STORAGE_KEY;
     private static final int CURRENT_SET = 1;
     private static final int BIOMETRY_ANY = 2;
 
@@ -185,6 +187,59 @@ public class NativeBiometricAsymmetricWriteTest {
     }
 
     @Test
+    public void setData_replacingSymmetricBundle_removesItsStagedKey() throws Exception {
+        seedSymmetricBundle();
+        putKey(SYMMETRIC_STAGED_ALIAS);
+        putKey("NativeBiometricSecurePending_data_other");
+
+        assertTrue(setData(context, "new", BIOMETRY_ANY).resolved);
+
+        assertEquals("new", readSecureData());
+        assertFalse("staged key survived", keyStore.containsAlias(SYMMETRIC_STAGED_ALIAS));
+        assertTrue("key of another value was removed", keyStore.containsAlias("NativeBiometricSecurePending_data_other"));
+    }
+
+    @Test
+    public void setData_replacingRotatedSymmetricValue_removesItsKeyAndAlias() throws Exception {
+        seedSymmetricBundle();
+        putKey(SYMMETRIC_STAGED_ALIAS);
+        assertTrue(AsymmetricSecureDataHelper.promoteCredentialPersistBundle(context, STORAGE_KEY));
+
+        assertTrue(setData(context, "new", BIOMETRY_ANY).resolved);
+
+        assertEquals("new", readSecureData());
+        assertFalse("staged key survived", keyStore.containsAlias(SYMMETRIC_STAGED_ALIAS));
+        assertNull(AsymmetricSecureDataHelper.readCredentialActiveAliasOverride(context, STORAGE_KEY));
+    }
+
+    @Test
+    public void setData_whenSymmetricBundleRemainsStored_keepsItsStagedKey() throws Exception {
+        seedSymmetricBundle();
+        putKey(SYMMETRIC_STAGED_ALIAS);
+
+        assertSymmetricBundleRemovalFailure(AsymmetricSecureDataHelper.KEYSTORE_PERSIST_BUNDLE_PREFS);
+
+        assertTrue("key of the stored value was removed", keyStore.containsAlias(SYMMETRIC_STAGED_ALIAS));
+    }
+
+    @Test
+    public void setData_whileAnotherPromptIsOpen_keepsSymmetricKeysUntilNextWrite() throws Exception {
+        AtomicLong inFlight = ReflectionHelpers.getStaticField(NativeBiometric.class, "AUTH_ACTIVITY_IN_FLIGHT");
+        putKey(SYMMETRIC_STAGED_ALIAS);
+        inFlight.set(1);
+        try {
+            assertTrue(setData(context, "first", BIOMETRY_ANY).resolved);
+            assertTrue("key of an open write was removed", keyStore.containsAlias(SYMMETRIC_STAGED_ALIAS));
+        } finally {
+            inFlight.set(NativeBiometric.NO_AUTH_REQUEST);
+        }
+
+        assertTrue(setData(context, "second", BIOMETRY_ANY).resolved);
+
+        assertFalse("staged key survived", keyStore.containsAlias(SYMMETRIC_STAGED_ALIAS));
+    }
+
+    @Test
     public void setData_whenSymmetricBundleRemovalIsNotPersisted_rejectsAndKeepsPreviousValue() throws Exception {
         seedSymmetricBundle();
         assertSymmetricBundleRemovalFailure(AsymmetricSecureDataHelper.KEYSTORE_PERSIST_BUNDLE_PREFS);
@@ -244,6 +299,10 @@ public class NativeBiometricAsymmetricWriteTest {
         assertFalse(SecureCredentialPreferences.open(context).contains("secure_" + STORAGE_KEY));
     }
 
+    private void putKey(String alias) {
+        new InMemoryKeyPairGeneratorSpi(alias).generateKeyPair();
+    }
+
     private void seedSymmetricBundle() {
         assertTrue(
             AsymmetricSecureDataHelper.commitCredentialPersistBundle(
@@ -251,7 +310,7 @@ public class NativeBiometricAsymmetricWriteTest {
                 STORAGE_KEY,
                 new AsymmetricSecureDataHelper.CredentialPersistBundle(
                     "symmetric-ciphertext",
-                    "NativeBiometricSecurePending_" + STORAGE_KEY,
+                    SYMMETRIC_STAGED_ALIAS,
                     30,
                     BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION,
                     BIOMETRY_ANY
@@ -420,6 +479,12 @@ public class NativeBiometricAsymmetricWriteTest {
     private static final class InMemoryKeyPairGeneratorSpi extends KeyPairGeneratorSpi {
 
         private String alias;
+
+        InMemoryKeyPairGeneratorSpi() {}
+
+        InMemoryKeyPairGeneratorSpi(String alias) {
+            this.alias = alias;
+        }
 
         @Override
         public void initialize(int keySize, SecureRandom random) {

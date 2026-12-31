@@ -56,6 +56,7 @@ public class AuthActivity extends AppCompatActivity {
     private Integer lastCredentialKeySecurityLevel;
     private String pendingCredentialKeyAlias;
     private boolean resultDelivered;
+    private boolean finishRequested;
     int authValidityDuration;
     private BiometricAuthenticatorConfig authenticatorConfig;
     private static final String AUTH_KEY_AUTH_TYPES = "auth_key_auth_types";
@@ -88,16 +89,37 @@ public class AuthActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_auth_acitivy);
 
+        NativeBiometric.onAuthActivityCreated(authRequestId());
+        // Used when the activity finishes without a result of its own, for example on back.
+        setRequestResult(RESULT_CANCELED, new Intent());
+
         startAuthentication();
     }
 
     @Override
+    public void finish() {
+        finishRequested = true;
+        super.finish();
+    }
+
+    @Override
     protected void onDestroy() {
-        // Without a result (for example when the task is removed), no callback ends the request.
-        if (!isChangingConfigurations()) {
-            NativeBiometric.endAuthActivity(getIntent().getLongExtra(NativeBiometric.AUTH_REQUEST_ID_EXTRA, -1));
+        // After finish() the result callback ends the request. Otherwise (for example when the task is
+        // removed) there may be no callback, so end it here.
+        if (!finishRequested && !isChangingConfigurations()) {
+            NativeBiometric.endAuthActivity(authRequestId());
         }
         super.onDestroy();
+    }
+
+    private long authRequestId() {
+        return getIntent().getLongExtra(NativeBiometric.AUTH_REQUEST_ID_EXTRA, NativeBiometric.NO_AUTH_REQUEST);
+    }
+
+    /** Sets the result together with the request it belongs to. */
+    private void setRequestResult(int resultCode, Intent data) {
+        data.putExtra(NativeBiometric.AUTH_REQUEST_ID_EXTRA, authRequestId());
+        setResult(resultCode, data);
     }
 
     void startAuthentication() {
@@ -295,7 +317,7 @@ public class AuthActivity extends AppCompatActivity {
         if ("success".equals(result) && lastCredentialKeySecurityLevel != null) {
             intent.putExtra("keySecurityLevel", lastCredentialKeySecurityLevel);
         }
-        setResult(RESULT_OK, intent);
+        setRequestResult(RESULT_OK, intent);
         finish();
     }
 
@@ -506,9 +528,17 @@ public class AuthActivity extends AppCompatActivity {
     }
 
     static void purgeCredentialKeystoreAliases(Context context, String server) {
+        purgeCredentialKeystoreAliases(context, server, null);
+    }
+
+    /** Also deletes {@code replacedAlias}, the alias of a value that is no longer stored. */
+    static void purgeCredentialKeystoreAliases(Context context, String server, String replacedAlias) {
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
+            if (replacedAlias != null && ks.containsAlias(replacedAlias)) {
+                ks.deleteEntry(replacedAlias);
+            }
             String override = AsymmetricSecureDataHelper.readCredentialActiveAliasOverride(context, server);
             if (override != null && ks.containsAlias(override)) {
                 ks.deleteEntry(override);
@@ -922,7 +952,7 @@ public class AuthActivity extends AppCompatActivity {
             Intent intent = new Intent();
             intent.putExtra("result", "success");
             intent.putExtra("value", value);
-            setResult(RESULT_OK, intent);
+            setRequestResult(RESULT_OK, intent);
             finish();
         } catch (KeyPermanentlyInvalidatedException e) {
             cleanupInvalidatedAsymmetricData(getIntent().getStringExtra("server"));
@@ -1107,7 +1137,7 @@ public class AuthActivity extends AppCompatActivity {
                 intent.putExtra("username", json.getString("u"));
                 intent.putExtra("password", json.getString("p"));
             }
-            setResult(RESULT_OK, intent);
+            setRequestResult(RESULT_OK, intent);
             finish();
         } catch (Exception e) {
             finishActivity("error", 0, "Failed to decrypt credentials: " + e.getMessage());

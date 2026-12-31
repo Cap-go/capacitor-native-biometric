@@ -21,6 +21,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
@@ -35,15 +37,18 @@ public class NativeBiometricAuthActivityTest {
 
     @After
     public void tearDown() {
-        deliverResult();
+        if (plugin.launched != null) {
+            deliverResult(resultOf(plugin.launched));
+        }
+        deliverResult(null);
     }
 
     @Test
     public void secondPromptIsRejectedUntilTheFirstDeliversItsResult() throws Exception {
-        assertStarts();
+        Intent request = assertStarts();
         assertEquals(BUSY, verifyIdentity(plugin).rejection);
 
-        deliverResult();
+        deliverResult(resultOf(request));
 
         assertStarts();
     }
@@ -69,12 +74,60 @@ public class NativeBiometricAuthActivityTest {
     @Test
     public void lateDestroyOfFinishedPrompt_keepsNewerPromptInProgress() throws Exception {
         Intent first = assertStarts();
-        deliverResult();
+        deliverResult(resultOf(first));
         assertStarts();
 
         destroyAuthActivity(first, false);
 
         assertEquals(BUSY, verifyIdentity(plugin).rejection);
+    }
+
+    @Test
+    public void promptFinishedBeforeItsResultArrives_staysInProgress() throws Exception {
+        Intent request = assertStarts();
+
+        ActivityController<PromptlessAuthActivity> controller = createAuthActivity(request);
+        controller.get().finishActivity("success", null, null);
+        controller.destroy();
+        assertEquals(BUSY, verifyIdentity(plugin).rejection);
+
+        deliverResult(shadowOf(controller).getResultIntent());
+        assertStarts();
+    }
+
+    @Test
+    public void lateResultOfDestroyedPrompt_keepsNewerPromptInProgress() throws Exception {
+        Intent first = assertStarts();
+        ActivityController<PromptlessAuthActivity> controller = createAuthActivity(first);
+        controller.destroy();
+        Intent second = assertStarts();
+
+        deliverResult(shadowOf(controller).getResultIntent());
+        assertEquals(BUSY, verifyIdentity(plugin).rejection);
+
+        createAuthActivity(second);
+        deliverResult(null);
+        assertEquals(BUSY, verifyIdentity(plugin).rejection);
+    }
+
+    @Test
+    public void canceledPrompt_endsWithItsResult() throws Exception {
+        Intent request = assertStarts();
+
+        ActivityController<PromptlessAuthActivity> controller = createAuthActivity(request);
+        controller.get().finish();
+        assertEquals(Activity.RESULT_CANCELED, shadowOf(controller).getResultCode());
+        deliverResult(shadowOf(controller).getResultIntent());
+        assertStarts();
+    }
+
+    @Test
+    public void launchCanceledBeforeCreation_allowsNextPrompt() throws Exception {
+        assertStarts();
+
+        deliverResult(null);
+
+        assertStarts();
     }
 
     @Test
@@ -118,22 +171,34 @@ public class NativeBiometricAuthActivityTest {
         return call;
     }
 
-    private void deliverResult() {
+    private static ShadowActivity shadowOf(ActivityController<?> controller) {
+        return Shadow.extract(controller.get());
+    }
+
+    private static Intent resultOf(Intent request) {
+        return new Intent().putExtras(request);
+    }
+
+    private void deliverResult(Intent data) {
         ReflectionHelpers.callInstanceMethod(
             NativeBiometric.class,
             plugin,
             "verifyResult",
             ClassParameter.from(PluginCall.class, new RecordingCall()),
-            ClassParameter.from(ActivityResult.class, new ActivityResult(Activity.RESULT_CANCELED, null))
+            ClassParameter.from(ActivityResult.class, new ActivityResult(Activity.RESULT_CANCELED, data))
         );
     }
 
     private static void destroyAuthActivity(Intent request, boolean changingConfigurations) {
-        // Library resources are not packaged for unit tests, so skip the AppCompat check that loads one.
-        ReflectionHelpers.setField(ResourceManagerInternal.get(), "mHasCheckedVectorDrawableSetup", true);
-        ActivityController<PromptlessAuthActivity> controller = Robolectric.buildActivity(PromptlessAuthActivity.class, request).create();
+        ActivityController<PromptlessAuthActivity> controller = createAuthActivity(request);
         ReflectionHelpers.setField(Activity.class, controller.get(), "mChangingConfigurations", changingConfigurations);
         controller.destroy();
+    }
+
+    private static ActivityController<PromptlessAuthActivity> createAuthActivity(Intent request) {
+        // Library resources are not packaged for unit tests, so skip the AppCompat check that loads one.
+        ReflectionHelpers.setField(ResourceManagerInternal.get(), "mHasCheckedVectorDrawableSetup", true);
+        return Robolectric.buildActivity(PromptlessAuthActivity.class, request).create();
     }
 
     /** Runs the activity lifecycle without its layout or a system prompt. */

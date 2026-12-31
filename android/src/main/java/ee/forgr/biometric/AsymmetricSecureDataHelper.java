@@ -924,16 +924,6 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
-    static void deleteSymmetricLegacyKey(Context context, String storageKey) {
-        try {
-            KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
-            ks.load(null);
-            ks.deleteEntry("NativeBiometricSecure_" + storageKey);
-        } catch (GeneralSecurityException | IOException ignored) {
-            // Best effort
-        }
-    }
-
     private static final class KeyPairResolution {
 
         final KeyStore.PrivateKeyEntry entry;
