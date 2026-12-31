@@ -845,7 +845,10 @@ final class LegacyItemKeychainTests: XCTestCase {
         // A no-UI lookup of an item with an access policy can be refused instead of returning its attributes.
         if status == errSecInteractionNotAllowed { return true }
         guard status == errSecSuccess, let attributes = item as? [String: Any] else { return false }
-        return attributes[kSecAttrAccessControl as String] != nil
+        guard let accessControl = attributes[kSecAttrAccessControl as String] else { return false }
+        // Plain items report an access control too (protection class only, such as "ak"), so presence proves nothing.
+        // A user presence or biometric requirement shows up as a constraint on the decrypt operation, "od(...)".
+        return String(describing: accessControl).contains(";od(")
     }
 
     private func protectedItemExists(service: String, account: String) -> Bool {
@@ -2013,7 +2016,7 @@ final class LegacyItemKeychainTests: XCTestCase {
 
         let stagedLookup = plugin.slotAttributes(service: server, account: staged)
         XCTAssertEqual(stagedLookup.status, errSecSuccess)
-        XCTAssertNotNil(stagedLookup.attributes?[kSecAttrAccessControl as String])
+        XCTAssertTrue(itemHasAccessPolicy(service: server, account: staged))
 
         plugin.testRecordStagedRecoveryPasswordReads = true
         defer { plugin.testRecordStagedRecoveryPasswordReads = false }

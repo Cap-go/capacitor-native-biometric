@@ -3031,10 +3031,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return true
     }
 
-    private func stagedCredentialRowRequiresAuthentication(_ attributes: [String: Any]) -> Bool {
-        return attributes[kSecAttrAccessControl as String] != nil
-    }
-
     private func protectedCredentialPassword(
         service: String,
         account: String,
