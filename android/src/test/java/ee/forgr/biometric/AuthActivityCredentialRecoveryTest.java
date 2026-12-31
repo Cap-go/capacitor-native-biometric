@@ -188,6 +188,30 @@ public class AuthActivityCredentialRecoveryTest {
     }
 
     @Test
+    public void downgradedKeyRotationPreservesOldCredentialsUntilSuccessfulWrite() throws Exception {
+        writeCredentials("target", "alice", "old", 1);
+        Intent intent = credentialsWriteIntent("target", "alice", "new", 1, 0);
+        TestAuthActivity cancelled = newActivity(intent, 0);
+        cancelled.downgraded = true;
+        cancelled.invalidateNextEncryptKey = true;
+        assertNotNull(cancelled.createCredentialEncryptCryptoObject());
+        assertTrue(keyStore.containsAlias("NativeBiometricSecurePending_target"));
+        cancelled.finishActivity("error", 16, "Cancelled");
+        assertFalse(keyStore.containsAlias("NativeBiometricSecurePending_target"));
+        assertEquals("old", readCredentials("target").getStringExtra("password"));
+
+        TestAuthActivity replacement = newActivity(intent, 0);
+        replacement.downgraded = true;
+        BiometricPrompt.CryptoObject crypto = replacement.createCredentialEncryptCryptoObject();
+        assertNotNull(crypto);
+        replacement.encryptAndStoreCredentials(crypto.getCipher());
+        assertEquals("success", resultIntentOf(replacement).getStringExtra("result"));
+        assertEquals(KeystoreKeySecurityHelper.KEY_SECURITY_SOFTWARE, resultIntentOf(replacement).getIntExtra("keySecurityLevel", -1));
+        assertNull(AuthActivity.findCredentialKey(keyStore, "target"));
+        assertEquals("new", readCredentials("target").getStringExtra("password"));
+    }
+
+    @Test
     public void cancelledOverwriteWithValidKey_preservesExistingCredentials() throws Exception {
         writeCredentials("target", "alice", "secret-1", 1);
 
@@ -474,6 +498,19 @@ public class AuthActivityCredentialRecoveryTest {
     }
 
     @Test
+    public void validityWindowFailsClosedBeforeReplacingAsymmetricData() throws Exception {
+        String server = "data_target";
+        seedAsymmetricPayload(server);
+        Map<String, ?> before = preferences().getAll();
+        Intent intent = dataWriteIntent(server, "new", 1, 30);
+        intent.removeExtra("allowBiometricBindingDowngrade");
+        TestAuthActivity write = newActivity(intent, 30);
+        write.startAuthentication();
+        assertEquals("22", resultIntentOf(write).getStringExtra("errorCode"));
+        assertEquals(before, preferences().getAll());
+    }
+
+    @Test
     public void cancelledValidityWindowOverwriteKeepsAsymmetricPayloadAndMetadata() throws Exception {
         String server = "data_target";
         seedAsymmetricPayload(server);
@@ -679,6 +716,9 @@ public class AuthActivityCredentialRecoveryTest {
         intent.putExtra("password", password);
         intent.putExtra("accessControl", accessControl);
         intent.putExtra("authValidityDuration", validity);
+        if (validity > 0 && accessControl == 1) {
+            intent.putExtra("allowBiometricBindingDowngrade", true);
+        }
         return intent;
     }
 
@@ -696,6 +736,9 @@ public class AuthActivityCredentialRecoveryTest {
         intent.putExtra("value", value);
         intent.putExtra("accessControl", accessControl);
         intent.putExtra("authValidityDuration", validity);
+        if (validity > 0 && accessControl == 1) {
+            intent.putExtra("allowBiometricBindingDowngrade", true);
+        }
         return intent;
     }
 
@@ -716,6 +759,7 @@ public class AuthActivityCredentialRecoveryTest {
         GeneralSecurityException generationFailure;
         boolean authenticationRequired;
         boolean invalidateNextEncryptKey;
+        boolean downgraded;
         private final KeyStore testKeyStore;
 
         @Override
@@ -735,6 +779,16 @@ public class AuthActivityCredentialRecoveryTest {
 
         void attachTestContext(Context context) {
             attachBaseContext(context);
+        }
+
+        @Override
+        int credentialSecurityLevel(SecretKey key) {
+            return KeystoreKeySecurityHelper.KEY_SECURITY_SOFTWARE;
+        }
+
+        @Override
+        boolean enrollmentInvalidated(SecretKey key) {
+            return !downgraded;
         }
 
         @Override

@@ -46,6 +46,11 @@ export enum AccessControl {
    * Biometric authentication required for credential access.
    * Credentials are invalidated if biometrics change (e.g., new fingerprint enrolled).
    * More secure but credentials are lost if user modifies their biometric enrollment.
+   *
+   * On Android, when `allowBiometricBindingDowngrade` is `false`, a positive
+   * `authValidityDuration` is rejected with `BiometricAuthError.BIOMETRIC_BINDING_UNAVAILABLE`
+   * even on devices that support enrollment invalidation. Use per-operation authentication
+   * (`authValidityDuration` 0) or set `allowBiometricBindingDowngrade: true`.
    */
   BIOMETRY_CURRENT_SET = 1,
   /**
@@ -193,6 +198,7 @@ export interface SetCredentialOptions {
    * On iOS, this adds SecAccessControl to the Keychain item.
    * On Android, this creates a biometric-protected Keystore key and requires
    * BiometricPrompt authentication for both storing and retrieving credentials.
+   * Reported `keySecurityLevel` may be software-backed even when protection is enabled.
    *
    * @default AccessControl.NONE
    * @since 8.4.0
@@ -215,6 +221,9 @@ export interface SetCredentialOptions {
    * prompt. This trades security for convenience: any in-app code that can reach
    * the decryption call — not just the code path that triggered the prompt — can
    * silently read the credentials for the remainder of the window.
+   *
+   * With `accessControl` `BIOMETRY_CURRENT_SET` and `allowBiometricBindingDowngrade` `false`,
+   * Android rejects any value greater than `0` with `BIOMETRIC_BINDING_UNAVAILABLE`.
    *
    * @default 0
    * @since 8.5.0
@@ -242,6 +251,53 @@ export interface SetCredentialOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Android only. Ignored on iOS and web.
+   *
+   * Applies when `accessControl` is `BIOMETRY_CURRENT_SET` and either (1) Keymaster rejects
+   * enrollment invalidation (`setInvalidatedByBiometricEnrollment(true)`), or (2) you use a
+   * positive `authValidityDuration` (strict binding is required before the key is generated).
+   *
+   * When `false` (default), `setCredentials` rejects with `BiometricAuthError.BIOMETRIC_BINDING_UNAVAILABLE`.
+   * When `true`, the plugin generates a key without enrollment invalidation (legacy behavior).
+   *
+   * @default false
+   * @since 8.10.0
+   */
+  allowBiometricBindingDowngrade?: boolean;
+}
+
+export enum KeySecurityLevel {
+  /**
+   * Android: software-backed Keystore key. The web implementation keeps values in memory and does
+   * not return a `keySecurityLevel`.
+   */
+  SOFTWARE = 0,
+  /**
+   * Android: TEE or other trusted execution environment (`KeyInfo.isInsideSecureHardware()` /
+   * `KeyInfo.SECURITY_LEVEL_TRUSTED_ENVIRONMENT`).
+   */
+  TRUSTED_ENVIRONMENT = 1,
+  /**
+   * Android: StrongBox secure element.
+   */
+  STRONG_BOX = 2,
+  /**
+   * Security level could not be determined.
+   */
+  UNKNOWN = 3,
+  /**
+   * iOS: protected Keychain item. The plugin does not expose Secure Enclave vs software backing
+   * for biometric-protected generic-password entries.
+   */
+  KEYCHAIN = 4,
+}
+
+export interface SetCredentialsResult {
+  /**
+   * Present on Android and iOS when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
+   */
+  keySecurityLevel?: KeySecurityLevel;
 }
 
 export interface GetSecureCredentialsOptions {
@@ -305,8 +361,9 @@ export interface SetDataOptions {
   value: string;
   /**
    * Access control level for the stored value.
-   * When set to BIOMETRY_CURRENT_SET or BIOMETRY_ANY, the value is hardware-protected
-   * and requires biometric authentication to access via `getSecureData()`.
+   * When set to BIOMETRY_CURRENT_SET or BIOMETRY_ANY, the value requires biometric
+   * authentication to access via `getSecureData()`. Android may use software-backed keys;
+   * reported `keySecurityLevel` reflects the backing that was obtained.
    *
    * @default AccessControl.NONE
    * @since 8.6.0
@@ -342,6 +399,22 @@ export interface SetDataOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Android only. Same semantics as {@link SetCredentialOptions.allowBiometricBindingDowngrade}
+   * for asymmetric `setData` writes with `BIOMETRY_CURRENT_SET`.
+   *
+   * @default false
+   * @see SetCredentialOptions.allowBiometricBindingDowngrade
+   * @since 8.10.0
+   */
+  allowBiometricBindingDowngrade?: boolean;
+}
+
+export interface SetDataResult {
+  /**
+   * Present on Android and iOS when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
+   */
+  keySecurityLevel?: KeySecurityLevel;
 }
 
 export interface GetDataOptions {
@@ -496,6 +569,14 @@ export enum BiometricAuthError {
    * @since 8.4.0
    */
   NO_PROTECTED_CREDENTIALS_FOUND = 21,
+  /**
+   * Android only (`setCredentials`, `setData` with biometric access control).
+   * `BIOMETRY_CURRENT_SET` was requested but the device cannot create a key that is invalidated
+   * on biometric enrollment changes.
+   *
+   * @since 8.10.0
+   */
+  BIOMETRIC_BINDING_UNAVAILABLE = 22,
 }
 
 /**
@@ -552,8 +633,14 @@ export interface NativeBiometricPlugin {
   getCredentials(options: GetCredentialOptions): Promise<Credentials>;
   /**
    * Stores the given credentials for a given server.
+   *
+   * With biometric `accessControl`, the resolved value includes `keySecurityLevel`
+   * ({@link SetCredentialsResult}) on Android (the level of the Keystore key) and on iOS (always
+   * `KeySecurityLevel.KEYCHAIN`). The web implementation does not return it. Callers that only
+   * `await` the write without using the result stay source-compatible.
+   *
    * @param {SetCredentialOptions} options
-   * @returns {Promise<any>}
+   * @returns {Promise<void>}
    * @memberof NativeBiometricPlugin
    * @since 1.0.0
    */
@@ -608,6 +695,11 @@ export interface NativeBiometricPlugin {
    *
    * For biometric-protected storage, set `accessControl` and retrieve the value
    * with `getSecureData()`. Credential helpers remain available for username/password flows.
+   *
+   * With biometric `accessControl`, the resolved value includes `keySecurityLevel`
+   * ({@link SetDataResult}) on Android (the level of the Keystore key) and on iOS (always
+   * `KeySecurityLevel.KEYCHAIN`). The web implementation does not return it. Callers that only
+   * `await` the write without using the result stay source-compatible.
    *
    * @param {SetDataOptions} options
    * @returns {Promise<void>}
