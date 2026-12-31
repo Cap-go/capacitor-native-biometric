@@ -930,6 +930,8 @@ public class AuthActivity extends AppCompatActivity {
             .remove("secure_" + server)
             .remove(SecureCredentialPreferences.formatKey(server))
             .apply();
+        // Clear the bundle last: it identifies the active alias. If this is not persisted, the next write replaces it.
+        AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(this, server);
     }
 
     void encryptAndStoreCredentials(Cipher cipher) {

@@ -732,14 +732,19 @@ public class NativeBiometric extends Plugin {
                     String aliasToPersist = encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null
                         ? encryptResult.rotationKeyAlias
                         : activeAlias;
+                    // Reads prefer a bundle left by an interrupted rotation, so the write has to replace it.
+                    boolean snapHadBundle = AsymmetricSecureDataHelper.hasAsymmetricPersistBundle(getContext(), storageKey);
+                    String aliasBeforeInterruptedRotation = snapHadBundle
+                        ? AsymmetricSecureDataHelper.readPersistedAsymmetricActiveAliasOverride(getContext(), storageKey)
+                        : null;
                     boolean persistAliasMetadata =
+                        snapHadBundle ||
                         (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) ||
                         !aliasToPersist.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey)) ||
                         AsymmetricSecureDataHelper.hasLegacyMainPrefsAsymmetricAlias(getContext(), storageKey);
 
                     if (persistAliasMetadata) {
                         String snapBundleRaw = AsymmetricSecureDataHelper.readAsymmetricPersistBundleRaw(getContext(), storageKey);
-                        boolean snapHadBundle = AsymmetricSecureDataHelper.hasAsymmetricPersistBundle(getContext(), storageKey);
                         AsymmetricSecureDataHelper.AsymmetricPersistBundle bundle = new AsymmetricSecureDataHelper.AsymmetricPersistBundle(
                             encryptResult.encoded,
                             aliasToPersist,
@@ -827,6 +832,18 @@ public class NativeBiometric extends Plugin {
                                 storageKey,
                                 previousActiveAlias,
                                 encryptResult.rotationKeyAlias
+                            );
+                        } catch (GeneralSecurityException | IOException ignored) {
+                            // Best effort key retirement after successful persistence
+                        }
+                    }
+                    if (aliasBeforeInterruptedRotation != null) {
+                        try {
+                            AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
+                                getContext(),
+                                storageKey,
+                                aliasBeforeInterruptedRotation,
+                                aliasToPersist
                             );
                         } catch (GeneralSecurityException | IOException ignored) {
                             // Best effort key retirement after successful persistence

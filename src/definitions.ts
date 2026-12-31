@@ -269,8 +269,8 @@ export interface SetCredentialOptions {
 
 export enum KeySecurityLevel {
   /**
-   * Android: software-backed Keystore key. Web: in-memory protected storage (no OS encryption or
-   * biometric binding; returned for protected writes on the web implementation).
+   * Android: software-backed Keystore key. The web implementation keeps values in memory and does
+   * not return a `keySecurityLevel`.
    */
   SOFTWARE = 0,
   /**
@@ -295,7 +295,7 @@ export enum KeySecurityLevel {
 
 export interface SetCredentialsResult {
   /**
-   * Present when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
+   * Present on Android and iOS when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
    */
   keySecurityLevel?: KeySecurityLevel;
 }
@@ -412,7 +412,7 @@ export interface SetDataOptions {
 
 export interface SetDataResult {
   /**
-   * Present when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
+   * Present on Android and iOS when `accessControl` is `BIOMETRY_CURRENT_SET` or `BIOMETRY_ANY`.
    */
   keySecurityLevel?: KeySecurityLevel;
 }
