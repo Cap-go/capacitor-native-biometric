@@ -2,7 +2,7 @@ import Foundation
 import Capacitor
 import LocalAuthentication
 
-// swiftlint:disable type_body_length cyclomatic_complexity
+// swiftlint:disable type_body_length cyclomatic_complexity file_length
 
 /**
  * Please read the Capacitor iOS Plugin Development Guide
@@ -180,9 +180,6 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         do {
-            if try removeLegacyCredentialsIfProtected(server) {
-                throw KeychainError.noPassword
-            }
             let credentials = try getCredentialsFromKeychain(server)
             var obj = JSObject()
             obj["username"] = credentials.username
@@ -234,6 +231,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.global(qos: .userInitiated).async {
             let read = self.readProtectedCredentials(server, context: context)
             let status = read.status
+            if status == errSecSuccess, read.credentials != nil {
+                self.removeLegacyCredentialsAfterVerifiedProtectedRead(server)
+            }
 
             DispatchQueue.main.async {
                 if status == errSecUserCanceled {
@@ -1137,7 +1137,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         do {
-            if try removeLegacyDataIfProtected(key) {
+            if try isPlainDataReadBlockedByProtected(key) {
                 throw KeychainError.noPassword
             }
             let value = try getDataFromKeychain(key)
@@ -1166,6 +1166,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.global(qos: .userInitiated).async {
             let read = self.readProtectedData(key, context: context)
             let status = read.status
+            if status == errSecSuccess, read.value != nil {
+                self.removeLegacyDataAfterVerifiedProtectedRead(key)
+            }
 
             DispatchQueue.main.async {
                 if status == errSecUserCanceled {
@@ -1895,6 +1898,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// stored before anything is removed, and the call only succeeds once the plain copy is gone. An explicit write
     /// replaces data items of any age at this slot, but never credentials stored under it: then the write fails with
     /// duplicateItem and nothing is removed.
+    // swiftlint:disable:next function_body_length
     func storeProtectedDataReplacingExisting(
         _ value: String,
         _ key: String,
@@ -2080,7 +2084,31 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return status == errSecSuccess
     }
 
+    /// True when a protected data copy exists, so the plain read must fail. Read-only, see
+    /// isPlainCredentialsReadBlockedByProtected.
+    func isPlainDataReadBlockedByProtected(_ key: String) throws -> Bool {
+        switch try plainDataLegacyReadOutcome(key) {
+        case .allowPlainRead:
+            return false
+        case .rejectPlainReadDeleteLegacyIfPresent, .rejectPlainReadWithoutDeletingPlain:
+            return true
+        case .rejectPlainReadKeepLegacy(let error):
+            throw error
+        }
+    }
+
+    /// Called after getSecureData returned the protected value, which proves the protected copy is readable. Only then
+    /// is the plain copy removed. A failed cleanup is logged and retried on the next verified read.
+    func removeLegacyDataAfterVerifiedProtectedRead(_ key: String) {
+        do {
+            _ = try removeLegacyDataIfProtected(key)
+        } catch {
+            CAPLog.print("NativeBiometric: plain data cleanup after protected read failed: \(error.localizedDescription)")
+        }
+    }
+
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
+    /// Only call this after the protected copy was read successfully.
     func removeLegacyDataIfProtected(_ key: String) throws -> Bool {
         switch try plainDataLegacyReadOutcome(key) {
         case .allowPlainRead:
@@ -2560,6 +2588,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// already sits at this exact server and account, it is replaced, unless it is tagged as data: then the write
     /// fails with duplicateItem and nothing is removed. deleteOtherAccount is a test seam for removing one superseded
     /// account.
+    // swiftlint:disable:next function_body_length
     func storeProtectedCredentialsReplacingExisting(
         _ credentials: Credentials,
         _ server: String,
@@ -2809,6 +2838,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Stores a staged credential copy, or overwrites an owned staged copy left from an interrupted earlier write.
+    // swiftlint:disable:next function_body_length
     private func storeOrRecoverOwnedStagedProtectedCredentials(
         _ staged: Credentials,
         server: String,
@@ -3037,8 +3067,34 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return password
     }
 
+    /// True when a protected copy exists, so the plain read must fail. Read-only: an item written with
+    /// `.biometryCurrentSet` stays listed after a biometry change while its data can no longer be read, so listing it
+    /// is no proof that the migration is complete. The plain copy is only removed after a verified protected read
+    /// (see removeLegacyCredentialsAfterVerifiedProtectedRead). A failed lookup throws.
+    func isPlainCredentialsReadBlockedByProtected(_ server: String) throws -> Bool {
+        switch try plainCredentialsLegacyReadOutcome(server) {
+        case .allowPlainRead:
+            return false
+        case .rejectPlainReadDeleteLegacyIfPresent, .rejectPlainReadWithoutDeletingPlain:
+            return true
+        case .rejectPlainReadKeepLegacy(let error):
+            throw error
+        }
+    }
+
+    /// Called after getSecureCredentials returned the protected value, which proves the protected copy is readable.
+    /// Only then is the plain copy removed. A failed cleanup is logged and retried on the next verified read.
+    func removeLegacyCredentialsAfterVerifiedProtectedRead(_ server: String) {
+        do {
+            _ = try removeLegacyCredentialsIfProtected(server)
+        } catch {
+            CAPLog.print("NativeBiometric: plain credential cleanup after protected read failed: \(error.localizedDescription)")
+        }
+    }
+
     /// When a protected copy exists, removes the plain copy. Returns true if the plain read must fail.
     /// A failed lookup throws and leaves the plain copy in place, so the read fails without removing it.
+    /// Only call this after the protected copy was read successfully.
     func removeLegacyCredentialsIfProtected(_ server: String) throws -> Bool {
         switch try plainCredentialsLegacyReadOutcome(server) {
         case .allowPlainRead:
@@ -3133,6 +3189,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     /// LegacyItemMigration.writePlainReplacingProtected: if removing the protected credentials fails, the exact change is
     /// undone (the one row it updated is restored, or the one row it added is removed), so a rejected call leaves
     /// storage as it was. deleteProtected is a test seam.
+    // swiftlint:disable:next function_body_length
     func storePlainCredentialsReplacingProtected(
         _ credentials: Credentials,
         _ server: String,
@@ -3435,7 +3492,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // Get user Credentials from Keychain
     func getCredentialsFromKeychain(_ server: String) throws -> Credentials {
-        if try removeLegacyCredentialsIfProtected(server) {
+        if try isPlainCredentialsReadBlockedByProtected(server) {
             throw KeychainError.noPassword
         }
         let scope = try plainCredentialLegacyProtectedCheckScope(server)

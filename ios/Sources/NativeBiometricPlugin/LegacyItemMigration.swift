@@ -29,6 +29,7 @@ enum LegacyItemMigration {
     ///   gone, the staged copy stays as the newest readable protected value. Last, the value moves from the staged copy
     ///   to the slot. If that add fails, the staged copy stays as the stored value, reads find it, and the next write
     ///   replaces it.
+    // swiftlint:disable:next function_parameter_count
     static func replaceLegacy(
         addProtected: () throws -> ProtectedAdd,
         removeAddedProtected: () throws -> Void,
@@ -97,7 +98,9 @@ enum LegacyItemMigration {
                 try addToSlot()
                 try removeStaged(false)
             } catch {
-                // The staged copy stays readable when the final move to the canonical slot fails.
+                // The staged copy stays readable when the final move to the canonical slot fails, so the write still
+                // succeeds. Logged so a leftover staged copy can be diagnosed; the next write replaces it.
+                NSLog("NativeBiometric: final move of the staged protected copy failed, staged copy kept: %@", error.localizedDescription)
             }
         }
     }

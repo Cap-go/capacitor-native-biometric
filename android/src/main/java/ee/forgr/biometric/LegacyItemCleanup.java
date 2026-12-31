@@ -1002,7 +1002,31 @@ final class LegacyItemCleanup {
     }
 
     /**
-     * If a protected copy exists, drops the plain credential entries.
+     * True when a protected credential copy exists, so the plain read must fail. Read-only: the plain entries are kept,
+     * because the protected copy may no longer be decryptable (for example after a biometric enrollment change
+     * invalidated its Keystore key). They are only removed by {@link #dropCredentialsIfProtected} after the protected
+     * copy was decrypted successfully.
+     */
+    static boolean isPlainCredentialsReadBlocked(SharedPreferences prefs, String server) {
+        synchronized (commitLock(prefs)) {
+            return !isCredentialServerAmbiguous(prefs, server) && hasProtected(prefs, server, OWNER_CREDENTIALS);
+        }
+    }
+
+    /**
+     * True when a data owned protected copy exists, so the plain data read must fail. Read-only, see
+     * {@link #isPlainCredentialsReadBlocked}; the plain entry is only removed by {@link #dropDataIfProtected} after
+     * the protected copy was decrypted successfully.
+     */
+    static boolean isPlainDataReadBlocked(SharedPreferences prefs, String storageKey) {
+        synchronized (commitLock(prefs)) {
+            return hasProtected(prefs, storageKey, OWNER_DATA);
+        }
+    }
+
+    /**
+     * If a protected copy exists, drops the plain credential entries. Call only after the protected copy was
+     * decrypted successfully, so the plain copy is never removed while the protected one is unreadable.
      * Servers named like data_ or secure_ entries keep their plain read: a plain credential write for such a server
      * does not replace the protected copy, so failing the read there would hide the latest plain write.
      *
@@ -1024,7 +1048,8 @@ final class LegacyItemCleanup {
     }
 
     /**
-     * If a protected copy exists, drops the plain data entry.
+     * If a protected copy exists, drops the plain data entry. Call only after the protected copy was decrypted
+     * successfully, so the plain copy is never removed while the protected one is unreadable.
      * A data owned protected copy always wins over the plain entry, so the read fails even when the plain entry is
      * kept because its name is ambiguous (removeData skips it). A plain data write removes a data owned protected
      * copy, so the latest write is still the one that is read.

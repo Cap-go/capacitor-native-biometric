@@ -3,6 +3,9 @@ import Security
 import LocalAuthentication
 @testable import NativeBiometricPlugin
 
+// Keychain scenario suites are kept together per subject; their size is not a code smell here.
+// swiftlint:disable type_body_length file_length
+
 final class KeychainItemOwnerTests: XCTestCase {
 
     func testOwnerTagsDiffer() {

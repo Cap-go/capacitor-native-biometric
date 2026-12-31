@@ -93,6 +93,52 @@ public class LegacyItemCleanupTest {
     }
 
     @Test
+    public void plainReadCheck_blocksButKeepsPlainCredentialsWhenProtectedCopyExists() {
+        prefs
+            .edit()
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .putString("secure_example.com", "ciphertext")
+            .commit();
+
+        // The protected copy may be undecryptable (invalidated key), so the plain read check never removes anything.
+        assertTrue(LegacyItemCleanup.isPlainCredentialsReadBlocked(prefs, "example.com"));
+        assertTrue(LegacyItemCleanup.isPlainCredentialsReadBlocked(prefs, "example.com"));
+
+        assertEquals("u", prefs.getString("example.com-username", null));
+        assertEquals("p", prefs.getString("example.com-password", null));
+        assertEquals("ciphertext", prefs.getString("secure_example.com", null));
+    }
+
+    @Test
+    public void plainReadCheck_blocksButKeepsPlainDataWhenProtectedCopyExists() {
+        SharedPreferences.Editor seed = prefs.edit();
+        seed.putString("data_token", "plain").putString("secure_data_token", "ciphertext");
+        LegacyItemCleanup.markOwner(seed, "data_token", LegacyItemCleanup.OWNER_DATA);
+        seed.commit();
+
+        assertTrue(LegacyItemCleanup.isPlainDataReadBlocked(prefs, "data_token"));
+
+        assertEquals("plain", prefs.getString("data_token", null));
+        assertEquals("ciphertext", prefs.getString("secure_data_token", null));
+    }
+
+    @Test
+    public void plainReadCheck_allowsPlainReadWithoutProtectedCopy() {
+        prefs
+            .edit()
+            .putString("example.com-username", "u")
+            .putString("example.com-password", "p")
+            .putString("data_token", "plain")
+            .commit();
+
+        assertFalse(LegacyItemCleanup.isPlainCredentialsReadBlocked(prefs, "example.com"));
+        assertFalse(LegacyItemCleanup.isPlainDataReadBlocked(prefs, "data_token"));
+        assertEquals("u", prefs.getString("example.com-username", null));
+        assertEquals("plain", prefs.getString("data_token", null));
+    }
+
+    @Test
     public void read_keepsPlainItemsWhenNoProtectedCopy() {
         prefs
             .edit()

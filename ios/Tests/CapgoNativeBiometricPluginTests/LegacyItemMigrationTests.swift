@@ -3,6 +3,9 @@ import Security
 import XCTest
 @testable import NativeBiometricPlugin
 
+// Keychain scenario suites are kept together per subject; their size is not a code smell here.
+// swiftlint:disable type_body_length file_length
+
 final class LegacyItemMigrationTests: XCTestCase {
 
     private struct StepError: Error {}
@@ -609,6 +612,51 @@ final class LegacyItemKeychainTests: XCTestCase {
         XCTAssertTrue(try plugin.removeLegacyCredentialsIfProtected(server))
         XCTAssertFalse(plugin.checkCredentialsExist(server))
         XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
+    }
+
+    // A protected item that can be listed is no proof that it can be read: after a biometry change a
+    // .biometryCurrentSet item stays listed while its data is gone. The plain read path must therefore only hide the
+    // plain copy, never delete it.
+    func testPlainCredentialReadWithProtectedItemRejectsButKeepsPlainItem() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+
+        XCTAssertTrue(try plugin.isPlainCredentialsReadBlockedByProtected(server))
+        XCTAssertThrowsError(try plugin.getCredentialsFromKeychain(server))
+        XCTAssertTrue(plugin.checkCredentialsExist(server))
+    }
+
+    func testPlainDataReadWithProtectedItemRejectsButKeepsPlainItem() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        XCTAssertTrue(try plugin.isPlainDataReadBlockedByProtected(dataKey))
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "plain")
+    }
+
+    func testVerifiedProtectedCredentialReadRemovesPlainItem() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+
+        let read = plugin.readProtectedCredentials(server, context: LAContext())
+        XCTAssertEqual(read.status, errSecSuccess)
+        XCTAssertNotNil(read.credentials)
+        plugin.removeLegacyCredentialsAfterVerifiedProtectedRead(server)
+
+        XCTAssertFalse(plugin.checkCredentialsExist(server))
+        XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
+    }
+
+    func testVerifiedProtectedDataReadRemovesPlainItem() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        let read = plugin.readProtectedData(dataKey, context: LAContext())
+        XCTAssertEqual(read.status, errSecSuccess)
+        XCTAssertNotNil(read.value)
+        plugin.removeLegacyDataAfterVerifiedProtectedRead(dataKey)
+
+        XCTAssertThrowsError(try plugin.getDataFromKeychain(dataKey))
     }
 
     func testUncommittedPendingMarkerStillRejectsPlainCredentialRead() throws {

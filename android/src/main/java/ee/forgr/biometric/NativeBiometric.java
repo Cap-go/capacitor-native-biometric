@@ -480,7 +480,7 @@ public class NativeBiometric extends Plugin {
         String KEY_ALIAS = call.getString("server", null);
 
         SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
-        if (KEY_ALIAS != null && LegacyItemCleanup.dropCredentialsIfProtected(sharedPreferences, KEY_ALIAS)) {
+        if (KEY_ALIAS != null && LegacyItemCleanup.isPlainCredentialsReadBlocked(sharedPreferences, KEY_ALIAS)) {
             call.reject("No credentials found");
             return;
         }
@@ -752,7 +752,7 @@ public class NativeBiometric extends Plugin {
 
         String storageKey = dataStorageKey(key);
         SharedPreferences sharedPreferences = SecureCredentialPreferences.open(getContext());
-        if (LegacyItemCleanup.dropDataIfProtected(sharedPreferences, storageKey)) {
+        if (LegacyItemCleanup.isPlainDataReadBlocked(sharedPreferences, storageKey)) {
             call.reject("No data found");
             return;
         }
