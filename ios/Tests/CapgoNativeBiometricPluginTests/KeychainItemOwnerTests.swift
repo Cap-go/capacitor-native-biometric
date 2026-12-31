@@ -8,6 +8,14 @@ import LocalAuthentication
 
 final class KeychainItemOwnerTests: XCTestCase {
 
+    func testVerifiedCleanupGroupRequiresTheReadGroupToMatchTheCleanupScope() {
+        let scoped = NativeBiometricPlugin.PlainLegacyCleanupScope(accessGroup: "group.a", scoped: true)
+        XCTAssertEqual(NativeBiometricPlugin.verifiedCleanupGroup(scoped, verifiedAccessGroup: "group.a"), "group.a")
+        XCTAssertNil(NativeBiometricPlugin.verifiedCleanupGroup(scoped, verifiedAccessGroup: "group.b"))
+        let unscoped = NativeBiometricPlugin.PlainLegacyCleanupScope(accessGroup: nil, scoped: false)
+        XCTAssertNil(NativeBiometricPlugin.verifiedCleanupGroup(unscoped, verifiedAccessGroup: "group.a"))
+    }
+
     func testOwnerTagsDiffer() {
         XCTAssertNotEqual(KeychainItemOwner.dataTag, KeychainItemOwner.credentialsTag)
     }

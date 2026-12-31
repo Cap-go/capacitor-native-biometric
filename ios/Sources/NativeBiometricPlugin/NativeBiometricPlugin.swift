@@ -232,7 +232,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             let read = self.readProtectedCredentials(server, context: context)
             let status = read.status
             if status == errSecSuccess, read.credentials != nil {
-                self.removeLegacyCredentialsAfterVerifiedProtectedRead(server)
+                self.removeLegacyCredentialsAfterVerifiedProtectedRead(server, verifiedAccessGroup: read.accessGroup)
             }
 
             DispatchQueue.main.async {
@@ -275,20 +275,28 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ server: String,
         context: LAContext,
         afterSelection: (() -> Void)? = nil
-    ) -> (status: OSStatus, credentials: Credentials?) {
+    ) -> (status: OSStatus, credentials: Credentials?, accessGroup: String?) {
         var read = readSelectedCredentials(server, context: context, afterSelection: afterSelection)
         if read.vanished { read = readSelectedCredentials(server, context: context, afterSelection: nil) }
-        return (read.status, read.credentials)
+        return (read.status, read.credentials, read.accessGroup)
+    }
+
+    /// One protected credential read. accessGroup is the access group of the row whose password was returned.
+    private struct SelectedCredentialRead {
+        let status: OSStatus
+        var credentials: Credentials?
+        var vanished = false
+        var accessGroup: String?
     }
 
     private func readSelectedCredentials(
         _ server: String,
         context: LAContext,
         afterSelection: (() -> Void)?
-    ) -> (status: OSStatus, credentials: Credentials?, vanished: Bool) {
+    ) -> SelectedCredentialRead {
         let selection = preferredProtectedCredentialAccount(server)
-        guard selection.status == errSecSuccess else { return (selection.status, nil, false) }
-        guard let account = selection.account else { return (errSecItemNotFound, nil, false) }
+        guard selection.status == errSecSuccess else { return SelectedCredentialRead(status: selection.status) }
+        guard let account = selection.account else { return SelectedCredentialRead(status: errSecItemNotFound) }
         afterSelection?()
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -304,19 +312,25 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess else { return (status, nil, status == errSecItemNotFound) }
-        guard let existingItem = item as? [String: Any] else { return (status, nil, false) }
+        guard status == errSecSuccess else {
+            return SelectedCredentialRead(status: status, vanished: status == errSecItemNotFound)
+        }
+        guard let existingItem = item as? [String: Any] else { return SelectedCredentialRead(status: status) }
         // The row that supplies the password is checked, not only the row that was selected: under a data service name
         // the account can hold data by the time it is read. Such a row is never returned, and the selection runs again.
         if isReservedKeychainService(server), !KeychainItemOwner.isEligibleCredentialItem(attributes: existingItem) {
-            return (errSecItemNotFound, nil, true)
+            return SelectedCredentialRead(status: errSecItemNotFound, vanished: true)
         }
         guard let passwordData = existingItem[kSecValueData as String] as? Data,
               let password = String(data: passwordData, encoding: .utf8),
               let username = existingItem[kSecAttrAccount as String] as? String
-        else { return (status, nil, false) }
+        else { return SelectedCredentialRead(status: status) }
         let credentials = Credentials(username: KeychainItemOwner.publicAccount(attributes: existingItem) ?? username, password: password)
-        return (status, credentials, false)
+        return SelectedCredentialRead(
+            status: status,
+            credentials: credentials,
+            accessGroup: existingItem[kSecAttrAccessGroup as String] as? String ?? selection.accessGroup
+        )
     }
 
     @objc func deleteCredentials(_ call: CAPPluginCall) {
@@ -1167,7 +1181,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
             let read = self.readProtectedData(key, context: context)
             let status = read.status
             if status == errSecSuccess, read.value != nil {
-                self.removeLegacyDataAfterVerifiedProtectedRead(key)
+                self.removeLegacyDataAfterVerifiedProtectedRead(key, verifiedAccessGroup: read.accessGroup)
             }
 
             DispatchQueue.main.async {
@@ -1208,7 +1222,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ key: String,
         context: LAContext,
         afterSelection: (() -> Void)? = nil
-    ) -> (status: OSStatus, value: String?) {
+    ) -> (status: OSStatus, value: String?, accessGroup: String?) {
         let first = selectAndReadProtectedData(key, context: context, afterSelection: afterSelection)
         // A concurrent rewrite can move the value between the selection and the read (the stage is stored before the slot
         // is removed, and the slot is stored before the stage is removed), so not found selects once more.
@@ -1220,7 +1234,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         _ key: String,
         context: LAContext,
         afterSelection: (() -> Void)?
-    ) -> (status: OSStatus, value: String?) {
+    ) -> (status: OSStatus, value: String?, accessGroup: String?) {
         var stagedAccountToRead: String?
         for staged in KeychainItemOwner.stagedAccounts(for: dataAccount(key)) {
             let stagedLookup = slotAttributes(service: secureDataService, account: staged)
@@ -1230,7 +1244,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 break
             }
             if stagedLookup.status != errSecItemNotFound, stagedLookup.status != errSecSuccess {
-                return (stagedLookup.status, nil)
+                return (stagedLookup.status, nil, nil)
             }
         }
         afterSelection?()
@@ -1245,10 +1259,10 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         if canonical.status == errSecSuccess,
            let attributes = canonical.attributes,
            !KeychainItemOwner.isCanonicalDataItem(attributes: attributes) {
-            return (errSecItemNotFound, nil)
+            return (errSecItemNotFound, nil, nil)
         }
         if canonical.status != errSecSuccess && canonical.status != errSecItemNotFound {
-            return (canonical.status, nil)
+            return (canonical.status, nil, nil)
         }
         return readProtectedValue(account: dataAccount(key), tag: nil, context: context, owned: KeychainItemOwner.isCanonicalDataItem)
     }
@@ -1258,7 +1272,7 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         tag: Data?,
         context: LAContext,
         owned: (([String: Any]) -> Bool)? = nil
-    ) -> (status: OSStatus, value: String?) {
+    ) -> (status: OSStatus, value: String?, accessGroup: String?) {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: secureDataService,
@@ -1273,13 +1287,13 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess else { return (status, nil) }
-        guard let existingItem = item as? [String: Any] else { return (status, nil) }
-        if let owned = owned, !owned(existingItem) { return (errSecItemNotFound, nil) }
+        guard status == errSecSuccess else { return (status, nil, nil) }
+        guard let existingItem = item as? [String: Any] else { return (status, nil, nil) }
+        if let owned = owned, !owned(existingItem) { return (errSecItemNotFound, nil, nil) }
         guard let valueData = existingItem[kSecValueData as String] as? Data,
               let value = String(data: valueData, encoding: .utf8)
-        else { return (status, nil) }
-        return (status, value)
+        else { return (status, nil, nil) }
+        return (status, value, existingItem[kSecAttrAccessGroup as String] as? String)
     }
 
     @objc func deleteData(_ call: CAPPluginCall) {
@@ -2084,6 +2098,18 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         return status == errSecSuccess
     }
 
+    /// The access group whose plain copy may be removed after a verified protected read: the cleanup scope must be one
+    /// access group and the protected row that was read must belong to it. Otherwise nil, and nothing is removed.
+    static func verifiedCleanupGroup(_ scope: PlainLegacyCleanupScope, verifiedAccessGroup: String?) -> String? {
+        guard scope.scoped, let group = scope.accessGroup else { return nil }
+        let matches = KeychainItemOwner.protectedCredentialAccessGroupMatches(
+            itemGroup: verifiedAccessGroup,
+            writeGroup: group,
+            defaultAccessGroup: resolveDefaultProtectedCredentialAccessGroup()
+        )
+        return matches ? group : nil
+    }
+
     /// True when a protected data copy exists, so the plain read must fail. Read-only, see
     /// isPlainCredentialsReadBlockedByProtected.
     func isPlainDataReadBlockedByProtected(_ key: String) throws -> Bool {
@@ -2097,11 +2123,16 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Called after getSecureData returned the protected value, which proves the protected copy is readable. Only then
-    /// is the plain copy removed. A failed cleanup is logged and retried on the next verified read.
-    func removeLegacyDataAfterVerifiedProtectedRead(_ key: String) {
+    /// Called after getSecureData returned the protected value, which proves that the protected copy in
+    /// verifiedAccessGroup is readable. Only the plain copy of that same access group is removed, see
+    /// removeLegacyCredentialsAfterVerifiedProtectedRead. A failed cleanup is logged and retried on the next verified read.
+    func removeLegacyDataAfterVerifiedProtectedRead(_ key: String, verifiedAccessGroup: String?) {
         do {
-            _ = try removeLegacyDataIfProtected(key)
+            guard case .rejectPlainReadDeleteLegacyIfPresent(let scope) = try plainDataLegacyReadOutcome(key),
+                  Self.verifiedCleanupGroup(scope, verifiedAccessGroup: verifiedAccessGroup) != nil else {
+                return
+            }
+            try deletePlainDataRowsScopedForProtectedRead(key, scope: scope)
         } catch {
             CAPLog.print("NativeBiometric: plain data cleanup after protected read failed: \(error.localizedDescription)")
         }
@@ -2886,53 +2917,28 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
                 tag: KeychainItemOwner.stagedCredentialsTag
             ) {
             case .removable:
-                guard let pendingAttributes = pendingLookup.attributes else {
-                    throw KeychainError.unhandledError(status: errSecInternalError)
-                }
-                if try updateStagedProtectedCredentialPassword(
-                    service: server,
-                    account: pendingAccount,
-                    attributes: pendingAttributes,
-                    password: staged.password
-                ) {
-                    ownedStagedCredentialPendingWriteAccount = pendingAccount
-                    return true
-                }
-                let restorePassword = try protectedCredentialPassword(
-                    service: server,
-                    account: pendingAccount,
-                    attributes: pendingAttributes
-                )
+                // A pending stage retained by an earlier attempt holds the newest committed value (reads prefer it), so
+                // it is neither updated in place (that would keep its earlier access policy) nor recorded as this
+                // attempt's copy (a rollback would delete it). The staged slot copy is older than that pending stage
+                // and never read while it exists, so this attempt replaces it with a new item stored under the
+                // requested accessControl. A rollback then removes only that copy, and the retained pending stage is
+                // retired as a superseded item once this attempt reaches retirement.
                 _ = try deleteStagedCredentialItem(
                     service: server,
-                    account: pendingAccount,
-                    failIfKept: false,
+                    account: staged.username,
+                    failIfKept: true,
                     matchingWriteGroup: writeGroup,
                     defaultAccessGroup: defaultAccessGroup
                 )
-                do {
-                    try storeProtectedCredentials(
-                        Credentials(username: pendingAccount, password: staged.password),
-                        server,
-                        accessControl,
-                        staged: true,
-                        accessGroup: accessGroup
-                    )
-                } catch {
-                    if let restorePassword {
-                        try storeProtectedCredentials(
-                            Credentials(username: pendingAccount, password: restorePassword),
-                            server,
-                            accessControl,
-                            staged: true,
-                            accessGroup: accessGroup
-                        )
-                        ownedStagedCredentialPendingWriteAccount = pendingAccount
-                    }
-                    throw error
-                }
-                ownedStagedCredentialPendingWriteAccount = pendingAccount
-                return true
+                try storeProtectedCredentials(
+                    staged,
+                    server,
+                    accessControl,
+                    staged: true,
+                    accessGroup: accessGroup
+                )
+                ownedStagedCredentialPendingWriteAccount = nil
+                return false
             case .absent:
                 try storeProtectedCredentials(
                     Credentials(username: pendingAccount, password: staged.password),
@@ -3082,11 +3088,22 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Called after getSecureCredentials returned the protected value, which proves the protected copy is readable.
-    /// Only then is the plain copy removed. A failed cleanup is logged and retried on the next verified read.
-    func removeLegacyCredentialsAfterVerifiedProtectedRead(_ server: String) {
+    /// Called after getSecureCredentials returned the protected value, which proves that the protected copy in
+    /// verifiedAccessGroup is readable. Only the plain copy of that same access group is removed: a protected copy in
+    /// another group was not read and may be unreadable, so its plain fallback stays. A failed cleanup is logged and
+    /// retried on the next verified read.
+    func removeLegacyCredentialsAfterVerifiedProtectedRead(_ server: String, verifiedAccessGroup: String?) {
         do {
-            _ = try removeLegacyCredentialsIfProtected(server)
+            guard case .rejectPlainReadDeleteLegacyIfPresent(let scope) = try plainCredentialsLegacyReadOutcome(server),
+                  let group = Self.verifiedCleanupGroup(scope, verifiedAccessGroup: verifiedAccessGroup) else {
+                return
+            }
+            try deletePlainCredentialRows(
+                forServer: server,
+                exceptUsername: nil,
+                matchingAccessGroup: group,
+                filterRowsToAccessGroupScope: true
+            )
         } catch {
             CAPLog.print("NativeBiometric: plain credential cleanup after protected read failed: \(error.localizedDescription)")
         }
@@ -3554,9 +3571,9 @@ public class NativeBiometricPlugin: CAPPlugin, CAPBridgedPlugin {
         let items = try protectedCredentialItems(server, includeAmbiguous: false)
         for item in items {
             guard let account = item[kSecAttrAccount as String] as? String else { continue }
-            let stagedTagged = KeychainItemOwner.isStagedCredential(attributes: item)
-                || KeychainItemOwner.isPendingWriteStagedAccount(account)
-            guard stagedTagged else { continue }
+            // Only the staged owner tag identifies a staged copy. An ordinary protected credential whose username
+            // happens to look like a staging account name is kept.
+            guard KeychainItemOwner.isStagedCredential(attributes: item) else { continue }
             _ = try deleteProtectedCredentialItem(service: server, account: account, attributes: item)
         }
     }

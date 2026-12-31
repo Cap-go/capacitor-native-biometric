@@ -641,7 +641,7 @@ final class LegacyItemKeychainTests: XCTestCase {
         let read = plugin.readProtectedCredentials(server, context: LAContext())
         XCTAssertEqual(read.status, errSecSuccess)
         XCTAssertNotNil(read.credentials)
-        plugin.removeLegacyCredentialsAfterVerifiedProtectedRead(server)
+        plugin.removeLegacyCredentialsAfterVerifiedProtectedRead(server, verifiedAccessGroup: read.accessGroup)
 
         XCTAssertFalse(plugin.checkCredentialsExist(server))
         XCTAssertTrue(try plugin.checkProtectedCredentialsExist(server))
@@ -654,9 +654,92 @@ final class LegacyItemKeychainTests: XCTestCase {
         let read = plugin.readProtectedData(dataKey, context: LAContext())
         XCTAssertEqual(read.status, errSecSuccess)
         XCTAssertNotNil(read.value)
-        plugin.removeLegacyDataAfterVerifiedProtectedRead(dataKey)
+        plugin.removeLegacyDataAfterVerifiedProtectedRead(dataKey, verifiedAccessGroup: read.accessGroup)
 
         XCTAssertThrowsError(try plugin.getDataFromKeychain(dataKey))
+    }
+
+    func testVerifiedCredentialReadInAnotherAccessGroupKeepsPlainItem() throws {
+        try plugin.storeCredentialsInKeychain(NativeBiometricPlugin.Credentials(username: "user", password: "plain"), server)
+        addStandInProtectedItem(service: server, account: "user", tag: KeychainItemOwner.credentialsTag)
+
+        // The read verified a protected copy in a different access group, which says nothing about this group.
+        plugin.removeLegacyCredentialsAfterVerifiedProtectedRead(server, verifiedAccessGroup: "other.group.\(UUID().uuidString)")
+
+        XCTAssertTrue(plugin.checkCredentialsExist(server))
+    }
+
+    func testVerifiedDataReadInAnotherAccessGroupKeepsPlainItem() throws {
+        try plugin.storeDataInKeychain("plain", dataKey)
+        addStandInProtectedItem(service: plugin.secureDataService, account: dataKey, tag: KeychainItemOwner.dataTag)
+
+        plugin.removeLegacyDataAfterVerifiedProtectedRead(dataKey, verifiedAccessGroup: "other.group.\(UUID().uuidString)")
+
+        XCTAssertEqual(try plugin.getDataFromKeychain(dataKey), "plain")
+    }
+
+    func testRetainedPendingStageIsNotUpdatedInPlaceAndSurvivesRollback() throws {
+        let pending = KeychainItemOwner.pendingWriteStagedAccount("bob")
+        let staged = KeychainItemOwner.stagedAccount("bob")
+        addStandInProtectedItem(service: server, account: "bob", tag: KeychainItemOwner.credentialsTag)
+        addStandInProtectedItem(service: server, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "older-staged")
+        addStandInProtectedItem(service: server, account: pending, tag: KeychainItemOwner.stagedCredentialsTag, value: "retained")
+        var stateBeforeRetirement: (pendingValue: String?, pendingHasPolicy: Bool, stagedHasPolicy: Bool)?
+
+        XCTAssertThrowsError(try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "retry"),
+            server,
+            2,
+            deleteOtherAccount: { _ in
+                stateBeforeRetirement = (
+                    self.storedValue(service: self.server, account: pending),
+                    self.itemHasAccessPolicy(service: self.server, account: pending),
+                    self.itemHasAccessPolicy(service: self.server, account: staged)
+                )
+                throw WriteError()
+            }
+        ))
+
+        // This attempt stored its copy as a new item under the requested access control; the retained pending stage
+        // was left as it was.
+        XCTAssertEqual(stateBeforeRetirement?.pendingValue, "retained")
+        XCTAssertEqual(stateBeforeRetirement?.pendingHasPolicy, false)
+        XCTAssertEqual(stateBeforeRetirement?.stagedHasPolicy, true)
+        // The rollback removed only this attempt's copy, so the retained pending stage stays the value that is read.
+        XCTAssertEqual(storedValue(service: server, account: pending), "retained")
+        XCTAssertFalse(protectedItemExists(service: server, account: staged))
+        XCTAssertEqual(plugin.preferredProtectedCredentialAccount(server).account, pending)
+    }
+
+    func testRetryWithRetainedPendingStageRetiresItOnSuccess() throws {
+        let pending = KeychainItemOwner.pendingWriteStagedAccount("bob")
+        let staged = KeychainItemOwner.stagedAccount("bob")
+        addStandInProtectedItem(service: server, account: "bob", tag: KeychainItemOwner.credentialsTag)
+        addStandInProtectedItem(service: server, account: staged, tag: KeychainItemOwner.stagedCredentialsTag, value: "older-staged")
+        addStandInProtectedItem(service: server, account: pending, tag: KeychainItemOwner.stagedCredentialsTag, value: "retained")
+
+        try plugin.storeProtectedCredentialsReplacingExisting(
+            NativeBiometricPlugin.Credentials(username: "bob", password: "retry"),
+            server,
+            2
+        )
+
+        XCTAssertFalse(protectedItemExists(service: server, account: pending))
+        XCTAssertFalse(protectedItemExists(service: server, account: staged))
+        XCTAssertTrue(itemHasAccessPolicy(service: server, account: "bob"))
+        XCTAssertEqual(plugin.preferredProtectedCredentialAccount(server).account, "bob")
+    }
+
+    func testStagedOnlyDeleteKeepsOrdinaryCredentialNamedLikeAPendingStage() throws {
+        let lookalike = KeychainItemOwner.pendingWriteStagedAccount("bob")
+        let staged = KeychainItemOwner.stagedAccount("carol")
+        addStandInProtectedItem(service: server, account: lookalike, tag: KeychainItemOwner.credentialsTag, value: "ordinary")
+        addStandInProtectedItem(service: server, account: staged, tag: KeychainItemOwner.stagedCredentialsTag)
+
+        try plugin.deleteStagedProtectedCredentialCopies(server)
+
+        XCTAssertEqual(storedValue(service: server, account: lookalike), "ordinary")
+        XCTAssertFalse(protectedItemExists(service: server, account: staged))
     }
 
     func testUncommittedPendingMarkerStillRejectsPlainCredentialRead() throws {
@@ -753,6 +836,16 @@ final class LegacyItemKeychainTests: XCTestCase {
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    private func itemHasAccessPolicy(service: String, account: String) -> Bool {
+        let query = KeychainExistenceCheck.protectedItemExistenceQuery(service: service, account: account, returnAttributes: true)
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        // A no-UI lookup of an item with an access policy can be refused instead of returning its attributes.
+        if status == errSecInteractionNotAllowed { return true }
+        guard status == errSecSuccess, let attributes = item as? [String: Any] else { return false }
+        return attributes[kSecAttrAccessControl as String] != nil
     }
 
     private func protectedItemExists(service: String, account: String) -> Bool {
