@@ -91,6 +91,15 @@ public class AuthActivity extends AppCompatActivity {
         startAuthentication();
     }
 
+    @Override
+    protected void onDestroy() {
+        // Without a result (for example when the task is removed), no callback ends the request.
+        if (!isChangingConfigurations()) {
+            NativeBiometric.endAuthActivity(getIntent().getLongExtra(NativeBiometric.AUTH_REQUEST_ID_EXTRA, -1));
+        }
+        super.onDestroy();
+    }
+
     void startAuthentication() {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = "verify";
@@ -561,7 +570,10 @@ public class AuthActivity extends AppCompatActivity {
         // Complete any interrupted promotion only on a write. Reads use the bundle directly.
         if (
             !AsymmetricSecureDataHelper.promoteCredentialPersistBundle(this, server) ||
-            !AsymmetricSecureDataHelper.promoteAsymmetricPersistBundle(this, server)
+            !AsymmetricSecureDataHelper.promoteAsymmetricPersistBundle(this, server) ||
+            // Reads prefer a bundle, so its removal has to be saved before the value is replaced.
+            !AsymmetricSecureDataHelper.clearCredentialPersistBundle(this, server) ||
+            !AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(this, server)
         ) {
             throw new IOException("Unable to persist protected data");
         }

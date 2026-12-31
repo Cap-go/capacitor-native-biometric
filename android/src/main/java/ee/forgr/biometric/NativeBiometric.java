@@ -43,7 +43,8 @@ import java.security.UnrecoverableEntryException;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
 import javax.crypto.CipherOutputStream;
@@ -56,18 +57,45 @@ import org.json.JSONException;
 @CapacitorPlugin(name = "NativeBiometric")
 public class NativeBiometric extends Plugin {
 
-    private static final AtomicBoolean AUTH_ACTIVITY_IN_FLIGHT = new AtomicBoolean(false);
+    static final String AUTH_REQUEST_ID_EXTRA = "authRequestId";
+    private static final long NO_AUTH_REQUEST = 0;
+    /** Id of the request whose AuthActivity is open, or {@link #NO_AUTH_REQUEST}. */
+    private static final AtomicLong AUTH_ACTIVITY_IN_FLIGHT = new AtomicLong(NO_AUTH_REQUEST);
+    private long lastAuthRequestId = NO_AUTH_REQUEST;
 
-    private boolean beginAuthActivity(PluginCall call) {
-        if (!AUTH_ACTIVITY_IN_FLIGHT.compareAndSet(false, true)) {
+    private void launchAuthActivity(PluginCall call, Intent intent, String callbackName) {
+        long requestId = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        if (!AUTH_ACTIVITY_IN_FLIGHT.compareAndSet(NO_AUTH_REQUEST, requestId)) {
             call.reject("Another biometric activity is already in progress");
-            return false;
+            return;
         }
-        return true;
+        lastAuthRequestId = requestId;
+        intent.putExtra(AUTH_REQUEST_ID_EXTRA, requestId);
+        try {
+            startActivityForResult(call, intent, callbackName);
+        } catch (RuntimeException e) {
+            endAuthActivity(requestId);
+            throw e;
+        }
     }
 
     private static void endAuthActivity() {
-        AUTH_ACTIVITY_IN_FLIGHT.set(false);
+        AUTH_ACTIVITY_IN_FLIGHT.set(NO_AUTH_REQUEST);
+    }
+
+    /** Ends one request. Does nothing if it already ended, even when a newer request is open. */
+    static void endAuthActivity(long requestId) {
+        AUTH_ACTIVITY_IN_FLIGHT.compareAndSet(requestId, NO_AUTH_REQUEST);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        // The task can be removed before AuthActivity was created, so its onDestroy never runs.
+        Activity host = getActivity();
+        if (host != null && host.isFinishing()) {
+            endAuthActivity(lastAuthRequestId);
+        }
+        super.handleOnDestroy();
     }
 
     //protected final static int AUTH_CODE = 0102;
@@ -395,10 +423,7 @@ public class NativeBiometric extends Plugin {
         boolean useFallback = Boolean.TRUE.equals(call.getBoolean("useFallback", false));
         intent.putExtra("useFallback", useFallback && deviceHasCredentials());
 
-        if (!beginAuthActivity(call)) {
-            return;
-        }
-        startActivityForResult(call, intent, "verifyResult");
+        launchAuthActivity(call, intent, "verifyResult");
     }
 
     @PluginMethod
@@ -440,10 +465,7 @@ public class NativeBiometric extends Plugin {
             intent.putExtra("negativeButtonText", negativeButtonText);
             MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
-            if (!beginAuthActivity(call)) {
-                return;
-            }
-            startActivityForResult(call, intent, "setSecureCredentialsResult");
+            launchAuthActivity(call, intent, "setSecureCredentialsResult");
         } else {
             try {
                 SharedPreferences.Editor editor = SecureCredentialPreferences.open(getContext()).edit();
@@ -484,10 +506,7 @@ public class NativeBiometric extends Plugin {
         if (negativeText != null) intent.putExtra("negativeButtonText", negativeText);
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
-        if (!beginAuthActivity(call)) {
-            return;
-        }
-        startActivityForResult(call, intent, "getSecureCredentialsResult");
+        launchAuthActivity(call, intent, "getSecureCredentialsResult");
     }
 
     @PluginMethod
@@ -691,13 +710,14 @@ public class NativeBiometric extends Plugin {
                 intent.putExtra("negativeButtonText", negativeButtonText);
                 MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
-                if (!beginAuthActivity(call)) {
-                    return;
-                }
-                startActivityForResult(call, intent, "setSecureDataResult");
+                launchAuthActivity(call, intent, "setSecureDataResult");
             } else {
                 try {
                     boolean allowDowngrade = Boolean.TRUE.equals(call.getBoolean("allowBiometricBindingDowngrade", false));
+                    if (!AsymmetricSecureDataHelper.migrateLegacyCredentialPersistBundle(getContext(), storageKey)) {
+                        call.reject("Failed to save data");
+                        return;
+                    }
                     AsymmetricSecureDataHelper.EncryptResult encryptResult = AsymmetricSecureDataHelper.encryptAndEncode(
                         getContext(),
                         storageKey,
@@ -734,17 +754,23 @@ public class NativeBiometric extends Plugin {
                         : activeAlias;
                     // Reads prefer a bundle left by an interrupted rotation, so the write has to replace it.
                     boolean snapHadBundle = AsymmetricSecureDataHelper.hasAsymmetricPersistBundle(getContext(), storageKey);
+                    boolean snapHadCredentialBundle = AsymmetricSecureDataHelper.hasCredentialPersistBundle(getContext(), storageKey);
                     String aliasBeforeInterruptedRotation = snapHadBundle
                         ? AsymmetricSecureDataHelper.readPersistedAsymmetricActiveAliasOverride(getContext(), storageKey)
                         : null;
                     boolean persistAliasMetadata =
                         snapHadBundle ||
+                        snapHadCredentialBundle ||
                         (encryptResult.pendingKeyRotation && encryptResult.rotationKeyAlias != null) ||
                         !aliasToPersist.equals(AsymmetricSecureDataHelper.asymmetricAlias(storageKey)) ||
                         AsymmetricSecureDataHelper.hasLegacyMainPrefsAsymmetricAlias(getContext(), storageKey);
 
                     if (persistAliasMetadata) {
                         String snapBundleRaw = AsymmetricSecureDataHelper.readAsymmetricPersistBundleRaw(getContext(), storageKey);
+                        String snapCredentialBundleRaw = AsymmetricSecureDataHelper.readCredentialPersistBundleRaw(
+                            getContext(),
+                            storageKey
+                        );
                         AsymmetricSecureDataHelper.AsymmetricPersistBundle bundle = new AsymmetricSecureDataHelper.AsymmetricPersistBundle(
                             encryptResult.encoded,
                             aliasToPersist,
@@ -756,6 +782,12 @@ public class NativeBiometric extends Plugin {
                                 storageKey,
                                 snapBundleRaw,
                                 snapHadBundle
+                            );
+                            AsymmetricSecureDataHelper.restoreCredentialPersistBundleRecord(
+                                getContext(),
+                                storageKey,
+                                snapCredentialBundleRaw,
+                                snapHadCredentialBundle
                             );
                             if (encryptResult.pendingKeyRotation) {
                                 AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
@@ -788,6 +820,12 @@ public class NativeBiometric extends Plugin {
                                 snapBundleRaw,
                                 snapHadBundle
                             );
+                            AsymmetricSecureDataHelper.restoreCredentialPersistBundleRecord(
+                                getContext(),
+                                storageKey,
+                                snapCredentialBundleRaw,
+                                snapHadCredentialBundle
+                            );
                             if (encryptResult.pendingKeyRotation) {
                                 AsymmetricSecureDataHelper.discardAttemptedAsymmetricKeystoreAlias(encryptResult.rotationKeyAlias);
                             }
@@ -795,6 +833,14 @@ public class NativeBiometric extends Plugin {
                             return;
                         }
                     } else {
+                        // No bundle is visible here, but an earlier removal may not have reached the disk yet.
+                        if (
+                            !AsymmetricSecureDataHelper.clearCredentialPersistBundle(getContext(), storageKey) ||
+                            !AsymmetricSecureDataHelper.clearAsymmetricPersistBundle(getContext(), storageKey)
+                        ) {
+                            call.reject("Failed to save data");
+                            return;
+                        }
                         SharedPreferences.Editor editor = prefs.edit();
                         editor.putString("secure_" + storageKey, encryptResult.encoded);
                         editor.putInt(SecureCredentialPreferences.formatKey(storageKey), AsymmetricSecureDataHelper.FORMAT_ASYMMETRIC);
@@ -820,8 +866,6 @@ public class NativeBiometric extends Plugin {
                         }
                     }
 
-                    AsymmetricSecureDataHelper.invalidateCredentialPersistBundleForStorageKey(getContext(), storageKey);
-
                     SharedPreferences.Editor legacyEditor = prefs.edit();
                     AsymmetricSecureDataHelper.removeLegacyMainPrefsAsymmetricAliasKeys(prefs, legacyEditor, storageKey);
                     legacyEditor.commit();
@@ -837,17 +881,17 @@ public class NativeBiometric extends Plugin {
                             // Best effort key retirement after successful persistence
                         }
                     }
-                    if (aliasBeforeInterruptedRotation != null) {
-                        try {
-                            AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
-                                getContext(),
-                                storageKey,
-                                aliasBeforeInterruptedRotation,
-                                aliasToPersist
-                            );
-                        } catch (GeneralSecurityException | IOException ignored) {
-                            // Best effort key retirement after successful persistence
-                        }
+                    // An interrupted rotation can leave a key behind without recording its alias. The value was just
+                    // saved under aliasToPersist, which any remaining bundle also uses, so every other key is unused.
+                    try {
+                        AsymmetricSecureDataHelper.retirePreviousAsymmetricKeys(
+                            getContext(),
+                            storageKey,
+                            aliasBeforeInterruptedRotation,
+                            aliasToPersist
+                        );
+                    } catch (GeneralSecurityException | IOException ignored) {
+                        // Best effort key retirement after successful persistence
                     }
                     AsymmetricSecureDataHelper.deleteSymmetricLegacyKey(getContext(), storageKey);
                     JSObject ret = new JSObject();
@@ -925,10 +969,7 @@ public class NativeBiometric extends Plugin {
         if (negativeText != null) intent.putExtra("negativeButtonText", negativeText);
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
 
-        if (!beginAuthActivity(call)) {
-            return;
-        }
-        startActivityForResult(call, intent, "getSecureDataResult");
+        launchAuthActivity(call, intent, "getSecureDataResult");
     }
 
     @PluginMethod

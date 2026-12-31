@@ -469,9 +469,10 @@ setCredentials(options: SetCredentialOptions) => Promise<void>
 
 Stores the given credentials for a given server.
 
-On Android with biometric `accessControl`, the resolved value may include
-`keySecurityLevel` ({@link SetCredentialsResult}). Callers that only `await` the write
-without using the result stay source-compatible.
+With biometric `accessControl`, the resolved value includes `keySecurityLevel`
+({@link SetCredentialsResult}) on Android (the level of the Keystore key) and on iOS (always
+`KeySecurityLevel.KEYCHAIN`). The web implementation does not return it. Callers that only
+`await` the write without using the result stay source-compatible.
 
 | Param         | Type                                                                  |
 | ------------- | --------------------------------------------------------------------- |
@@ -565,9 +566,10 @@ Values are encrypted at rest using the platform secure storage backend
 For biometric-protected storage, set `accessControl` and retrieve the value
 with `getSecureData()`. Credential helpers remain available for username/password flows.
 
-On Android with biometric `accessControl`, the resolved value may include
-`keySecurityLevel` ({@link SetDataResult}). Callers that only `await` the write without
-using the result stay source-compatible.
+With biometric `accessControl`, the resolved value includes `keySecurityLevel`
+({@link SetDataResult}) on Android (the level of the Keystore key) and on iOS (always
+`KeySecurityLevel.KEYCHAIN`). The web implementation does not return it. Callers that only
+`await` the write without using the result stay source-compatible.
 
 | Param         | Type                                                      |
 | ------------- | --------------------------------------------------------- |

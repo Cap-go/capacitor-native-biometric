@@ -634,9 +634,10 @@ export interface NativeBiometricPlugin {
   /**
    * Stores the given credentials for a given server.
    *
-   * On Android with biometric `accessControl`, the resolved value may include
-   * `keySecurityLevel` ({@link SetCredentialsResult}). Callers that only `await` the write
-   * without using the result stay source-compatible.
+   * With biometric `accessControl`, the resolved value includes `keySecurityLevel`
+   * ({@link SetCredentialsResult}) on Android (the level of the Keystore key) and on iOS (always
+   * `KeySecurityLevel.KEYCHAIN`). The web implementation does not return it. Callers that only
+   * `await` the write without using the result stay source-compatible.
    *
    * @param {SetCredentialOptions} options
    * @returns {Promise<void>}
@@ -695,9 +696,10 @@ export interface NativeBiometricPlugin {
    * For biometric-protected storage, set `accessControl` and retrieve the value
    * with `getSecureData()`. Credential helpers remain available for username/password flows.
    *
-   * On Android with biometric `accessControl`, the resolved value may include
-   * `keySecurityLevel` ({@link SetDataResult}). Callers that only `await` the write without
-   * using the result stay source-compatible.
+   * With biometric `accessControl`, the resolved value includes `keySecurityLevel`
+   * ({@link SetDataResult}) on Android (the level of the Keystore key) and on iOS (always
+   * `KeySecurityLevel.KEYCHAIN`). The web implementation does not return it. Callers that only
+   * `await` the write without using the result stay source-compatible.
    *
    * @param {SetDataOptions} options
    * @returns {Promise<void>}

@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import com.getcapacitor.JSObject;
@@ -112,7 +113,11 @@ public class NativeBiometricAsymmetricWriteTest {
     public void setData_whenBundleReplacementIsNotPersisted_rejectsAndKeepsPreviousValue() throws Exception {
         seedInterruptedRotationToDefaultKey();
 
-        RecordingCall call = setData(new FailingBundleCommitContext(context), "new", BIOMETRY_ANY);
+        RecordingCall call = setData(
+            new FailingCommitContext(context, AsymmetricSecureDataHelper.KEYSTORE_PERSIST_BUNDLE_PREFS),
+            "new",
+            BIOMETRY_ANY
+        );
 
         assertFalse("write reported success", call.resolved);
         assertEquals("Failed to save data", call.rejection);
@@ -152,6 +157,107 @@ public class NativeBiometricAsymmetricWriteTest {
 
         assertEquals("new", readSecureData());
         assertFalse(AsymmetricSecureDataHelper.hasAsymmetricPersistBundle(context, STORAGE_KEY));
+    }
+
+    @Test
+    public void setData_afterInterruptedFirstRotation_removesLeftoverDefaultKey() throws Exception {
+        seedInterruptedRotationToStagedKey();
+        assertTrue(keyStore.containsAlias(defaultAlias));
+
+        // The staged key already matches the request, so this write reuses it instead of rotating again.
+        assertTrue(setData(context, "new", CURRENT_SET, true).resolved);
+
+        assertEquals(stagingAlias, AsymmetricSecureDataHelper.resolveActiveAsymmetricAlias(context, STORAGE_KEY));
+        assertTrue("key of the current value was removed", keyStore.containsAlias(stagingAlias));
+        assertEquals("new", readSecureData());
+        assertFalse("leftover default key survived", keyStore.containsAlias(defaultAlias));
+    }
+
+    @Test
+    public void setData_replacesSymmetricBundle() throws Exception {
+        seedSymmetricBundle();
+
+        assertTrue(setData(context, "new", BIOMETRY_ANY).resolved);
+
+        assertEquals("new", readSecureData());
+        assertFalse(AsymmetricSecureDataHelper.hasCredentialPersistBundle(context, STORAGE_KEY));
+        assertEquals(0, AsymmetricSecureDataHelper.readEffectiveCredentialValidity(context, STORAGE_KEY));
+    }
+
+    @Test
+    public void setData_whenSymmetricBundleRemovalIsNotPersisted_rejectsAndKeepsPreviousValue() throws Exception {
+        seedSymmetricBundle();
+        assertSymmetricBundleRemovalFailure(AsymmetricSecureDataHelper.KEYSTORE_PERSIST_BUNDLE_PREFS);
+    }
+
+    @Test
+    public void setData_whenLegacySymmetricBundleRemovalIsNotPersisted_rejectsAndKeepsPreviousValue() throws Exception {
+        seedSymmetricBundle();
+        String raw = AsymmetricSecureDataHelper.readCredentialPersistBundleRaw(context, STORAGE_KEY);
+        assertTrue(AsymmetricSecureDataHelper.clearCredentialPersistBundle(context, STORAGE_KEY));
+        AsymmetricSecureDataHelper.keystoreAliasMetadataPrefs(context)
+            .edit()
+            .putString("credential_persist_record_" + STORAGE_KEY, raw)
+            .commit();
+        assertSymmetricBundleRemovalFailure(AsymmetricSecureDataHelper.KEYSTORE_ALIAS_METADATA_PREFS);
+    }
+
+    @Test
+    public void setData_afterPromotionWithoutKeyCleanup_removesLeftoverDefaultKey() throws Exception {
+        seedInterruptedRotationToStagedKey();
+        assertTrue(AsymmetricSecureDataHelper.promoteAsymmetricPersistBundle(context, STORAGE_KEY));
+        assertTrue(keyStore.containsAlias(defaultAlias));
+
+        assertTrue(setData(context, "new", CURRENT_SET, true).resolved);
+
+        assertEquals("new", readSecureData());
+        assertFalse("leftover default key survived", keyStore.containsAlias(defaultAlias));
+    }
+
+    @Test
+    public void setDataWithValidityWindow_whenBundleRemovalIsNotPersisted_doesNotStartWrite() throws Exception {
+        seedInterruptedRotationToStagedKey();
+        KeyStore credentialKeys = KeyStore.getInstance("PKCS12");
+        credentialKeys.load(null, null);
+        AuthActivityCredentialRecoveryTest.TestAuthActivity activity = new AuthActivityCredentialRecoveryTest.TestAuthActivity(
+            credentialKeys,
+            new HashSet<>()
+        );
+        activity.attachTestContext(new FailingCommitContext(context, AsymmetricSecureDataHelper.KEYSTORE_PERSIST_BUNDLE_PREFS));
+        activity.setIntent(new Intent().putExtra("server", STORAGE_KEY).putExtra("accessControl", BIOMETRY_ANY));
+        activity.mode = "setSecureData";
+        activity.authValidityDuration = 30;
+
+        assertNull(activity.createCredentialEncryptCryptoObject());
+
+        assertEquals("previous", readSecureData());
+        assertEquals(0, credentialKeys.size());
+    }
+
+    private void assertSymmetricBundleRemovalFailure(String failingPreferences) {
+        RecordingCall call = setData(new FailingCommitContext(context, failingPreferences), "new", BIOMETRY_ANY);
+
+        assertFalse("write reported success", call.resolved);
+        assertEquals("Failed to save data", call.rejection);
+        assertEquals("symmetric-ciphertext", AsymmetricSecureDataHelper.readProtectedAsymmetricCiphertext(context, STORAGE_KEY));
+        assertEquals(30, AsymmetricSecureDataHelper.readEffectiveCredentialValidity(context, STORAGE_KEY));
+        assertFalse(SecureCredentialPreferences.open(context).contains("secure_" + STORAGE_KEY));
+    }
+
+    private void seedSymmetricBundle() {
+        assertTrue(
+            AsymmetricSecureDataHelper.commitCredentialPersistBundle(
+                context,
+                STORAGE_KEY,
+                new AsymmetricSecureDataHelper.CredentialPersistBundle(
+                    "symmetric-ciphertext",
+                    "NativeBiometricSecurePending_" + STORAGE_KEY,
+                    30,
+                    BiometricAuthenticatorConfig.KEY_AUTH_TYPES_SCHEME_VERSION,
+                    BIOMETRY_ANY
+                )
+            )
+        );
     }
 
     /** The staging key is active and a rotation back to the default key stopped before promotion. */
@@ -211,10 +317,15 @@ public class NativeBiometricAsymmetricWriteTest {
     }
 
     private RecordingCall setData(Context pluginContext, String value, int accessControl) {
+        return setData(pluginContext, value, accessControl, false);
+    }
+
+    private RecordingCall setData(Context pluginContext, String value, int accessControl, boolean allowDowngrade) {
         JSObject options = new JSObject();
         options.put("key", DATA_KEY);
         options.put("value", value);
         options.put("accessControl", accessControl);
+        options.put("allowBiometricBindingDowngrade", allowDowngrade);
         RecordingCall call = new RecordingCall(options);
         new TestPlugin(pluginContext).setData(call);
         return call;
@@ -254,17 +365,20 @@ public class NativeBiometricAsymmetricWriteTest {
         }
     }
 
-    /** Drops every persist bundle change and reports the commit as failed. */
-    private static final class FailingBundleCommitContext extends ContextWrapper {
+    /** Drops every change to one preference file and reports the commit as failed. */
+    private static final class FailingCommitContext extends ContextWrapper {
 
-        FailingBundleCommitContext(Context base) {
+        private final String failingName;
+
+        FailingCommitContext(Context base, String failingName) {
             super(base);
+            this.failingName = failingName;
         }
 
         @Override
         public SharedPreferences getSharedPreferences(String name, int mode) {
             SharedPreferences preferences = super.getSharedPreferences(name, mode);
-            if (!AsymmetricSecureDataHelper.KEYSTORE_PERSIST_BUNDLE_PREFS.equals(name)) {
+            if (!failingName.equals(name)) {
                 return preferences;
             }
             SharedPreferences.Editor editor = proxy(SharedPreferences.Editor.class, (proxy, method, args) ->

@@ -301,8 +301,24 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
-    static void invalidateCredentialPersistBundleForStorageKey(Context context, String storageKey) {
-        clearCredentialPersistBundle(context, storageKey);
+    /**
+     * Moves a credential bundle out of the legacy metadata store, so that it can be replaced together with the
+     * asymmetric bundle in one commit. The stored value stays readable whether or not this succeeds.
+     */
+    static boolean migrateLegacyCredentialPersistBundle(Context context, String storageKey) {
+        SharedPreferences metadata = keystoreAliasMetadataPrefs(context);
+        SharedPreferences.Editor editor = metadata.edit();
+        String legacyKey = legacyCredentialPersistBundleMetadataKey(storageKey);
+        String legacyRaw = metadata.getString(legacyKey, null);
+        if (isCredentialPersistBundleJson(legacyRaw)) {
+            SharedPreferences bundles = persistBundlePrefs(context);
+            String bundleKey = credentialPersistBundleKey(storageKey);
+            if (!bundles.contains(bundleKey) && !bundles.edit().putString(bundleKey, legacyRaw).commit()) {
+                return false;
+            }
+            editor.remove(legacyKey);
+        }
+        return editor.commit();
     }
 
     static CredentialPersistBundle readCredentialPersistBundle(Context context, String server) {
@@ -444,6 +460,7 @@ final class AsymmetricSecureDataHelper {
         }
     }
 
+    /** Stores the asymmetric bundle and drops the credential bundle it supersedes in the same commit. */
     static boolean commitAsymmetricPersistBundle(Context context, String storageKey, AsymmetricPersistBundle bundle) {
         try {
             JSONObject json = new JSONObject();
@@ -453,6 +470,7 @@ final class AsymmetricSecureDataHelper {
             boolean committed = persistBundlePrefs(context)
                 .edit()
                 .putString(asymmetricPersistBundleKey(storageKey), json.toString())
+                .remove(credentialPersistBundleKey(storageKey))
                 .commit();
             if (committed) {
                 removeLegacyAsymmetricPersistBundleMetadata(context, storageKey);
