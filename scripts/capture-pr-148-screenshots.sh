@@ -21,11 +21,11 @@ if [ -n "$android_serial" ] && [ -n "$maestro_serial" ] && [ "$android_serial" !
   exit 1
 fi
 resolved_serial="${maestro_serial:-$android_serial}"
-if [ -n "$resolved_serial" ]; then
-  export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
-fi
-adb_cmd=(adb)
-[ -n "$resolved_serial" ] && adb_cmd+=(-s "$resolved_serial")
+# shellcheck source=emulator-target-guard.sh
+source "$root/scripts/emulator-target-guard.sh"
+resolved_serial="$(emulator_resolve_target_serial "$resolved_serial")" || exit 1
+export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
+adb_cmd=(adb -s "$resolved_serial")
 
 # Background fingerprint helper (and flow) of the flow in progress. Stopped and reaped on exit or
 # TERM/INT so an early runner exit never leaves the helper sending touches until its own deadline.

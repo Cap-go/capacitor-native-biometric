@@ -19,6 +19,8 @@ writeFileSync(
   `#!/usr/bin/env bash
 [ "$1" = "-s" ] && shift 2
 case "$*" in
+  "devices") printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+  "shell getprop ro.kernel.qemu") echo 1 ;;
   "shell dumpsys window") echo "mCurrentFocus=Window{1 u0 BiometricPrompt}" ;;
   "emu finger touch 1") echo touch >>"$FAKE_TOUCH_LOG" ;;
   *) exit 1 ;;

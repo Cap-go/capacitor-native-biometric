@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Simulates a fingerprint read on the Android emulator while BiometricPrompt is visible.
 set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
 serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
-if [ -n "$serial" ]; then
-  adb -s "$serial" emu finger touch 1
-else
-  adb emu finger touch 1
-fi
+# shellcheck source=emulator-target-guard.sh
+source "$root/scripts/emulator-target-guard.sh"
+serial="$(emulator_resolve_target_serial "$serial")" || exit 1
+adb -s "$serial" emu finger touch 1
 sleep 1

@@ -80,7 +80,15 @@ case "$platform" in
     fi
     adb_pkg=(adb)
     [ -n "$resolved_serial" ] && adb_pkg+=(-s "$resolved_serial")
-    timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -qE ": found$"; do sleep 2; done' _ "${adb_pkg[@]}"
+    if ! timeout 300 bash -c 'until "${@}" shell service check package 2>/dev/null | grep -qE ": found$"; do sleep 2; done' _ "${adb_pkg[@]}"; then
+      echo "FAIL device boot wait timed out" >&2
+      exit 1
+    fi
+    # shellcheck source=emulator-target-guard.sh
+    source "$root/scripts/emulator-target-guard.sh"
+    resolved_serial="$(emulator_resolve_target_serial "$resolved_serial")" || exit 1
+    export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
+    adb_pkg=(adb -s "$resolved_serial")
     chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
     bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true
     if ! MAESTRO_ENROLL_UI_COPY="$out/android-enroll-ui-last.xml" \

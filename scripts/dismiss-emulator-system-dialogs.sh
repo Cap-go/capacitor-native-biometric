@@ -3,10 +3,12 @@
 set -uo pipefail
 
 serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
-adb_cmd=(adb)
-[ -n "$serial" ] && adb_cmd+=(-s "$serial")
-ui_dump="/tmp/cr-dismiss-ui.xml"
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=emulator-target-guard.sh
+source "$root/scripts/emulator-target-guard.sh"
+serial="$(emulator_resolve_target_serial "$serial")" || exit 1
+adb_cmd=(adb -s "$serial")
+ui_dump="/tmp/cr-dismiss-ui.xml"
 # shellcheck source=emulator-ui-lib.sh
 source "$root/scripts/emulator-ui-lib.sh"
 trap 'rm -f "$ui_dump"' EXIT

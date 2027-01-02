@@ -4,8 +4,10 @@ set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 serial="${ANDROID_SERIAL:-${MAESTRO_DEVICE:-}}"
-adb_base=(adb)
-[ -n "$serial" ] && adb_base+=(-s "$serial")
+# shellcheck source=emulator-target-guard.sh
+source "$root/scripts/emulator-target-guard.sh"
+serial="$(emulator_resolve_target_serial "$serial")" || exit 1
+adb_base=(adb -s "$serial")
 adb_cmd=("${adb_base[@]}")
 # shellcheck source=emulator-ui-lib.sh
 source "$root/scripts/emulator-ui-lib.sh"
@@ -25,7 +27,7 @@ end=$((SECONDS + timeout_sec))
 touched=0
 
 prompt_visible() {
-  "${adb_base[@]}" shell dumpsys window 2>/dev/null | grep -qiE 'BiometricPrompt|BiometricFragment|FingerprintDialog|biometricprompt'
+  "${adb_base[@]}" shell dumpsys window 2>/dev/null | grep -iE 'BiometricPrompt|BiometricFragment|FingerprintDialog|biometricprompt' >/dev/null
 }
 
 # Maestro opens (creates) the screenshot file before it captures, so existence is not a completion signal.
