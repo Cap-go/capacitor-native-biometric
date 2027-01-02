@@ -100,6 +100,13 @@ final class SecureCredentialPreferences {
         return null;
     }
 
+    static String legacyMetadataKey(String name) {
+        if (name.startsWith(METADATA_PREFIX) && name.endsWith(METADATA_SUFFIX)) {
+            return name.substring(METADATA_PREFIX.length(), name.length() - METADATA_SUFFIX.length());
+        }
+        return name;
+    }
+
     private static String metadataKey(String legacyKey) {
         // Protected payloads start with secure_, data starts with data_, and legacy
         // usernames and passwords have fixed suffixes. This key cannot match any of them.
@@ -126,6 +133,10 @@ final class SecureCredentialPreferences {
     }
 
     static String formatKey(String alias) {
-        return metadataKey(SECURE_PREFIX + alias + FORMAT_SUFFIX);
+        return metadataKey(legacyFormatKey(alias));
+    }
+
+    static String legacyFormatKey(String alias) {
+        return SECURE_PREFIX + alias + FORMAT_SUFFIX;
     }
 }

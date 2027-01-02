@@ -58,6 +58,48 @@ public class SecureCredentialPreferencesTest {
     }
 
     @Test
+    public void cleanupAfterMigrationPreservesSiblingPayload() {
+        SharedPreferences prefs = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        prefs
+            .edit()
+            .putString("secure_site", "ciphertext")
+            .putString("secure_site_format", "sibling")
+            .putInt(SecureCredentialPreferences.formatKey("site"), 0)
+            .putInt(SecureCredentialPreferences.validityKey("site"), 30)
+            .putInt(SecureCredentialPreferences.authSchemeKey("site"), 1)
+            .putInt(SecureCredentialPreferences.accessControlKey("site"), 2)
+            .apply();
+        SharedPreferences.Editor editor = prefs.edit();
+        LegacyItemCleanup.removeProtected(prefs, editor, "site", LegacyItemCleanup.OWNER_CREDENTIALS);
+        editor.apply();
+        assertEquals("sibling", prefs.getString("secure_site_format", null));
+        assertFalse(prefs.contains("secure_site"));
+        assertFalse(prefs.contains(SecureCredentialPreferences.formatKey("site")));
+        assertFalse(prefs.contains(SecureCredentialPreferences.validityKey("site")));
+        assertFalse(prefs.contains(SecureCredentialPreferences.authSchemeKey("site")));
+        assertFalse(prefs.contains(SecureCredentialPreferences.accessControlKey("site")));
+    }
+
+    @Test
+    public void migrationPreservesEmbeddedAliasDuringLegacyCleanup() {
+        String key = "data_site";
+        String payload = AsymmetricSecureDataHelper.formatStoredAsymmetricPayload(
+            key,
+            AsymmetricSecureDataHelper.stagedAsymmetricAlias(key),
+            encodeAsymmetricLayoutPayload(32)
+        );
+        rawPreferences()
+            .edit()
+            .putString("secure_data_site", payload)
+            .putInt("secure_data_site_format", 1)
+            .putInt("secure_data_site_validity", 30)
+            .apply();
+        SharedPreferences prefs = SecureCredentialPreferences.open(RuntimeEnvironment.getApplication());
+        assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(prefs, key));
+        assertEquals(payload, prefs.getString("secure_data_site", null));
+    }
+
+    @Test
     public void migrationDropsPositiveValidityMarkerForAesOrAbsentPayload() {
         String aes = Base64.encodeToString(new byte[12 + 32], Base64.DEFAULT);
         rawPreferences()

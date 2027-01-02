@@ -203,6 +203,40 @@ public class AuthActivityCredentialRecoveryTest {
     }
 
     @Test
+    public void invalidatedProtectedKey_plainReadAndFailedSecureReadKeepLegacyPlainCopy() throws Exception {
+        writeCredentials("target", "alice", "secret-1", 1);
+        // Plain copy written by an earlier release next to the protected entry.
+        preferences().edit().putString("target-username", "plain-user").putString("target-password", "plain-pass").commit();
+
+        SecretKey key = AuthActivity.findCredentialKey(keyStore, "target");
+        assertNotNull(key);
+        invalidateKey(key);
+
+        // getCredentials path: the protected entry hides the plain copy but never deletes it.
+        assertTrue(LegacyItemCleanup.isPlainCredentialsReadBlocked(preferences(), "target"));
+        // getSecureCredentials path: decryption fails after the enrollment change, so nothing is removed either.
+        Intent read = readCredentials("target");
+        assertEquals("error", read.getStringExtra("result"));
+
+        assertEquals("plain-user", preferences().getString("target-username", null));
+        assertEquals("plain-pass", preferences().getString("target-password", null));
+    }
+
+    @Test
+    public void successfulSecureRead_removesLegacyPlainCopy() throws Exception {
+        writeCredentials("target", "alice", "secret-1", 1);
+        preferences().edit().putString("target-username", "plain-user").putString("target-password", "plain-pass").commit();
+
+        Intent read = readCredentials("target");
+        assertEquals("success", read.getStringExtra("result"));
+        assertEquals("alice", read.getStringExtra("username"));
+
+        // The protected copy was decrypted, so the migration is verified and the plain copy is removed.
+        assertNull(preferences().getString("target-username", null));
+        assertNull(preferences().getString("target-password", null));
+    }
+
+    @Test
     public void getSecureDataCode21MessagesMatchDocumentedApi() throws Exception {
         String storageKey = "data_missing";
         TestAuthActivity cryptoRead = newActivity(dataReadIntent(storageKey), 0);
@@ -306,7 +340,10 @@ public class AuthActivityCredentialRecoveryTest {
 
         assertEquals(before, preferences().getAll());
         assertTrue(AsymmetricSecureDataHelper.isAsymmetricFormat(preferences(), server));
-        assertEquals("token-v1", AsymmetricSecureDataHelper.decryptPayload(decrypt, preferences().getString("secure_" + server, null)));
+        assertEquals(
+            "token-v1",
+            AsymmetricSecureDataHelper.decryptPayload(decrypt, preferences().getString("secure_" + server, null), server)
+        );
     }
 
     @Test

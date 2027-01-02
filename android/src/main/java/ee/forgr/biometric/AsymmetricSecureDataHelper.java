@@ -32,6 +32,10 @@ import javax.crypto.spec.SecretKeySpec;
 final class AsymmetricSecureDataHelper {
 
     static final String ASYMMETRIC_KEY_PREFIX = "NativeBiometricAsymmetric_";
+    static final String ASYMMETRIC_ROTATION_KEY_PREFIX = "NativeBiometricAsymmetricRotation_";
+    private static final String NUMBERED_ROTATION_SEPARATOR = "~";
+    static final String STORED_EMBEDDED_ALIAS_PREFIX = "nb_rsa_alias:";
+
     static final int FORMAT_SYMMETRIC = 0;
     static final int FORMAT_ASYMMETRIC = 1;
 
@@ -48,9 +52,13 @@ final class AsymmetricSecureDataHelper {
 
     private AsymmetricSecureDataHelper() {}
 
+    static String secureFormatKey(String storageKey) {
+        return SecureCredentialPreferences.formatKey(storageKey);
+    }
+
     static boolean isAsymmetricFormat(SharedPreferences prefs, String storageKey) {
         return (
-            prefs.getInt(SecureCredentialPreferences.formatKey(storageKey), FORMAT_SYMMETRIC) == FORMAT_ASYMMETRIC &&
+            Integer.valueOf(FORMAT_ASYMMETRIC).equals(prefs.getAll().get(secureFormatKey(storageKey))) &&
             prefs.getInt(SecureCredentialPreferences.validityKey(storageKey), 0) <= 0
         );
     }
@@ -65,8 +73,10 @@ final class AsymmetricSecureDataHelper {
             return false;
         }
         try {
-            return hasAsymmetricPayloadLayout(Base64.decode(encodedData, Base64.DEFAULT));
-        } catch (IllegalArgumentException e) {
+            return hasAsymmetricPayloadLayout(
+                Base64.decode(parseStoredAsymmetricPayload("", encodedData).base64Ciphertext, Base64.DEFAULT)
+            );
+        } catch (IllegalArgumentException | GeneralSecurityException e) {
             return false;
         }
     }
@@ -91,8 +101,334 @@ final class AsymmetricSecureDataHelper {
      * Encrypts {@code plaintext} with a fresh AES-256-GCM key, wraps that key with the RSA public
      * key (no user authentication), and returns the Base64-encoded blob.
      */
-    static String encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
+    static final class EncryptResult {
+
+        final String encoded;
+        final boolean keyReplaced;
+        final String retireAliasAfterCommit;
+        final String aliasOverrideForCommit;
+        final boolean uncommittedStagedAliasCreated;
+
+        EncryptResult(
+            String encoded,
+            boolean keyReplaced,
+            String retireAliasAfterCommit,
+            String aliasOverrideForCommit,
+            boolean uncommittedStagedAliasCreated
+        ) {
+            this.encoded = encoded;
+            this.keyReplaced = keyReplaced;
+            this.retireAliasAfterCommit = retireAliasAfterCommit;
+            this.aliasOverrideForCommit = aliasOverrideForCommit;
+            this.uncommittedStagedAliasCreated = uncommittedStagedAliasCreated;
+        }
+    }
+
+    static boolean requiresAsymmetricAccessControlRotation(SharedPreferences prefs, String storageKey, int accessControl) {
+        if (accessControl <= 0) {
+            return false;
+        }
+        int storedAccessControl = prefs.getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
+        return storedAccessControl != accessControl;
+    }
+
+    static final class AccessControlRotationPlan {
+
+        final boolean rotate;
+        final String activeAlias;
+        final String stagedAlias;
+
+        AccessControlRotationPlan(boolean rotate, String activeAlias, String stagedAlias) {
+            this.rotate = rotate;
+            this.activeAlias = activeAlias;
+            this.stagedAlias = stagedAlias;
+        }
+    }
+
+    static final class StoredAsymmetricPayload {
+
+        final String alias;
+        final String base64Ciphertext;
+
+        StoredAsymmetricPayload(String alias, String base64Ciphertext) {
+            this.alias = alias;
+            this.base64Ciphertext = base64Ciphertext;
+        }
+    }
+
+    static StoredAsymmetricPayload parseStoredAsymmetricPayload(String storageKey, String storedPayload) throws GeneralSecurityException {
+        if (storedPayload == null) {
+            return new StoredAsymmetricPayload(asymmetricAlias(storageKey), null);
+        }
+        if (storedPayload.startsWith(STORED_EMBEDDED_ALIAS_PREFIX)) {
+            int aliasEnd = storedPayload.lastIndexOf(':');
+            if (aliasEnd <= STORED_EMBEDDED_ALIAS_PREFIX.length()) {
+                throw new GeneralSecurityException("Invalid embedded asymmetric alias payload");
+            }
+            String alias = storedPayload.substring(STORED_EMBEDDED_ALIAS_PREFIX.length(), aliasEnd);
+            String base64Ciphertext = storedPayload.substring(aliasEnd + 1);
+            return new StoredAsymmetricPayload(alias, base64Ciphertext);
+        }
+        return new StoredAsymmetricPayload(asymmetricAlias(storageKey), storedPayload);
+    }
+
+    static String formatStoredAsymmetricPayload(String storageKey, String activeAlias, String base64Ciphertext) {
+        if (activeAlias.equals(asymmetricAlias(storageKey))) {
+            return base64Ciphertext;
+        }
+        return STORED_EMBEDDED_ALIAS_PREFIX + activeAlias + ":" + base64Ciphertext;
+    }
+
+    static AccessControlRotationPlan accessControlRotationPlan(
+        Context context,
+        SharedPreferences prefs,
+        String storageKey,
+        int accessControl,
+        boolean activeAliasExists
+    ) throws GeneralSecurityException {
+        String activeAlias = resolveAsymmetricAlias(context, storageKey);
+        if (requiresAsymmetricAccessControlRotation(prefs, storageKey, accessControl) && activeAliasExists) {
+            String destinationAlias = pickAsymmetricRotationDestination(prefs, storageKey, activeAlias);
+            return new AccessControlRotationPlan(true, activeAlias, destinationAlias);
+        }
+        return new AccessControlRotationPlan(false, activeAlias, null);
+    }
+
+    static boolean shouldAbortStagedAliasAfterFailure(Context context, String storageKey, EncryptResult result) {
+        if (result == null || !result.uncommittedStagedAliasCreated) {
+            return false;
+        }
+        if (result.aliasOverrideForCommit == null) {
+            return true;
+        }
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
+        String encoded = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey);
+        if (result.encoded.equals(encoded)) {
+            return false;
+        }
+        return true;
+    }
+
+    static String stagedAsymmetricAlias(String storageKey) {
+        return ASYMMETRIC_ROTATION_KEY_PREFIX + storageKey;
+    }
+
+    static String numberedAsymmetricRotationAlias(String storageKey, int suffix) {
+        return ASYMMETRIC_ROTATION_KEY_PREFIX + storageKey + NUMBERED_ROTATION_SEPARATOR + suffix;
+    }
+
+    static String legacyNumberedAsymmetricRotationAlias(String storageKey, int suffix) {
+        return ASYMMETRIC_ROTATION_KEY_PREFIX + storageKey + "_" + suffix;
+    }
+
+    static String resolveAsymmetricAlias(Context context, String storageKey) throws GeneralSecurityException {
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
+        return parseStoredAsymmetricPayload(storageKey, LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey)).alias;
+    }
+
+    static void putStoredAsymmetricPayloadForTests(
+        SharedPreferences prefs,
+        String storageKey,
+        String activeAlias,
+        String base64Ciphertext
+    ) {
+        prefs.edit().putString("secure_" + storageKey, formatStoredAsymmetricPayload(storageKey, activeAlias, base64Ciphertext)).commit();
+    }
+
+    static void refuseRotationDestinationReservedByPlainCredentials(SharedPreferences prefs, String destinationAlias)
+        throws GeneralSecurityException {
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, destinationAlias)) {
+            throw new GeneralSecurityException("Cannot rotate asymmetric key while plain credentials reserve the destination alias");
+        }
+    }
+
+    static void refuseRotationDestinationReservedByOtherProtectedEntry(SharedPreferences prefs, String destinationAlias, String storageKey)
+        throws GeneralSecurityException {
+        if (isAliasReservedByOtherProtectedAsymmetricData(prefs, destinationAlias, storageKey)) {
+            throw new GeneralSecurityException("Asymmetric key rotation destination belongs to another stored entry");
+        }
+    }
+
+    static String pickAsymmetricRotationDestination(SharedPreferences prefs, String storageKey, String activeAlias)
+        throws GeneralSecurityException {
+        java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
+        String canonical = asymmetricAlias(storageKey);
+        String staged = stagedAsymmetricAlias(storageKey);
+        if (canonical.equals(activeAlias)) {
+            candidates.add(staged);
+        } else {
+            candidates.add(canonical);
+            candidates.add(staged);
+        }
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            candidates.add(numberedAsymmetricRotationAlias(storageKey, suffix));
+        }
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            candidates.add(legacyNumberedAsymmetricRotationAlias(storageKey, suffix));
+        }
+        for (String candidate : candidates) {
+            if (candidate.equals(activeAlias)) {
+                continue;
+            }
+            if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, candidate)) {
+                continue;
+            }
+            if (isAliasReservedByOtherProtectedAsymmetricData(prefs, candidate, storageKey)) {
+                continue;
+            }
+            return candidate;
+        }
+        throw new GeneralSecurityException("Cannot rotate asymmetric key while every staging alias is reserved");
+    }
+
+    static boolean isAliasReservedByOtherProtectedAsymmetricData(SharedPreferences prefs, String alias, String thisStorageKey) {
+        for (String otherStorageKey : listProtectedAsymmetricStorageKeys(prefs)) {
+            if (otherStorageKey.equals(thisStorageKey)) {
+                continue;
+            }
+            if (aliasesAssociatedWithProtectedAsymmetricData(prefs, otherStorageKey).contains(alias)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean mayDeleteAsymmetricKeystoreAlias(SharedPreferences prefs, String alias, String storageKey) {
+        if (LegacyItemCleanup.isAliasUsedByPlainCredentials(prefs, alias)) {
+            return false;
+        }
+        if (isAliasReservedByOtherProtectedAsymmetricData(prefs, alias, storageKey)) {
+            return false;
+        }
+        return aliasesAssociatedWithProtectedAsymmetricData(prefs, storageKey).contains(alias);
+    }
+
+    static java.util.Set<String> aliasesAssociatedWithProtectedDataFromSnapshot(java.util.Map<String, ?> snapshot, String storageKey) {
+        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        aliases.add(symmetricLegacyAlias(storageKey));
+        Object raw = snapshot.get("secure_" + storageKey);
+        String payload = raw instanceof String ? (String) raw : null;
+        addProtectedAsymmetricAliases(aliases, storageKey, payload);
+        return aliases;
+    }
+
+    static java.util.Set<String> aliasesAssociatedWithProtectedAsymmetricData(SharedPreferences prefs, String storageKey) {
+        java.util.LinkedHashSet<String> aliases = new java.util.LinkedHashSet<>();
+        String payload = LegacyItemCleanup.readSecurePayloadStringOrNull(prefs, storageKey);
+        addProtectedAsymmetricAliases(aliases, storageKey, payload);
+        return aliases;
+    }
+
+    private static void addProtectedAsymmetricAliases(java.util.LinkedHashSet<String> aliases, String storageKey, String securePayload) {
+        aliases.add(asymmetricAlias(storageKey));
+        aliases.add(stagedAsymmetricAlias(storageKey));
+        for (int suffix = 2; suffix <= 4; suffix++) {
+            aliases.add(numberedAsymmetricRotationAlias(storageKey, suffix));
+            aliases.add(legacyNumberedAsymmetricRotationAlias(storageKey, suffix));
+        }
+        if (securePayload != null) {
+            try {
+                aliases.add(parseStoredAsymmetricPayload(storageKey, securePayload).alias);
+            } catch (GeneralSecurityException ignored) {
+                // Omit pref-derived alias when unreadable.
+            }
+        }
+    }
+
+    static void deleteAsymmetricKeystoreAliasesForStorageKey(KeyStore ks, SharedPreferences prefs, String storageKey)
+        throws GeneralSecurityException {
+        for (String alias : aliasesAssociatedWithProtectedAsymmetricData(prefs, storageKey)) {
+            if (!mayDeleteAsymmetricKeystoreAlias(prefs, alias, storageKey)) {
+                continue;
+            }
+            if (ks.containsAlias(alias)) {
+                ks.deleteEntry(alias);
+            }
+        }
+    }
+
+    private static java.util.Set<String> listProtectedAsymmetricStorageKeys(SharedPreferences prefs) {
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String name = entry.getKey();
+            if (!LegacyItemCleanup.isSecureStringPayloadPreferenceEntry(name, entry.getValue())) {
+                continue;
+            }
+            String storageKey = name.substring("secure_".length());
+            if (hasAsymmetricProtectedPayload(prefs, storageKey)) {
+                keys.add(storageKey);
+            }
+        }
+        return keys;
+    }
+
+    private static boolean hasAsymmetricProtectedPayload(SharedPreferences prefs, String storageKey) {
+        return hasAsymmetricProtectedPayloadInSnapshot(prefs.getAll(), storageKey);
+    }
+
+    static boolean hasAsymmetricProtectedPayloadInSnapshot(java.util.Map<String, ?> snapshot, String storageKey) {
+        Object raw = snapshot.get("secure_" + storageKey);
+        if (!(raw instanceof String)) {
+            return false;
+        }
+        Object format = snapshot.get(secureFormatKey(storageKey));
+        if (format instanceof Integer && (Integer) format == FORMAT_ASYMMETRIC) {
+            return true;
+        }
+        return ((String) raw).startsWith(STORED_EMBEDDED_ALIAS_PREFIX);
+    }
+
+    /**
+     * Rejects a write when the format slot of this key holds something other than one of this key's own format
+     * markers. A timed protected write records FORMAT_SYMMETRIC and a per-use write records FORMAT_ASYMMETRIC, so both
+     * are replaceable by the next write of the same key. Any other value (a String payload, an unknown integer) belongs
+     * to another entry.
+     */
+    static void refuseStorageKeyCollidingWithCredentialFormatSlot(SharedPreferences prefs, String storageKey)
+        throws GeneralSecurityException {
+        Object existing = prefs.getAll().get(secureFormatKey(storageKey));
+        if (existing == null || isRecognizedFormatMarker(existing)) {
+            return;
+        }
+        throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+    }
+
+    static boolean isRecognizedFormatMarker(Object value) {
+        return value instanceof Integer && ((Integer) value == FORMAT_SYMMETRIC || (Integer) value == FORMAT_ASYMMETRIC);
+    }
+
+    /**
+     * Rejects a write when the payload slot `secure_<storageKey>` is held by another entry. A String payload of this
+     * data key (owner marker OWNER_DATA, or an unmarked payload of an earlier release that is not one half of a plain
+     * credential pair) is replaced by the write, so callers do not need to delete it first. Non-String values and
+     * payloads recorded as credentials are kept and the write fails.
+     */
+    static void refuseStorageKeyCollidingWithOccupiedPayloadSlot(SharedPreferences prefs, String storageKey)
+        throws GeneralSecurityException {
+        java.util.Map<String, ?> all = prefs.getAll();
+        Object existing = all.get(LegacyItemCleanup.securePayloadPreferenceKey(storageKey));
+        if (existing == null) {
+            return;
+        }
+        if (existing instanceof String && isReplaceableDataPayload(prefs, all, storageKey)) {
+            return;
+        }
+        throw new GeneralSecurityException("Storage key conflicts with an existing protected entry");
+    }
+
+    private static boolean isReplaceableDataPayload(SharedPreferences prefs, java.util.Map<String, ?> all, String storageKey) {
+        Object owner = all.get(LegacyItemCleanup.ownerKey(storageKey));
+        if (owner != null) {
+            return owner instanceof Integer && (Integer) owner == LegacyItemCleanup.OWNER_DATA;
+        }
+        return !LegacyItemCleanup.hasCredentialSibling(prefs, LegacyItemCleanup.securePayloadPreferenceKey(storageKey));
+    }
+
+    static EncryptResult encryptAndEncode(Context context, String storageKey, byte[] plaintext, int accessControl)
         throws GeneralSecurityException, IOException {
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
+        refuseStorageKeyCollidingWithOccupiedPayloadSlot(prefs, storageKey);
+        refuseStorageKeyCollidingWithCredentialFormatSlot(prefs, storageKey);
         byte[] aesKey = new byte[AES_KEY_SIZE_BYTES];
         new SecureRandom().nextBytes(aesKey);
 
@@ -103,10 +439,24 @@ final class AsymmetricSecureDataHelper {
         aesCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
         byte[] ciphertext = aesCipher.doFinal(plaintext);
 
-        KeyStore.PrivateKeyEntry entry = getOrCreateKeyPair(context, storageKey, accessControl);
-        byte[] wrappedKey = rsaWrap(aesKey, entry.getCertificate().getPublicKey());
+        KeyPairCreation creation = getOrCreateKeyPair(context, storageKey, accessControl);
+        byte[] wrappedKey;
+        try {
+            wrappedKey = rsaWrap(aesKey, creation.entry.getCertificate().getPublicKey());
+        } catch (GeneralSecurityException | RuntimeException e) {
+            deleteUncommittedStagedAliasIfNeeded(creation);
+            throw e;
+        }
 
-        return Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
+        String base64Ciphertext = Base64.encodeToString(packBlob(iv, wrappedKey, ciphertext), Base64.DEFAULT);
+        String storedPayload = formatStoredAsymmetricPayload(storageKey, creation.aliasUsedForEncryption, base64Ciphertext);
+        return new EncryptResult(
+            storedPayload,
+            creation.keyReplaced,
+            creation.retireAliasAfterCommit,
+            creation.aliasOverrideForCommit,
+            creation.uncommittedStagedAliasCreated
+        );
     }
 
     /**
@@ -131,7 +481,8 @@ final class AsymmetricSecureDataHelper {
     /**
      * Completes decryption after BiometricPrompt succeeds: unwraps the AES key and decrypts the payload.
      */
-    static String decryptPayload(Cipher rsaCipher, String encodedData) throws GeneralSecurityException {
+    static String decryptPayload(Cipher rsaCipher, String storedPayload, String storageKey) throws GeneralSecurityException {
+        String encodedData = parseStoredAsymmetricPayload(storageKey, storedPayload).base64Ciphertext;
         ParsedBlob parsed = parseBlob(Base64.decode(encodedData, Base64.DEFAULT));
         byte[] aesKey = rsaCipher.doFinal(parsed.wrappedKey);
         Cipher aesCipher = Cipher.getInstance(AES_TRANSFORMATION);
@@ -142,57 +493,181 @@ final class AsymmetricSecureDataHelper {
 
     static void deleteAsymmetricKey(Context context, String storageKey) {
         try {
+            SharedPreferences prefs = SecureCredentialPreferences.open(context);
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
-            ks.deleteEntry(asymmetricAlias(storageKey));
+            deleteAsymmetricKeystoreAliasesForStorageKey(ks, prefs, storageKey);
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
+    }
+
+    static void deleteKeystoreAliasIfUnused(KeyStore ks, SharedPreferences prefs, String alias, String storageKey)
+        throws GeneralSecurityException {
+        if (!mayDeleteAsymmetricKeystoreAlias(prefs, alias, storageKey)) {
+            return;
+        }
+        if (ks.containsAlias(alias)) {
+            ks.deleteEntry(alias);
+        }
+    }
+
+    static void finishPendingAsymmetricRotation(Context context, String storageKey, EncryptResult result) {
+        if (result.retireAliasAfterCommit == null) {
+            return;
+        }
+        if (result.aliasOverrideForCommit != null && result.retireAliasAfterCommit.equals(result.aliasOverrideForCommit)) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = SecureCredentialPreferences.open(context);
+            KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
+            ks.load(null);
+            if (
+                mayDeleteAsymmetricKeystoreAlias(prefs, result.retireAliasAfterCommit, storageKey) &&
+                ks.containsAlias(result.retireAliasAfterCommit)
+            ) {
+                ks.deleteEntry(result.retireAliasAfterCommit);
+            }
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best effort
+        }
+    }
+
+    static void abortPendingAsymmetricRotation(Context context, String storageKey, EncryptResult result) {
+        if (!shouldAbortStagedAliasAfterFailure(context, storageKey, result)) {
+            return;
+        }
+        try {
+            KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
+            ks.load(null);
+            String aliasToDrop = result.aliasOverrideForCommit;
+            if (aliasToDrop == null || aliasToDrop.isEmpty()) {
+                aliasToDrop = stagedAsymmetricAlias(storageKey);
+            }
+            if (ks.containsAlias(aliasToDrop)) {
+                ks.deleteEntry(aliasToDrop);
+            }
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best effort
+        }
+    }
+
+    static String symmetricLegacyAlias(String storageKey) {
+        return "NativeBiometricSecure_" + storageKey;
     }
 
     static void deleteSymmetricLegacyKey(Context context, String storageKey) {
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
             ks.load(null);
-            ks.deleteEntry("NativeBiometricSecure_" + storageKey);
+            ks.deleteEntry(symmetricLegacyAlias(storageKey));
         } catch (GeneralSecurityException | IOException ignored) {
             // Best effort
         }
     }
 
-    private static KeyStore.PrivateKeyEntry getOrCreateKeyPair(Context context, String storageKey, int accessControl)
+    private static final class KeyPairCreation {
+
+        final KeyStore.PrivateKeyEntry entry;
+        final boolean keyReplaced;
+        final String retireAliasAfterCommit;
+        final String aliasOverrideForCommit;
+        final String aliasUsedForEncryption;
+        final boolean uncommittedStagedAliasCreated;
+
+        KeyPairCreation(
+            KeyStore.PrivateKeyEntry entry,
+            boolean keyReplaced,
+            String retireAliasAfterCommit,
+            String aliasOverrideForCommit,
+            String aliasUsedForEncryption,
+            boolean uncommittedStagedAliasCreated
+        ) {
+            this.entry = entry;
+            this.keyReplaced = keyReplaced;
+            this.retireAliasAfterCommit = retireAliasAfterCommit;
+            this.aliasOverrideForCommit = aliasOverrideForCommit;
+            this.aliasUsedForEncryption = aliasUsedForEncryption;
+            this.uncommittedStagedAliasCreated = uncommittedStagedAliasCreated;
+        }
+    }
+
+    private static KeyPairCreation getOrCreateKeyPair(Context context, String storageKey, int accessControl)
         throws GeneralSecurityException, IOException {
-        String alias = asymmetricAlias(storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
 
         SharedPreferences prefs = SecureCredentialPreferences.open(context);
-        int storedAccessControl = prefs.getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
-        if (ks.containsAlias(alias) && accessControl > 0 && storedAccessControl != accessControl) {
-            ks.deleteEntry(alias);
-            prefs.edit().remove("secure_" + storageKey).apply();
-        }
-
-        if (ks.containsAlias(alias)) {
-            KeyStore.PrivateKeyEntry entry = requirePrivateKeyEntry(ks, alias);
+        String activeAlias = resolveAsymmetricAlias(context, storageKey);
+        AccessControlRotationPlan rotationPlan = accessControlRotationPlan(
+            context,
+            prefs,
+            storageKey,
+            accessControl,
+            ks.containsAlias(activeAlias)
+        );
+        if (rotationPlan.rotate) {
+            String destinationAlias = rotationPlan.stagedAlias;
+            boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && accessControl == 1;
+            boolean created = false;
+            refuseRotationDestinationReservedByPlainCredentials(prefs, destinationAlias);
+            refuseRotationDestinationReservedByOtherProtectedEntry(prefs, destinationAlias, storageKey);
+            if (ks.containsAlias(destinationAlias)) {
+                ks.deleteEntry(destinationAlias);
+            }
             try {
-                Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
-                probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
-                return entry;
-            } catch (KeyPermanentlyInvalidatedException e) {
-                ks.deleteEntry(alias);
-                prefs.edit().remove("secure_" + storageKey).remove(SecureCredentialPreferences.formatKey(storageKey)).apply();
+                generateKeyPair(destinationAlias, invalidatedByEnrollment);
+            } catch (ProviderException e) {
+                if (invalidatedByEnrollment) {
+                    try {
+                        generateKeyPair(destinationAlias, false);
+                    } catch (ProviderException retryError) {
+                        throw new GeneralSecurityException("Keystore key generation failed", retryError);
+                    }
+                } else {
+                    throw new GeneralSecurityException("Keystore key generation failed", e);
+                }
+            }
+            created = true;
+            try {
+                return new KeyPairCreation(
+                    requirePrivateKeyEntry(ks, destinationAlias),
+                    false,
+                    activeAlias,
+                    destinationAlias,
+                    destinationAlias,
+                    created
+                );
+            } catch (GeneralSecurityException e) {
+                ks.deleteEntry(destinationAlias);
+                throw e;
             }
         }
 
+        boolean keyReplaced = false;
+        String retireAliasAfterCommit = null;
+        if (ks.containsAlias(activeAlias)) {
+            KeyStore.PrivateKeyEntry entry = requirePrivateKeyEntry(ks, activeAlias);
+            try {
+                Cipher probe = Cipher.getInstance(RSA_TRANSFORMATION);
+                probe.init(Cipher.DECRYPT_MODE, entry.getPrivateKey(), oaepSpec());
+                return new KeyPairCreation(entry, keyReplaced, retireAliasAfterCommit, null, activeAlias, false);
+            } catch (KeyPermanentlyInvalidatedException e) {
+                ks.deleteEntry(activeAlias);
+                keyReplaced = true;
+            }
+        }
+
+        int storedAccessControl = prefs.getInt(SecureCredentialPreferences.accessControlKey(storageKey), 0);
         int effectiveAccessControl = accessControl > 0 ? accessControl : storedAccessControl;
         boolean invalidatedByEnrollment = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && effectiveAccessControl == 1;
         try {
-            generateKeyPair(alias, invalidatedByEnrollment);
+            generateKeyPair(activeAlias, invalidatedByEnrollment);
         } catch (ProviderException e) {
             if (invalidatedByEnrollment) {
                 try {
-                    generateKeyPair(alias, false);
+                    generateKeyPair(activeAlias, false);
                 } catch (ProviderException retryError) {
                     throw new GeneralSecurityException("Keystore key generation failed", retryError);
                 }
@@ -200,12 +675,13 @@ final class AsymmetricSecureDataHelper {
                 throw new GeneralSecurityException("Keystore key generation failed", e);
             }
         }
-        return requirePrivateKeyEntry(ks, alias);
+        return new KeyPairCreation(requirePrivateKeyEntry(ks, activeAlias), keyReplaced, retireAliasAfterCommit, null, activeAlias, false);
     }
 
     private static KeyStore.PrivateKeyEntry getExistingPrivateKeyEntry(Context context, String storageKey)
         throws GeneralSecurityException, IOException {
-        String alias = asymmetricAlias(storageKey);
+        SharedPreferences prefs = SecureCredentialPreferences.open(context);
+        String alias = resolveAsymmetricAlias(context, storageKey);
         KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
         ks.load(null);
         if (!ks.containsAlias(alias)) {
@@ -225,6 +701,22 @@ final class AsymmetricSecureDataHelper {
             throw e;
         } catch (Exception e) {
             throw new GeneralSecurityException("Failed to load keystore key", e);
+        }
+    }
+
+    private static void deleteUncommittedStagedAliasIfNeeded(KeyPairCreation creation) {
+        if (!creation.uncommittedStagedAliasCreated) {
+            return;
+        }
+        try {
+            KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
+            ks.load(null);
+            String alias = creation.aliasUsedForEncryption;
+            if (alias != null && ks.containsAlias(alias)) {
+                ks.deleteEntry(alias);
+            }
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best effort
         }
     }
 
