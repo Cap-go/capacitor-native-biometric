@@ -87,7 +87,7 @@ case "$platform" in
     # shellcheck source=emulator-target-guard.sh
     source "$root/scripts/emulator-target-guard.sh"
     resolved_serial="$(emulator_resolve_target_serial "$resolved_serial")" || exit 1
-    export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
+    export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial" EMULATOR_GUARD_VERIFIED_SERIAL="$resolved_serial"
     adb_pkg=(adb -s "$resolved_serial")
     chmod +x "$root/scripts/enroll-emulator-fingerprint.sh" "$root/scripts/enroll-emulator-fingerprint-ui-fallback.sh" "$root/scripts/biometric-prompt-finger-touch.sh" "$root/scripts/dismiss-emulator-system-dialogs.sh"
     bash "$root/scripts/dismiss-emulator-system-dialogs.sh" || true

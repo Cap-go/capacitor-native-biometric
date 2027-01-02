@@ -24,7 +24,7 @@ resolved_serial="${maestro_serial:-$android_serial}"
 # shellcheck source=emulator-target-guard.sh
 source "$root/scripts/emulator-target-guard.sh"
 resolved_serial="$(emulator_resolve_target_serial "$resolved_serial")" || exit 1
-export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial"
+export ANDROID_SERIAL="$resolved_serial" MAESTRO_DEVICE="$resolved_serial" EMULATOR_GUARD_VERIFIED_SERIAL="$resolved_serial"
 adb_cmd=(adb -s "$resolved_serial")
 
 # Background fingerprint helper (and flow) of the flow in progress. Stopped and reaped on exit or

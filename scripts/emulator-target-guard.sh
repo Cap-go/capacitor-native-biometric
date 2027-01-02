@@ -4,18 +4,10 @@
 
 emulator_target_is_emulator() {
   local serial="${1:?serial}" attempt prop value
-  # adb names a local emulator after its console port (emulator-<port>); physical devices never get that name.
-  case "$serial" in
-    emulator-[0-9]*)
-      case "${serial#emulator-}" in
-        *[!0-9]*) ;;
-        *) return 0 ;;
-      esac
-      ;;
-  esac
-  # Other serials (for example host:port emulators) must report emulator properties. Retry because
-  # getprop can fail transiently while another tool (Maestro) is using the adb server.
-  for attempt in 1 2 3 4 5; do
+  # Proof is the emulator's own properties or its console (`adb emu`); the serial name alone is not
+  # enough because adb also names any forwarded local port emulator-<port>. Retry because adb can fail
+  # transiently while another tool (Maestro) is using the adb server.
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
     for prop in ro.kernel.qemu ro.boot.qemu; do
       value="$(adb -s "$serial" shell getprop "$prop" 2>/dev/null </dev/null | tr -d '\r[:space:]')"
       [ "$value" = "1" ] && return 0
@@ -25,7 +17,7 @@ emulator_target_is_emulator() {
       ranchu | goldfish) return 0 ;;
       ?*) return 1 ;;
     esac
-    [ "$attempt" -lt 5 ] && sleep 1
+    [ "$attempt" -lt 10 ] && sleep 1
   done
   return 1
 }
@@ -41,6 +33,12 @@ emulator_resolve_target_serial() {
       return 1
     fi
     serial="$devices"
+  fi
+  # A parent helper that already verified this exact serial exports it, so children do not re-probe
+  # the device while Maestro holds the adb server.
+  if [ "${EMULATOR_GUARD_VERIFIED_SERIAL:-}" = "$serial" ]; then
+    printf '%s\n' "$serial"
+    return 0
   fi
   if ! emulator_target_is_emulator "$serial"; then
     echo "emulator-target-guard: refusing to act on $serial, it is not an Android emulator" >&2

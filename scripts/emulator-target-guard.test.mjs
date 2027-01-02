@@ -142,11 +142,17 @@ function resolve(serial, env) {
   );
 }
 
-test('guard accepts an emulator-<port> serial even when getprop is unavailable', () => {
-  // Maestro can make getprop fail transiently on the CI emulator; the adb emulator serial is enough.
-  const r = resolve('emulator-5554', { FAKE_DEVICES: 'emulator-5554', FAKE_EMULATORS: '' });
+test('guard rejects a forwarded phone named emulator-<port> and honours a parent verification', () => {
+  // adb names any forwarded local port emulator-<port>, so the name alone proves nothing.
+  assert.notEqual(resolve('emulator-5554', { FAKE_DEVICES: 'emulator-5554', FAKE_EMULATORS: '' }).status, 0);
+  // A parent that verified this exact serial lets children skip re-probing while Maestro holds adb.
+  const r = resolve('emulator-5554', { FAKE_EMULATORS: '', EMULATOR_GUARD_VERIFIED_SERIAL: 'emulator-5554' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), 'emulator-5554');
+  assert.notEqual(
+    resolve('emulator-5556', { FAKE_EMULATORS: '', EMULATOR_GUARD_VERIFIED_SERIAL: 'emulator-5554' }).status,
+    0,
+  );
 });
 
 test('guard accepts a host:port emulator by its qemu property and rejects lookalike serials', () => {
