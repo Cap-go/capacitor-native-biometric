@@ -3,15 +3,30 @@
 # run against a physical phone. Resolve exactly one ADB target and require it to be an emulator.
 
 emulator_target_is_emulator() {
-  local serial="${1:?serial}" prop value
-  for prop in ro.kernel.qemu ro.boot.qemu; do
-    value="$(adb -s "$serial" shell getprop "$prop" 2>/dev/null | tr -d '\r[:space:]')"
-    [ "$value" = "1" ] && return 0
-  done
-  value="$(adb -s "$serial" shell getprop ro.hardware 2>/dev/null | tr -d '\r[:space:]')"
-  case "$value" in
-    ranchu | goldfish) return 0 ;;
+  local serial="${1:?serial}" attempt prop value
+  # adb names a local emulator after its console port (emulator-<port>); physical devices never get that name.
+  case "$serial" in
+    emulator-[0-9]*)
+      case "${serial#emulator-}" in
+        *[!0-9]*) ;;
+        *) return 0 ;;
+      esac
+      ;;
   esac
+  # Other serials (for example host:port emulators) must report emulator properties. Retry because
+  # getprop can fail transiently while another tool (Maestro) is using the adb server.
+  for attempt in 1 2 3 4 5; do
+    for prop in ro.kernel.qemu ro.boot.qemu; do
+      value="$(adb -s "$serial" shell getprop "$prop" 2>/dev/null </dev/null | tr -d '\r[:space:]')"
+      [ "$value" = "1" ] && return 0
+    done
+    value="$(adb -s "$serial" shell getprop ro.hardware 2>/dev/null </dev/null | tr -d '\r[:space:]')"
+    case "$value" in
+      ranchu | goldfish) return 0 ;;
+      ?*) return 1 ;;
+    esac
+    [ "$attempt" -lt 5 ] && sleep 1
+  done
   return 1
 }
 

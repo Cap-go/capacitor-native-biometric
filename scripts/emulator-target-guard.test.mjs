@@ -129,3 +129,28 @@ test('enroll-emulator-fingerprint.sh keeps child helpers on the pinned emulator'
   assert.match(r.calls, /^emulator-5554 /m);
   assert.doesNotMatch(r.calls, /emulator-5556/);
 });
+
+function resolve(serial, env) {
+  return spawnSync(
+    'bash',
+    ['-c', 'source "$0"; emulator_resolve_target_serial "$1"', join(scripts, 'emulator-target-guard.sh'), serial],
+    {
+      env: { PATH: `${binDir}:${process.env.PATH}`, FAKE_LOG: join(work, 'resolve-log'), ...env },
+      encoding: 'utf8',
+      timeout: 30000,
+    },
+  );
+}
+
+test('guard accepts an emulator-<port> serial even when getprop is unavailable', () => {
+  // Maestro can make getprop fail transiently on the CI emulator; the adb emulator serial is enough.
+  const r = resolve('emulator-5554', { FAKE_DEVICES: 'emulator-5554', FAKE_EMULATORS: '' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'emulator-5554');
+});
+
+test('guard accepts a host:port emulator by its qemu property and rejects lookalike serials', () => {
+  assert.equal(resolve('127.0.0.1:5601', { FAKE_EMULATORS: '127.0.0.1:5601' }).status, 0);
+  assert.notEqual(resolve('emulator-abc', { FAKE_EMULATORS: '' }).status, 0);
+  assert.notEqual(resolve('127.0.0.1:5601', { FAKE_EMULATORS: '' }).status, 0);
+});
