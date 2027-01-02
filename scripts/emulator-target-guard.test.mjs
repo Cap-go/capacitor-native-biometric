@@ -23,11 +23,16 @@ if [ "$1" = "-s" ]; then serial="$2"; shift 2; fi
 case "$*" in
   devices)
     echo "List of devices attached"
+    # FAKE_SWAP_TO replaces the sole device after the first discovery (a different emulator took its place).
+    if [ -n "\${FAKE_SWAP_TO:-}" ] && [ -e "$FAKE_LOG.discovered" ]; then FAKE_DEVICES="$FAKE_SWAP_TO"; FAKE_EMULATORS="$FAKE_SWAP_TO"; fi
+    touch "$FAKE_LOG.discovered"
     for d in $FAKE_DEVICES; do printf '%s\\tdevice\\n' "$d"; done ;;
   "shell getprop ro.kernel.qemu")
+    if [ -n "\${FAKE_SWAP_TO:-}" ] && [ "$serial" = "$FAKE_SWAP_TO" ]; then echo 1; exit 0; fi
     case " $FAKE_EMULATORS " in *" $serial "*) echo 1 ;; *) echo 0 ;; esac ;;
   "shell getprop ro.boot.qemu") echo ;;
   "shell getprop ro.hardware") echo qcom ;;
+  *settings_fingerprint*) echo "$serial store-read" >>"$FAKE_LOG"; printf '%s' "\${FAKE_STORE:-}" ;;
   "shell dumpsys window")
     echo "mCurrentFocus=Window{1 u0 BiometricPrompt}"
     head -c "\${FAKE_BIG:-0}" /dev/zero | tr '\\0' 'x' ;;
@@ -110,4 +115,17 @@ test('finger touch helper detects the prompt in a large dumpsys window output', 
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.calls, /emulator-5554 emu finger touch 1/);
+});
+
+test('enroll-emulator-fingerprint.sh keeps child helpers on the pinned emulator', () => {
+  // Finger 1 is already enrolled, so the script only prepares the device (dismiss child + unlock) and exits.
+  const r = run('enroll-emulator-fingerprint.sh', {
+    FAKE_DEVICES: 'emulator-5554',
+    FAKE_EMULATORS: 'emulator-5554',
+    FAKE_SWAP_TO: 'emulator-5556',
+    FAKE_STORE: '<fingerprints><fingerprint fingerId="1" groupId="0" deviceId="0" /></fingerprints>',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.calls, /^emulator-5554 /m);
+  assert.doesNotMatch(r.calls, /emulator-5556/);
 });
