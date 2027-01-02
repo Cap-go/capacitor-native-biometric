@@ -148,6 +148,8 @@ public class AuthActivity extends AppCompatActivity {
             builder.setNegativeButtonText(negativeText != null ? negativeText : "Cancel");
         }
 
+        ConfirmationRequiredIntentExtra.applyToPromptInfoBuilder(getIntent(), builder);
+
         BiometricPrompt.PromptInfo promptInfo;
         try {
             promptInfo = builder.build();

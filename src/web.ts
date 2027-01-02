@@ -48,7 +48,6 @@ export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlug
     });
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   async addListener(_eventName: 'biometryChange', _listener: BiometryChangeListener): Promise<PluginListenerHandle> {
     // Web platform: no-op, but return a valid handle
     return {
@@ -58,7 +57,6 @@ export class NativeBiometricWeb extends WebPlugin implements NativeBiometricPlug
     };
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   verifyIdentity(_options?: BiometricOptions): Promise<void> {
     console.log('verifyIdentity (dummy implementation)');
     // Dummy implementation: always succeeds for browser testing

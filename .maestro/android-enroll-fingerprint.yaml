@@ -1,0 +1,41 @@
+# Refs #147: partial Pixel Imprint navigation (completion via UIAutomator fallback + emu finger touch).
+appId: com.android.settings
+---
+- launchApp:
+    clearState: false
+    stopApp: false
+- tapOn:
+    text: 'Wait'
+    optional: true
+- tapOn:
+    text: 'I AGREE'
+    optional: true
+- tapOn:
+    text: 'MORE'
+    optional: true
+- tapOn:
+    text: 'Next'
+    optional: true
+- tapOn:
+    text: 'NEXT'
+    optional: true
+- inputText: '1234'
+- tapOn:
+    text: 'NEXT'
+    optional: true
+- tapOn:
+    text: 'Next'
+    optional: true
+- tapOn:
+    text: 'Confirm'
+    optional: true
+- inputText: '1234'
+- tapOn:
+    text: 'NEXT'
+    optional: true
+- tapOn:
+    text: 'Next'
+    optional: true
+- tapOn:
+    text: 'Confirm'
+    optional: true

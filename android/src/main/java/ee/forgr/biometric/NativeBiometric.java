@@ -366,6 +366,7 @@ public class NativeBiometric extends Plugin {
         }
 
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
+        ConfirmationRequiredIntentExtra.putFromPluginCall(call, intent);
 
         // Pass allowed biometry types
         JSArray allowedTypes = call.getArray("allowedBiometryTypes");
@@ -417,6 +418,7 @@ public class NativeBiometric extends Plugin {
             }
             intent.putExtra("negativeButtonText", negativeButtonText);
             MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
+            ConfirmationRequiredIntentExtra.putFromPluginCall(call, intent);
 
             startActivityForResult(call, intent, "setSecureCredentialsResult");
         } else {
@@ -459,6 +461,7 @@ public class NativeBiometric extends Plugin {
         String negativeText = call.getString("negativeButtonText");
         if (negativeText != null) intent.putExtra("negativeButtonText", negativeText);
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
+        ConfirmationRequiredIntentExtra.putFromPluginCall(call, intent);
 
         startActivityForResult(call, intent, "getSecureCredentialsResult");
     }
@@ -642,6 +645,7 @@ public class NativeBiometric extends Plugin {
                 }
                 intent.putExtra("negativeButtonText", negativeButtonText);
                 MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
+                ConfirmationRequiredIntentExtra.putFromPluginCall(call, intent);
 
                 startActivityForResult(call, intent, "setSecureDataResult");
             } else {
@@ -730,6 +734,7 @@ public class NativeBiometric extends Plugin {
         String negativeText = call.getString("negativeButtonText");
         if (negativeText != null) intent.putExtra("negativeButtonText", negativeText);
         MaxAttemptsIntentExtra.putFromPluginCall(call, intent);
+        ConfirmationRequiredIntentExtra.putFromPluginCall(call, intent);
 
         startActivityForResult(call, intent, "getSecureDataResult");
     }

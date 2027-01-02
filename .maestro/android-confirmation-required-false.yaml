@@ -1,0 +1,22 @@
+# Refs #147: verifyIdentity with confirmationRequired false.
+appId: app.capgo.plugin.NativeBiometric
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: 'Wait'
+    optional: true
+- extendedWaitUntil:
+    visible: '.*CR ready.*'
+    timeout: 120000
+- takeScreenshot: cr-false-00-ready
+- tapOn: 'CR verify no confirm'
+- extendedWaitUntil:
+    visible: '.*CR no confirm.*'
+    timeout: 45000
+- takeScreenshot: cr-false-01-prompt
+- extendedWaitUntil:
+    visible: '.*CR outcome no_confirm ok.*'
+    timeout: 90000
+- assertNotVisible: '.*CR outcome no_confirm error.*'
+- takeScreenshot: cr-false-02-ok

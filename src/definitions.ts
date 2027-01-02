@@ -175,6 +175,16 @@ export interface BiometricOptions {
    * @example [BiometryType.FINGERPRINT, BiometryType.FACE_AUTHENTICATION]
    */
   allowedBiometryTypes?: BiometryType[];
+  /**
+   * Only for Android.
+   * When `false`, successful biometric authentication may complete without an extra
+   * confirmation step (for example tapping "Done" on face unlock). Fingerprint and
+   * device credential flows are unaffected. The system may ignore this hint.
+   * Ignored on iOS (Face ID has no separate confirm tap).
+   *
+   * @default true
+   */
+  confirmationRequired?: boolean;
 }
 
 export interface GetCredentialOptions {
@@ -242,6 +252,13 @@ export interface SetCredentialOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Only for Android.
+   * Passed to BiometricPrompt when protecting credentials. See `BiometricOptions.confirmationRequired`.
+   *
+   * @default true
+   */
+  confirmationRequired?: boolean;
 }
 
 export interface GetSecureCredentialsOptions {
@@ -277,6 +294,13 @@ export interface GetSecureCredentialsOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Only for Android.
+   * See `BiometricOptions.confirmationRequired`.
+   *
+   * @default true
+   */
+  confirmationRequired?: boolean;
 }
 
 export interface DeleteCredentialOptions {
@@ -342,6 +366,13 @@ export interface SetDataOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Only for Android.
+   * Passed to BiometricPrompt when protecting data. See `BiometricOptions.confirmationRequired`.
+   *
+   * @default true
+   */
+  confirmationRequired?: boolean;
 }
 
 export interface GetDataOptions {
@@ -388,6 +419,13 @@ export interface GetSecureDataOptions {
    * @default 1
    */
   maxAttempts?: number;
+  /**
+   * Only for Android.
+   * See `BiometricOptions.confirmationRequired`.
+   *
+   * @default true
+   */
+  confirmationRequired?: boolean;
 }
 
 export interface StoredData {
